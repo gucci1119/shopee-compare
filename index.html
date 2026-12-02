@@ -30646,17 +30646,72 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   const scheduleOwnerModes = { auto: ['自動', 'Auto'], codex: ['Codex', 'Codex'], claude: ['Claude', 'Claude'] };
   async function scheduleOwnerPanel() {
+    const id = 'schedule-owner-panel';
+    const old = document.getElementById(id);
+    if (old) { old.remove(); return; }
     const t = (jp, en) => i18nOn() ? en : jp;
-    const endpoint = 'http://127.0.0.1:8765/schedule-owner';
-    const panel = jpSupportPanel('schedule-owner-panel', t('定期作業', 'Scheduled tasks'));
-    if (!panel) return;
-    const status = document.createElement('p');
-    status.setAttribute('role', 'status');
-    const list = document.createElement('div');
-    list.style.cssText = 'display:grid;gap:8px';
-    panel.append(status, list);
+    const modeLabel = mode => scheduleOwnerModes[mode]?.[i18nOn() ? 1 : 0] || '—';
+    const dateFormat = new Intl.DateTimeFormat(t('ja-JP', 'en-GB'), {
+      timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', weekday: 'short',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const timeLabel = value => Number.isFinite(value) ? dateFormat.format(value * 1000) : '—';
+    const panel = document.createElement('section');
+    panel.id = id;
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', t('定期作業', 'Scheduled tasks'));
+    panel.innerHTML = `
+      <style>
+        #schedule-owner-panel{position:fixed;z-index:2147480501;inset:60px max(12px,calc((100vw - 1060px)/2)) 4vh;overflow:auto;background:#f5f7fb;color:#182942;border:1px solid #bfd0e3;border-radius:14px;box-shadow:0 16px 42px #102b4a38;font-size:13px}
+        #schedule-owner-panel .so-head{position:sticky;top:0;z-index:1;background:#fff;padding:16px 20px;border-bottom:1px solid #d8e3ef}
+        #schedule-owner-panel .so-top,#schedule-owner-panel .so-controls,#schedule-owner-panel .so-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+        #schedule-owner-panel .so-top h2{font-size:19px;line-height:1.2;margin:0 auto 0 0}
+        #schedule-owner-panel .so-summary{margin-top:12px;gap:8px 16px;font-variant-numeric:tabular-nums}
+        #schedule-owner-panel .so-bulk{margin-top:12px;padding:10px 12px;border:1px solid #d9e4ef;border-radius:9px;background:#f0f5fc}
+        #schedule-owner-panel .so-hint,#schedule-owner-panel .so-status,#schedule-owner-panel .so-meta{font-size:12px;color:#455a74;line-height:1.4}
+        #schedule-owner-panel .so-hint{margin:7px 0 0}
+        #schedule-owner-panel .so-status{margin:7px 0 0}
+        #schedule-owner-panel .so-status:empty{display:none}
+        #schedule-owner-panel .so-list{display:grid;gap:7px;padding:12px 20px 20px}
+        #schedule-owner-panel .so-task{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px 18px;background:white;border:1px solid #d9e4ef;border-radius:8px;padding:9px 12px}
+        #schedule-owner-panel .so-name{display:block;overflow-wrap:anywhere}
+        #schedule-owner-panel .so-meta{margin-top:4px}
+        #schedule-owner-panel button{border:1px solid #b3c2d5;border-radius:7px;color:#163047;background:#fff;font:inherit;font-weight:600;padding:4px 10px;min-height:28px;cursor:pointer}
+        #schedule-owner-panel button[aria-pressed="true"]{background:#174e85;border-color:#174e85;color:#fff;opacity:1}
+        #schedule-owner-panel button:disabled:not([aria-pressed="true"]){opacity:.54;cursor:default}
+        #schedule-owner-panel .so-run{color:#006742;font-weight:700}
+        #schedule-owner-panel .so-warn{color:#8b4600;font-weight:700}
+        @media(max-width:650px){#schedule-owner-panel{inset:12px}#schedule-owner-panel .so-head,#schedule-owner-panel .so-list{padding:10px}#schedule-owner-panel .so-task{grid-template-columns:1fr}}
+      </style>
+      <header class="so-head">
+        <div class="so-top"><h2>${t('定期作業', 'Scheduled tasks')}</h2><button type="button" class="so-refresh">${t('更新', 'Refresh')}</button><button type="button" class="so-close">${t('閉じる', 'Close')}</button></div>
+        <div class="so-summary"></div>
+        <div class="so-bulk" hidden>
+          <div class="so-controls"><strong>${t('一括切替', 'Bulk assignment')}</strong></div>
+          <p class="so-hint">${t('自動はCodex優先。実行中の作業はその担当のまま続き、変更は次の実行から適用されます。時刻は日本時間の予定枠です。', 'Auto gives Codex priority. Active runs keep their runner. Changes apply to later runs. Times show scheduled slots in Japan time.')}</p>
+        </div>
+        <p class="so-status" role="status"></p>
+      </header>
+      <div class="so-list"></div>`;
+    document.body.append(panel);
+    const $ = selector => panel.querySelector(selector);
+    const status = $('.so-status');
+    const refresh = $('.so-refresh');
+    const summary = $('.so-summary');
+    const bulk = $('.so-bulk');
+    const bulkControls = bulk.querySelector('.so-controls');
+    const list = $('.so-list');
+    let rows = [];
+    let busy = false;
+    const writable = Boolean(settings.sbSecret);
+    const announce = message => { status.textContent = message; };
+    $('.so-close').onclick = () => panel.remove();
+    panel.addEventListener('keydown', event => {
+      if (event.key === 'Escape') { event.stopPropagation(); panel.remove(); }
+    });
+
     async function request(body) {
-      const result = await fetch(endpoint, {
+      const result = await fetch('http://127.0.0.1:8765/schedule-owner', {
         method: body ? 'POST' : 'GET',
         headers: body ? { 'Content-Type': 'application/json', 'X-Shopee-Write-Token': settings.sbSecret } : {},
         body: body ? JSON.stringify(body) : undefined,
@@ -30666,71 +30721,125 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       if (!result.ok) throw new Error(String(result.status));
       return result.json();
     }
+    function readRows(result) {
+      if (!Array.isArray(result.tasks) || result.tasks.length > 100) throw new Error('invalid tasks');
+      return result.tasks;
+    }
+    const canAssign = (row, mode) => row.ready && (mode !== 'codex' || row.codexEnabled);
+    function button(label, disabled, action, pressed) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.textContent = label;
+      el.disabled = busy || disabled;
+      if (pressed !== undefined) el.setAttribute('aria-pressed', String(pressed));
+      el.onclick = action;
+      return el;
+    }
     function draw(row) {
-      const card = document.createElement('section');
-      card.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;align-items:center;padding:10px;border:1px solid #dce4ec;border-radius:8px';
+      const card = document.createElement('article');
+      card.className = 'so-task';
       const label = document.createElement('div');
       const name = document.createElement('strong');
+      name.className = 'so-name';
       name.textContent = row.name;
-      const note = document.createElement('div');
-      note.className = 'smd-dim';
-      note.style.fontSize = '12px';
-      note.textContent = row.running ? t(`実行中 ${scheduleOwnerModes[row.running]?.[0] || ''}。変更は次の実行から`, `Running on ${scheduleOwnerModes[row.running]?.[1] || ''}. Changes apply to the next run.`)
-        : !row.ready ? t('両方の実行先を接続中', 'Runner setup pending')
-        : row.completion === 'unknown' ? t('前回の結果を要確認', 'Previous run needs review') : '';
-      label.append(name, note);
+      const meta = document.createElement('div');
+      const runState = document.createElement('span');
+      meta.className = 'so-meta';
+      runState.className = row.running ? 'so-run' : row.completion === 'unknown' || !row.ready ? 'so-warn' : '';
+      runState.textContent = row.running ? t(`実行中 ${modeLabel(row.running)}`, `Running on ${modeLabel(row.running)}`)
+        : !row.ready ? t('切替準備中', 'Setup pending')
+        : row.completion === 'unknown' ? t(`要確認 ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`, `Review ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`)
+        : row.completion === 'done' ? t(`前回 ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)} 完了`, `Last completed by ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`)
+        : t('実行記録なし', 'No run recorded');
+      meta.append(t(`次の枠 ${timeLabel(row.nextSlot)}　｜　`, `Next slot ${timeLabel(row.nextSlot)}  |  `), runState);
+      if (!row.codexEnabled) meta.append(t('　｜　Codex停止中', '  |  Codex paused'));
+      label.append(name, meta);
       const controls = document.createElement('div');
+      controls.className = 'so-controls';
       controls.setAttribute('role', 'group');
-      controls.setAttribute('aria-label', t('実行担当', 'Runner') + ' ' + row.name);
-      controls.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
-      for (const [mode, names] of Object.entries(scheduleOwnerModes)) {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'smd-btn' + (row.mode === mode ? ' strong' : '');
-        button.textContent = names[i18nOn() ? 1 : 0];
-        button.setAttribute('aria-pressed', String(row.mode === mode));
-        button.disabled = !settings.sbSecret || !row.ready || row.mode === mode || (mode === 'codex' && !row.codexEnabled);
-        if (mode === 'codex' && !row.codexEnabled) button.title = t('Codexの定期作業が一時停止中です', 'This Codex automation is paused');
-        button.addEventListener('click', async () => {
-          const buttons = Array.from(controls.querySelectorAll('button'));
-          const previous = buttons.map(item => item.disabled);
-          const announce = message => { status.textContent = message; };
-          buttons.forEach(item => { item.disabled = true; });
-          announce(t('変更を保存中…', 'Saving…'));
-          try {
-            const updated = await request({ id: row.id, mode });
-            if (updated.id !== row.id || updated.mode !== mode) throw new Error('mismatch');
-            card.replaceWith(draw(updated));
-            announce(t(`${row.name}の担当を${names[0]}に変更しました。`, `${row.name} is assigned to ${names[1]}.`));
-          } catch (_) {
-            try {
-              const latest = await request();
-              const current = latest.tasks?.find(item => item.id === row.id);
-              if (!current) throw new Error('missing');
-              card.replaceWith(draw(current));
-              announce(current.mode === mode ? t('保存を確認しました。', 'Change verified.') : t('保存できませんでした。現在の設定を表示しています。', 'The change was not saved. The current setting is shown.'));
-            } catch (_) {
-              buttons.forEach((item, i) => { item.disabled = previous[i]; });
-              announce(t('接続を確認できません。画面を開き直して担当を確認してください。', 'Connection unavailable. Reopen the panel to check the assignment.'));
-            }
-          }
-        });
-        controls.append(button);
+      controls.setAttribute('aria-label', t(`${row.name}の担当`, `Runner for ${row.name}`));
+      for (const mode of Object.keys(scheduleOwnerModes)) {
+        controls.append(button(modeLabel(mode), !writable || !canAssign(row, mode) || row.mode === mode,
+          () => save({ id: row.id, mode }, row), row.mode === mode));
       }
       card.append(label, controls);
       return card;
     }
-    status.textContent = t('定期作業を読み込み中…', 'Loading scheduled tasks…');
-    try {
-      const { tasks } = await request();
-      if (!Array.isArray(tasks) || tasks.length > 100) throw new Error('invalid tasks');
-      list.replaceChildren(...tasks.map(draw));
-      status.textContent = settings.sbSecret
-        ? t('自動ではCodexを優先し、実行できる担当が引き継ぎます。', 'Auto mode gives Codex priority and allows Claude to take over.')
-        : t('閲覧専用。担当の変更には書き込み設定が必要です。', 'Read-only. Write settings are required to change assignments.');
-    } catch (_) {
-      status.textContent = t('Windowsの定期作業に接続できません。', 'Cannot connect to the Windows scheduler.');
+    function render() {
+      const running = rows.filter(row => row.running).length;
+      const review = rows.filter(row => row.completion === 'unknown').length;
+      summary.replaceChildren();
+      for (const label of [
+        t(`全 ${rows.length} 件`, `${rows.length} tasks`),
+        ...Object.keys(scheduleOwnerModes).map(mode => `${modeLabel(mode)} ${rows.filter(row => row.mode === mode).length}`),
+        t(`実行中 ${running}`, `Running ${running}`),
+        t(`要確認 ${review}`, `Needs review ${review}`),
+      ]) {
+        const item = document.createElement('strong');
+        item.textContent = label;
+        summary.append(item);
+      }
+      bulk.hidden = !rows.length;
+      bulkControls.querySelectorAll('button').forEach(el => el.remove());
+      for (const mode of Object.keys(scheduleOwnerModes)) {
+        const eligible = rows.filter(row => canAssign(row, mode));
+        const skipped = rows.length - eligible.length;
+        const suffix = skipped ? t(`（対象外 ${skipped}件）`, ` (${skipped} excluded)`) : '';
+        bulkControls.append(button(t(`一括で${modeLabel(mode)}${suffix}`, `Set all to ${modeLabel(mode)}${suffix}`),
+          !writable || !eligible.some(row => row.mode !== mode), () => save({ scope: 'all', mode })));
+      }
+      refresh.disabled = busy;
+      list.replaceChildren(...rows.map(draw));
     }
+    async function save(body, row) {
+      if (busy || !writable) return;
+      busy = true;
+      render();
+      announce(t('変更を保存中…', 'Saving assignment…'));
+      try {
+        const result = await request(body);
+        if (row) {
+          if (result.id !== row.id || result.mode !== body.mode) throw new Error('invalid assignment');
+          rows = rows.map(current => current.id === row.id ? result : current);
+          announce(t(`${row.name}を${modeLabel(body.mode)}に変更しました。`, `Assigned ${row.name} to ${modeLabel(body.mode)}.`));
+        } else {
+          rows = readRows(result);
+          announce(t(`${modeLabel(body.mode)}に変更 ${result.changed}件、設定済み ${result.unchanged}件、対象外 ${result.skipped}件。`,
+            `${modeLabel(body.mode)}: ${result.changed} changed, ${result.unchanged} already assigned, ${result.skipped} excluded.`));
+        }
+      } catch (_) {
+        try {
+          rows = readRows(await request());
+          announce(t('保存の応答を確認できませんでした。最新の設定を表示しています。', 'Save could not be verified. Showing the latest settings.'));
+        } catch (_) {
+          rows = [];
+          announce(t('Windowsに接続できません。更新で現在の設定を確認してください。', 'Cannot reach Windows. Refresh to check current assignments.'));
+        }
+      } finally {
+        busy = false;
+        render();
+      }
+    }
+    async function load() {
+      if (busy) return;
+      busy = true;
+      refresh.disabled = true;
+      if (rows.length) render();
+      announce(t('定期作業を読み込み中…', 'Loading scheduled tasks…'));
+      try {
+        rows = readRows(await request());
+        announce(!writable ? t('閲覧専用。担当の変更には書き込み設定が必要です。', 'Read-only. Write access is required to change assignments.')
+          : !rows.length ? t('表示できる定期作業がありません。', 'No scheduled tasks to display.') : '');
+      } catch (_) {
+        rows = [];
+        announce(t('Windowsの定期作業に接続できません。', 'Cannot connect to the Windows scheduler.'));
+      } finally {
+        busy = false;
+        render();
+      }
+    }
+    refresh.onclick = load;
+    await load();
   }
   document.getElementById('schedule-owner-open')?.addEventListener('click', scheduleOwnerPanel);
   const penaltyAppealPhShops = {
@@ -33613,8 +33722,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-02', items: [
+      '<b>定期作業の担当を一括切替</b>。自動・Codex・Claudeの件数、次の予定枠、前回の結果と実行中の担当を表示します。個別変更もできます。実行中の枠は同じ担当で続きます。',
       '<b>フィリピンのペナルティの異議申立て</b>。WindowsのSeller CentreのMy Penaltyから取得した案件を、申立て状態と残り日数で確認できます。左側の「ペナルティの異議申立て」から、証拠をもとに英文の下書きを作って、公式画面を開けます。',
     ], itemsEn: [
+      '<b>Bulk assignment for scheduled tasks</b>. See counts by assignment, the next slot, the last result, and the active runner. Change tasks together or individually. Active runs keep their runner.',
       '<b>Philippines penalty appeals</b>. Review appeal status and remaining days captured from My Penalty in Seller Centre on Windows. Use Penalty appeals in the sidebar to draft an appeal from evidence and open the official page.',
     ] },
     { date: '2026-12-01', items: [
