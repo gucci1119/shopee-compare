@@ -1155,6 +1155,7 @@
         <button class="smd-btn" id="tcg-export-open" aria-expanded="false" aria-controls="tcg-export-panel" style="font-size:11.5px;text-align:left">🃏 写真判定の候補を保存</button>
         <button class="smd-btn" id="violation-review-open" aria-expanded="false" aria-controls="violation-review-panel" style="font-size:11.5px;text-align:left">出品違反を確認</button>
         <button class="smd-btn" id="penalty-appeals-open" aria-expanded="false" aria-controls="penalty-appeals-panel" style="font-size:11.5px;text-align:left">ペナルティの異議申立て</button>
+        <button class="smd-btn" id="schedule-owner-open" aria-controls="schedule-owner-panel" style="font-size:11.5px;text-align:left">定期作業</button>
         <a class="smd-btn jp-inq-open" href="https://help.shopee.jp/portal/webform/af80f18477a14a93bd2bbd61871ee08c" target="_blank" rel="noopener noreferrer" title="Shopee Japan の窓口に問い合わせる。補償・手数料・キャンペーンの質問など" style="font-size:11.5px;text-decoration:none;text-align:left">📨 Shopee Japan へ問い合わせ</a>
         <a class="smd-btn jp-dsp-open" href="https://docs.google.com/forms/d/e/1FAIpQLSfZOy9Ero5aAFMO8QAeAoBU7q-9umOl5WoYrne-wlDnJIAwXw/viewform" target="_blank" rel="noopener noreferrer" title="SLS+ の補償を断られた注文の異議。注文作成日から1年以内・処理は最大約2か月" style="font-size:11.5px;text-decoration:none;text-align:left">🛡 SLS+ 補償の異議申し立て</a>
       </div>
@@ -6760,6 +6761,7 @@
     '違反巡回の応答を照合できませんでした': 'Could not verify the violation review response',
     '出品違反を確認': 'Review listing violations',
     'ペナルティの異議申立て': 'Penalty appeals',
+    '定期作業': 'Scheduled tasks',
     'Seller Centreで開く': 'Open Seller Centre',
     '最終確認': 'Last observed',
     '画面共有': 'Shared screenshot',
@@ -30642,6 +30644,95 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     p.innerHTML = '<div style="display:flex;gap:8px;align-items:center"><b style="font-size:16px">' + esc(title) + '</b><button class="smd-btn support-close" style="margin-left:auto">閉じる</button></div><div class="support-content" style="margin-top:12px" role="status">読み込み中…</div>';
     document.body.appendChild(p); p.querySelector('.support-close').onclick = () => p.remove(); return p;
   }
+  const scheduleOwnerModes = { auto: ['自動', 'Auto'], codex: ['Codex', 'Codex'], claude: ['Claude', 'Claude'] };
+  async function scheduleOwnerPanel() {
+    const t = (jp, en) => i18nOn() ? en : jp;
+    const endpoint = 'http://127.0.0.1:8765/schedule-owner';
+    const panel = jpSupportPanel('schedule-owner-panel', t('定期作業', 'Scheduled tasks'));
+    if (!panel) return;
+    const status = document.createElement('p');
+    status.setAttribute('role', 'status');
+    const list = document.createElement('div');
+    list.style.cssText = 'display:grid;gap:8px';
+    panel.append(status, list);
+    async function request(body) {
+      const result = await fetch(endpoint, {
+        method: body ? 'POST' : 'GET',
+        headers: body ? { 'Content-Type': 'application/json', 'X-Shopee-Write-Token': settings.sbSecret } : {},
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!result.ok) throw new Error(String(result.status));
+      return result.json();
+    }
+    function draw(row) {
+      const card = document.createElement('section');
+      card.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));gap:10px;align-items:center;padding:10px;border:1px solid #dce4ec;border-radius:8px';
+      const label = document.createElement('div');
+      const name = document.createElement('strong');
+      name.textContent = row.name;
+      const note = document.createElement('div');
+      note.className = 'smd-dim';
+      note.style.fontSize = '12px';
+      note.textContent = row.running ? t(`実行中 ${scheduleOwnerModes[row.running]?.[0] || ''}。変更は次の実行から`, `Running on ${scheduleOwnerModes[row.running]?.[1] || ''}. Changes apply to the next run.`)
+        : !row.ready ? t('両方の実行先を接続中', 'Runner setup pending')
+        : row.completion === 'unknown' ? t('前回の結果を要確認', 'Previous run needs review') : '';
+      label.append(name, note);
+      const controls = document.createElement('div');
+      controls.setAttribute('role', 'group');
+      controls.setAttribute('aria-label', t('実行担当', 'Runner') + ' ' + row.name);
+      controls.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px';
+      for (const [mode, names] of Object.entries(scheduleOwnerModes)) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'smd-btn' + (row.mode === mode ? ' strong' : '');
+        button.textContent = names[i18nOn() ? 1 : 0];
+        button.setAttribute('aria-pressed', String(row.mode === mode));
+        button.disabled = !settings.sbSecret || !row.ready || row.mode === mode || (mode === 'codex' && !row.codexEnabled);
+        if (mode === 'codex' && !row.codexEnabled) button.title = t('Codexの定期作業が一時停止中です', 'This Codex automation is paused');
+        button.addEventListener('click', async () => {
+          const buttons = Array.from(controls.querySelectorAll('button'));
+          const previous = buttons.map(item => item.disabled);
+          const announce = message => { status.textContent = message; };
+          buttons.forEach(item => { item.disabled = true; });
+          announce(t('変更を保存中…', 'Saving…'));
+          try {
+            const updated = await request({ id: row.id, mode });
+            if (updated.id !== row.id || updated.mode !== mode) throw new Error('mismatch');
+            card.replaceWith(draw(updated));
+            announce(t(`${row.name}の担当を${names[0]}に変更しました。`, `${row.name} is assigned to ${names[1]}.`));
+          } catch (_) {
+            try {
+              const latest = await request();
+              const current = latest.tasks?.find(item => item.id === row.id);
+              if (!current) throw new Error('missing');
+              card.replaceWith(draw(current));
+              announce(current.mode === mode ? t('保存を確認しました。', 'Change verified.') : t('保存できませんでした。現在の設定を表示しています。', 'The change was not saved. The current setting is shown.'));
+            } catch (_) {
+              buttons.forEach((item, i) => { item.disabled = previous[i]; });
+              announce(t('接続を確認できません。画面を開き直して担当を確認してください。', 'Connection unavailable. Reopen the panel to check the assignment.'));
+            }
+          }
+        });
+        controls.append(button);
+      }
+      card.append(label, controls);
+      return card;
+    }
+    status.textContent = t('定期作業を読み込み中…', 'Loading scheduled tasks…');
+    try {
+      const { tasks } = await request();
+      if (!Array.isArray(tasks) || tasks.length > 100) throw new Error('invalid tasks');
+      list.replaceChildren(...tasks.map(draw));
+      status.textContent = settings.sbSecret
+        ? t('自動ではCodexを優先し、実行できる担当が引き継ぎます。', 'Auto mode gives Codex priority and allows Claude to take over.')
+        : t('閲覧専用。担当の変更には書き込み設定が必要です。', 'Read-only. Write settings are required to change assignments.');
+    } catch (_) {
+      status.textContent = t('Windowsの定期作業に接続できません。', 'Cannot connect to the Windows scheduler.');
+    }
+  }
+  document.getElementById('schedule-owner-open')?.addEventListener('click', scheduleOwnerPanel);
   const penaltyAppealPhShops = {
     gcsonlinestore: '695473017',
     gs_japan_select: '1863977220',
