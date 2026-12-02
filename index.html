@@ -1154,6 +1154,7 @@
         <button class="smd-btn jp-loss-open" style="font-size:11.5px;text-align:left">SLS+ の損失と証拠</button>
         <button class="smd-btn" id="tcg-export-open" aria-expanded="false" aria-controls="tcg-export-panel" style="font-size:11.5px;text-align:left">🃏 写真判定の候補を保存</button>
         <button class="smd-btn" id="violation-review-open" aria-expanded="false" aria-controls="violation-review-panel" style="font-size:11.5px;text-align:left">出品違反を確認</button>
+        <button class="smd-btn" id="penalty-appeals-open" aria-expanded="false" aria-controls="penalty-appeals-panel" style="font-size:11.5px;text-align:left">ペナルティの異議申立て</button>
         <a class="smd-btn jp-inq-open" href="https://help.shopee.jp/portal/webform/af80f18477a14a93bd2bbd61871ee08c" target="_blank" rel="noopener noreferrer" title="Shopee Japan の窓口に問い合わせる。補償・手数料・キャンペーンの質問など" style="font-size:11.5px;text-decoration:none;text-align:left">📨 Shopee Japan へ問い合わせ</a>
         <a class="smd-btn jp-dsp-open" href="https://docs.google.com/forms/d/e/1FAIpQLSfZOy9Ero5aAFMO8QAeAoBU7q-9umOl5WoYrne-wlDnJIAwXw/viewform" target="_blank" rel="noopener noreferrer" title="SLS+ の補償を断られた注文の異議。注文作成日から1年以内・処理は最大約2か月" style="font-size:11.5px;text-decoration:none;text-align:left">🛡 SLS+ 補償の異議申し立て</a>
       </div>
@@ -6758,6 +6759,21 @@
     '違反巡回の途中結果を保持しました': 'Kept the violation review results retrieved so far',
     '違反巡回の応答を照合できませんでした': 'Could not verify the violation review response',
     '出品違反を確認': 'Review listing violations',
+    'ペナルティの異議申立て': 'Penalty appeals',
+    'Seller Centreで開く': 'Open Seller Centre',
+    '最終確認': 'Last observed',
+    '画面共有': 'Shared screenshot',
+    '案件番号': 'Reference number',
+    '違反種別': 'Violation type',
+    '発行日': 'Issued',
+    '申立て状態': 'Appeal status',
+    '残り日数': 'Days left',
+    '確認できた事実と証拠（英語）': 'Verified facts and evidence (English)',
+    '英文の下書きをコピー': 'Copy English appeal draft',
+    '取得時点': 'when observed',
+    'Seller CentreでMy Penaltyを表示すると、自動でここに反映されます。': 'Cases appear automatically after My Penalty is shown in Seller Centre.',
+    'Windowsの取得先に接続できません。Seller Centreから確認できます。': 'Windows capture is unavailable. You can check Seller Centre directly.',
+    '取得先から確認できた案件はまだありません。': 'The capture has not received any cases yet.',
     'ゲーム候補の途中までを保持しました': 'Kept the game candidates retrieved so far',
     'ゲームの候補を取得できる接続枠がありません': 'No capacity available for game candidate retrieval',
     'ゲーム候補の取得前にDBの応答を確認できませんでした': 'Could not verify the database response before retrieving games',
@@ -30626,6 +30642,143 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     p.innerHTML = '<div style="display:flex;gap:8px;align-items:center"><b style="font-size:16px">' + esc(title) + '</b><button class="smd-btn support-close" style="margin-left:auto">閉じる</button></div><div class="support-content" style="margin-top:12px" role="status">読み込み中…</div>';
     document.body.appendChild(p); p.querySelector('.support-close').onclick = () => p.remove(); return p;
   }
+  const penaltyAppealPhShops = {
+    gcsonlinestore: '695473017',
+    gs_japan_select: '1863977220',
+    maneki_neko_japan: '1938012303',
+  };
+  const penaltyAppealLabels = {
+    available: ['申立て可能', 'Available'],
+    expired: ['期限切れ', 'Expired'],
+    submitted: ['申立て済み', 'Submitted'],
+    approved: ['承認', 'Approved'],
+    rejected: ['却下', 'Rejected'],
+  };
+  function readPenaltyAppealCases(data) {
+    if (!Array.isArray(data?.cases) || data.cases.length > 300) throw new Error('Invalid penalty cases');
+    const seen = new Set();
+    return data.cases.filter(row => {
+      if (!row || typeof row !== 'object') return false;
+      const key = row.shopId + ':' + row.reference;
+      if (seen.has(key) || !Object.hasOwn(penaltyAppealPhShops, row.shop)
+          || penaltyAppealPhShops[row.shop] !== row.shopId
+          || typeof row.reference !== 'string' || !/^\d{8,25}$/.test(row.reference)
+          || !/^\d{4}-\d\d-\d\d$/.test(row.issued) || typeof row.violation !== 'string'
+          || !row.violation || row.violation.length > 140
+          || !Object.hasOwn(penaltyAppealLabels, row.status)
+          || !Number.isFinite(Date.parse(row.observedAt))
+          || (row.daysLeft !== null && (!Number.isInteger(row.daysLeft) || row.daysLeft < 0 || row.daysLeft > 60))) return false;
+      seen.add(key);
+      return true;
+    }).sort((a, b) => (a.status === 'available' ? a.daysLeft ?? 61 : 62)
+      - (b.status === 'available' ? b.daysLeft ?? 61 : 62) || b.issued.localeCompare(a.issued));
+  }
+  function penaltyAppealDraft(row, facts) {
+    const evidence = String(facts || '').trim();
+    if (!evidence) return '';
+    return 'Please review penalty ' + row.reference + ' for ' + row.shop + '.ph ('
+      + row.violation + ', issued ' + row.issued + ').\n\nVerified facts and evidence: '
+      + evidence + '\n\nPlease reconsider this penalty based on the evidence provided.';
+  }
+  function penaltyAppealsPanel() {
+    if (demoOn() || !settings.sbSecret) return;
+    const currentPanel = document.getElementById('penalty-appeals-panel');
+    if (currentPanel) {
+      currentPanel.querySelector('.support-close').click();
+      return;
+    }
+    const panel = jpSupportPanel('penalty-appeals-panel', appUpdateText('ペナルティの異議申立て'));
+    if (!panel) return;
+    const box = panel.querySelector('.support-content');
+    box.removeAttribute('role');
+    box.innerHTML = '<div role="status" class="penalty-appeal-status"></div>'
+      + '<p>' + esc(appUpdateText('Seller CentreでMy Penaltyを表示すると、自動でここに反映されます。')) + '</p>'
+      + '<div class="penalty-appeal-links" style="display:flex;flex-wrap:wrap;gap:8px"></div>'
+      + '<div class="penalty-appeal-list" style="overflow:auto;margin-top:12px"></div>'
+      + '<div class="penalty-appeal-draft" style="margin-top:12px"></div>';
+    const status = box.querySelector('.penalty-appeal-status');
+    const list = box.querySelector('.penalty-appeal-list');
+    const form = box.querySelector('.penalty-appeal-draft');
+    const urlFor = id => 'https://seller.shopee.ph/portal/accounthealth/penalty?cnsc_shop_id=' + id;
+    const link = (id, label) => '<a class="smd-btn" href="' + urlFor(id)
+      + '" target="_blank" rel="noopener noreferrer">' + esc(label) + '</a>';
+    box.querySelector('.penalty-appeal-links').innerHTML = Object.entries(penaltyAppealPhShops)
+      .map(([shop, shopId]) => link(shopId, shop + '.ph')).join('');
+    let cases = [];
+    let signature = '';
+    let timer;
+    let stopped = false;
+    const open = document.getElementById('penalty-appeals-open');
+    function close() {
+      stopped = true;
+      clearTimeout(timer);
+      document.removeEventListener('click', onDemo);
+      open?.setAttribute('aria-expanded', 'false');
+      panel.remove();
+    }
+    function onDemo(e) {
+      if (e.target.closest?.('#smd-demo-toggle')) queueMicrotask(() => { if (demoOn()) close(); });
+    }
+    panel.querySelector('.support-close').onclick = close;
+    document.addEventListener('click', onDemo);
+    function render() {
+      const tr = value => esc(appUpdateText(value));
+      const label = row => penaltyAppealLabels[row.status][i18nOn() ? 1 : 0];
+      const headers = ['店', '案件番号', '違反種別', '発行日', '申立て状態', '残り日数', '最終確認'];
+      list.innerHTML = '<table class="pf-table"><thead><tr>' + headers.map(k => '<th>' + tr(k) + '</th>').join('') + '<th></th></tr></thead><tbody>'
+        + cases.map((row, i) => {
+          const date = new Date(row.observedAt);
+          const fresh = Date.now() - date.getTime() >= 0 && Date.now() - date.getTime() < 86400000;
+          const days = row.daysLeft === null ? '—' : String(row.daysLeft) + ' (' + appUpdateText('取得時点') + ')';
+          const when = date.toLocaleString(i18nOn() ? 'en-PH' : 'ja-JP', { timeZone: 'Asia/Manila' });
+          const fields = [row.shop + '.ph', row.reference, row.violation, row.issued, label(row), days,
+            row.source === 'screenshot' ? when + ' (' + appUpdateText('画面共有') + ')' : when];
+          return '<tr>' + fields.map(v => '<td>' + esc(v) + '</td>').join('') + '<td>'
+            + (row.status === 'available' && fresh ? '<button class="smd-btn" data-case="' + i + '">' + tr('下書き') + '</button> ' : '')
+            + link(row.shopId, appUpdateText('Seller Centreで開く')) + '</td></tr>';
+        }).join('') + '</tbody></table>';
+    }
+    list.addEventListener('click', e => {
+      const button = e.target.closest?.('[data-case]');
+      const row = button && cases[Number(button.dataset.case)];
+      if (!row || row.status !== 'available' || demoOn()) return;
+      form.innerHTML = '<b>' + esc(row.reference + ' · ' + row.violation) + '</b><br>'
+        + '<label>' + esc(appUpdateText('確認できた事実と証拠（英語）'))
+        + '<textarea rows="4" maxlength="1500" style="display:block;width:100%;max-width:700px"></textarea></label>'
+        + '<button class="smd-btn" disabled>' + esc(appUpdateText('英文の下書きをコピー')) + '</button>';
+      const input = form.querySelector('textarea');
+      const copy = form.querySelector('button');
+      input.addEventListener('input', () => { copy.disabled = !input.value.trim(); });
+      copy.onclick = () => {
+        const current = cases.find(item => item.shopId === row.shopId && item.reference === row.reference);
+        if (!current || current.status !== 'available' || Date.now() - Date.parse(current.observedAt) >= 86400000 || demoOn()) return;
+        const draft = penaltyAppealDraft(current, input.value);
+        if (draft) copyText(draft, appUpdateText('下書き'));
+      };
+    });
+    async function refresh() {
+      if (stopped || !panel.isConnected || demoOn()) { close(); return; }
+      try {
+        const response = await fetch('http://127.0.0.1:8765/sc-penalty-cases', {
+          credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) throw new Error('Capture unavailable');
+        const data = readPenaltyAppealCases(await response.json());
+        if (stopped || !panel.isConnected || demoOn()) return;
+        const next = JSON.stringify(data);
+        cases = data;
+        status.textContent = cases.length ? '' : appUpdateText('取得先から確認できた案件はまだありません。');
+        if (next !== signature) { signature = next; render(); }
+      } catch (_) {
+        if (!stopped && panel.isConnected && !demoOn()) status.textContent = appUpdateText('Windowsの取得先に接続できません。Seller Centreから確認できます。');
+      } finally {
+        if (!stopped && panel.isConnected) timer = setTimeout(refresh, 60000);
+      }
+    }
+    if (open) open.setAttribute('aria-expanded', 'true');
+    refresh();
+  }
+  document.getElementById('penalty-appeals-open')?.addEventListener('click', penaltyAppealsPanel);
   async function jpSupportProfile(force) {
     if (!force && jpSupportProfile._cache && Date.now() - jpSupportProfile._at < 300000) return jpSupportProfile._cache;
     if (jpSupportProfile._inflight) return jpSupportProfile._inflight;
