@@ -30666,7 +30666,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
         #schedule-owner-panel .so-head{position:sticky;top:0;z-index:1;background:#fff;padding:16px 20px;border-bottom:1px solid #d8e3ef}
         #schedule-owner-panel .so-top,#schedule-owner-panel .so-controls,#schedule-owner-panel .so-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
         #schedule-owner-panel .so-top h2{font-size:19px;line-height:1.2;margin:0 auto 0 0}
-        #schedule-owner-panel .so-summary{margin-top:12px;gap:8px 16px;font-variant-numeric:tabular-nums}
+        #schedule-owner-panel .so-now{margin-top:12px;padding:9px 12px;border:1px solid #c9e4db;border-radius:8px;background:#eef9f4}
+        #schedule-owner-panel .so-now strong{display:block;font-size:15px;color:#07543a}
+        #schedule-owner-panel .so-now ul{margin:4px 0 0;padding-left:20px;max-height:76px;overflow:auto}
+        #schedule-owner-panel .so-fresh{display:block;margin-top:4px;font-size:11px;color:#455a74}
+        #schedule-owner-panel .so-summary{margin-top:10px;gap:6px 13px;font-variant-numeric:tabular-nums}
         #schedule-owner-panel .so-bulk{margin-top:12px;padding:10px 12px;border:1px solid #d9e4ef;border-radius:9px;background:#f0f5fc}
         #schedule-owner-panel .so-hint,#schedule-owner-panel .so-status,#schedule-owner-panel .so-meta{font-size:12px;color:#455a74;line-height:1.4}
         #schedule-owner-panel .so-hint{margin:7px 0 0}
@@ -30685,6 +30689,9 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       </style>
       <header class="so-head">
         <div class="so-top"><h2>${t('定期作業', 'Scheduled tasks')}</h2><button type="button" class="so-refresh">${t('更新', 'Refresh')}</button><button type="button" class="so-close">${t('閉じる', 'Close')}</button></div>
+        <section class="so-now" aria-label="${t('現在の実行', 'Current runs')}">
+          <strong class="so-now-label" role="status"></strong><ul class="so-now-tasks" hidden></ul><small class="so-fresh"></small>
+        </section>
         <div class="so-summary"></div>
         <div class="so-bulk" hidden>
           <div class="so-controls"><strong>${t('一括切替', 'Bulk assignment')}</strong></div>
@@ -30703,11 +30710,19 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     const list = $('.so-list');
     let rows = [];
     let busy = false;
+    let polling = false;
+    let revision = 0;
+    let live = false;
+    let timer;
+    const checkedClock = new Intl.DateTimeFormat(t('ja-JP', 'en-GB'), {
+      timeZone: 'Asia/Tokyo', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    });
     const writable = Boolean(settings.sbSecret);
     const announce = message => { status.textContent = message; };
-    $('.so-close').onclick = () => panel.remove();
+    const close = () => { clearInterval(timer); panel.remove(); };
+    $('.so-close').onclick = close;
     panel.addEventListener('keydown', event => {
-      if (event.key === 'Escape') { event.stopPropagation(); panel.remove(); }
+      if (event.key === 'Escape') { event.stopPropagation(); close(); }
     });
 
     async function request(body) {
@@ -30735,6 +30750,40 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       el.onclick = action;
       return el;
     }
+    function paintCurrent() {
+      const title = $('.so-now-label');
+      const jobs = $('.so-now-tasks');
+      const active = rows.filter(row => row.running);
+      const codex = active.filter(row => row.running === 'codex').length;
+      const claude = active.filter(row => row.running === 'claude').length;
+      const headline = !live ? t('いまの稼働状況を確認できません', 'Current run status unavailable')
+        : !active.length ? t('いま実行中なし · CodexもClaudeも待機中', 'No active runs · Codex and Claude are idle')
+        : t(`いま実行中　Codex ${codex}件 ／ Claude ${claude}件`, `Running now: Codex ${codex} / Claude ${claude}`);
+      if (title.textContent !== headline) title.textContent = headline;
+      jobs.hidden = !live || !active.length;
+      jobs.replaceChildren(...active.map(row => {
+        const item = document.createElement('li');
+        item.textContent = `${modeLabel(row.running)} · ${row.name}`;
+        return item;
+      }));
+    }
+    function stamp() {
+      live = true;
+      const clock = checkedClock.format(new Date());
+      $('.so-fresh').textContent = t(`${clock} 確認 · 10秒ごとに更新（日本時間）`, `Checked ${clock} JST · refreshes every 10 seconds`);
+    }
+    function paintMeta(meta, row) {
+      const runState = document.createElement('span');
+      runState.className = row.running ? 'so-run' : row.completion === 'unknown' || !row.ready ? 'so-warn' : '';
+      runState.textContent = row.running ? t(`実行中 ${modeLabel(row.running)}`, `Running on ${modeLabel(row.running)}`)
+        : !row.ready ? t('切替準備中', 'Setup pending')
+        : row.completion === 'unknown' ? t(`要確認 ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`, `Review ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`)
+        : row.completion === 'done' ? t(`前回 ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)} 完了`, `Last completed by ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`)
+        : t('実行記録なし', 'No run recorded');
+      const nextRunner = !canAssign(row, row.mode) ? '—' : row.mode === 'auto' ? (row.codexEnabled ? 'Codex' : 'Claude') : modeLabel(row.mode);
+      meta.replaceChildren(t(`次回予定 ${nextRunner} · ${timeLabel(row.nextSlot)}　｜　`, `Next scheduled: ${nextRunner} · ${timeLabel(row.nextSlot)}  |  `), runState);
+      if (!row.codexEnabled) meta.append(t('　｜　Codex停止中', '  |  Codex paused'));
+    }
     function draw(row) {
       const card = document.createElement('article');
       card.className = 'so-task';
@@ -30743,16 +30792,8 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       name.className = 'so-name';
       name.textContent = row.name;
       const meta = document.createElement('div');
-      const runState = document.createElement('span');
       meta.className = 'so-meta';
-      runState.className = row.running ? 'so-run' : row.completion === 'unknown' || !row.ready ? 'so-warn' : '';
-      runState.textContent = row.running ? t(`実行中 ${modeLabel(row.running)}`, `Running on ${modeLabel(row.running)}`)
-        : !row.ready ? t('切替準備中', 'Setup pending')
-        : row.completion === 'unknown' ? t(`要確認 ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`, `Review ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`)
-        : row.completion === 'done' ? t(`前回 ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)} 完了`, `Last completed by ${modeLabel(row.lastEngine)} ${timeLabel(row.lastSlot)}`)
-        : t('実行記録なし', 'No run recorded');
-      meta.append(t(`次の枠 ${timeLabel(row.nextSlot)}　｜　`, `Next slot ${timeLabel(row.nextSlot)}  |  `), runState);
-      if (!row.codexEnabled) meta.append(t('　｜　Codex停止中', '  |  Codex paused'));
+      paintMeta(meta, row);
       label.append(name, meta);
       const controls = document.createElement('div');
       controls.className = 'so-controls';
@@ -30766,13 +30807,12 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       return card;
     }
     function render() {
-      const running = rows.filter(row => row.running).length;
+      paintCurrent();
       const review = rows.filter(row => row.completion === 'unknown').length;
       summary.replaceChildren();
       for (const label of [
-        t(`全 ${rows.length} 件`, `${rows.length} tasks`),
+        t(`切替設定（全 ${rows.length} 件）`, `Assignments (${rows.length} tasks)`),
         ...Object.keys(scheduleOwnerModes).map(mode => `${modeLabel(mode)} ${rows.filter(row => row.mode === mode).length}`),
-        t(`実行中 ${running}`, `Running ${running}`),
         t(`要確認 ${review}`, `Needs review ${review}`),
       ]) {
         const item = document.createElement('strong');
@@ -30791,13 +30831,47 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       refresh.disabled = busy;
       list.replaceChildren(...rows.map(draw));
     }
+    async function poll() {
+      if (!panel.isConnected) { clearInterval(timer); return; }
+      if (busy || polling || document.hidden) return;
+      const started = revision;
+      polling = true;
+      try {
+        const next = readRows(await request());
+        if (!panel.isConnected || started !== revision) return;
+        const controlsChanged = next.length !== rows.length || next.some((row, index) =>
+          ['id', 'name', 'mode', 'ready', 'codexEnabled'].some(field => row[field] !== rows[index]?.[field]));
+        const reviewChanged = next.some((row, index) => row.completion !== rows[index]?.completion);
+        rows = next;
+        stamp();
+        if (controlsChanged || reviewChanged) render();
+        else {
+          paintCurrent();
+          for (const [index, row] of rows.entries()) paintMeta(list.children[index].querySelector('.so-meta'), row);
+        }
+        if (status.dataset.connection === 'offline') {
+          delete status.dataset.connection;
+          announce(writable ? '' : t('閲覧専用。担当の変更には書き込み設定が必要です。', 'Read-only. Write access is required to change assignments.'));
+        }
+      } catch (_) {
+        if (panel.isConnected && started === revision) {
+          live = false;
+          paintCurrent();
+          $('.so-fresh').textContent = t('接続を再試行中', 'Reconnecting');
+        }
+      } finally {
+        polling = false;
+      }
+    }
     async function save(body, row) {
       if (busy || !writable) return;
+      revision++;
       busy = true;
       render();
       announce(t('変更を保存中…', 'Saving assignment…'));
       try {
         const result = await request(body);
+        stamp();
         if (row) {
           if (result.id !== row.id || result.mode !== body.mode) throw new Error('invalid assignment');
           rows = rows.map(current => current.id === row.id ? result : current);
@@ -30810,9 +30884,12 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       } catch (_) {
         try {
           rows = readRows(await request());
+          stamp();
           announce(t('保存の応答を確認できませんでした。最新の設定を表示しています。', 'Save could not be verified. Showing the latest settings.'));
         } catch (_) {
           rows = [];
+          live = false;
+          status.dataset.connection = 'offline';
           announce(t('Windowsに接続できません。更新で現在の設定を確認してください。', 'Cannot reach Windows. Refresh to check current assignments.'));
         }
       } finally {
@@ -30822,16 +30899,21 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     }
     async function load() {
       if (busy) return;
+      revision++;
       busy = true;
       refresh.disabled = true;
       if (rows.length) render();
       announce(t('定期作業を読み込み中…', 'Loading scheduled tasks…'));
       try {
         rows = readRows(await request());
+        stamp();
+        delete status.dataset.connection;
         announce(!writable ? t('閲覧専用。担当の変更には書き込み設定が必要です。', 'Read-only. Write access is required to change assignments.')
           : !rows.length ? t('表示できる定期作業がありません。', 'No scheduled tasks to display.') : '');
       } catch (_) {
         rows = [];
+        live = false;
+        status.dataset.connection = 'offline';
         announce(t('Windowsの定期作業に接続できません。', 'Cannot connect to the Windows scheduler.'));
       } finally {
         busy = false;
@@ -30839,7 +30921,9 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       }
     }
     refresh.onclick = load;
+    $('.so-now-label').textContent = t('いまの稼働状況を読み込み中…', 'Loading current run status…');
     await load();
+    if (panel.isConnected) timer = setInterval(poll, 10000);
   }
   document.getElementById('schedule-owner-open')?.addEventListener('click', scheduleOwnerPanel);
   const penaltyAppealPhShops = {
@@ -33722,10 +33806,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-02', items: [
-      '<b>定期作業の担当を一括切替</b>。自動・Codex・Claudeの件数、次の予定枠、前回の結果と実行中の担当を表示します。個別変更もできます。実行中の枠は同じ担当で続きます。',
+      '<b>定期作業の担当を一括切替</b>。上部にいま実行中のCodex・Claudeの件数と作業名を表示し、10秒ごとに更新します。各作業には次回の担当予定と前回結果を表示します。個別変更もできます。実行中の枠は同じ担当で続きます。',
       '<b>フィリピンのペナルティの異議申立て</b>。WindowsのSeller CentreのMy Penaltyから取得した案件を、申立て状態と残り日数で確認できます。左側の「ペナルティの異議申立て」から、証拠をもとに英文の下書きを作って、公式画面を開けます。',
     ], itemsEn: [
-      '<b>Bulk assignment for scheduled tasks</b>. See counts by assignment, the next slot, the last result, and the active runner. Change tasks together or individually. Active runs keep their runner.',
+      '<b>Bulk assignment for scheduled tasks</b>. See active runners and task names at the top, refreshed every 10 seconds. Each task shows its next scheduled runner and last result. Change tasks together or individually. Active runs keep their runner.',
       '<b>Philippines penalty appeals</b>. Review appeal status and remaining days captured from My Penalty in Seller Centre on Windows. Use Penalty appeals in the sidebar to draft an appeal from evidence and open the official page.',
     ] },
     { date: '2026-12-01', items: [
