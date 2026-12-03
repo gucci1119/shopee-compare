@@ -206,6 +206,12 @@ G=shopee-openapi-sync.gs
 B1=$(grep -nE "item_name: String\([^;]*slice\(0, 120\)|payload\.item_name = String\([^;]*slice\(0, 120\)" $G)
 if [ -n "$B1" ]; then echo "NG  題名を120字固定で切っている（店の上限に合わせる shopNameFit_ を使う）"; echo "$B1"; NG=1; else echo "OK  題名は全部 shopNameFit_ 経由"; fi
 # 7-2 GAS を変えたら SRC_VER を上げる（3台の版ズレ検知の印。上げ忘れるとポータルが「そろっている」と誤認する）
+# ★2026-12-04 05：index.html を変えたら版の印（APP_BUILD）も上げる。11/26〜12/4 の14回で印が同じまま＝開いている窓が自分を古いと気づけず、直しが届かなかった
+if git rev-parse --verify --quiet origin/main >/dev/null && ! git diff --quiet origin/main -- index.html 2>/dev/null; then
+  OLDA=$(git show origin/main:index.html 2>/dev/null | grep -m1 "const APP_BUILD = " | sed "s/.*'\(.*\)'.*/\1/")
+  NEWA=$(grep -m1 "const APP_BUILD = " index.html | sed "s/.*'\(.*\)'.*/\1/")
+  if [ -n "$NEWA" ] && [ "$NEWA" \> "$OLDA" ]; then echo "OK  版の印 APP_BUILD $OLDA → $NEWA"; else echo "NG  index.html が変わったのに版の印 APP_BUILD が上がっていない（$OLDA）"; NG=1; fi
+fi
 if ! git diff --quiet HEAD -- $G 2>/dev/null; then
   OLDV=$(git show HEAD:$G 2>/dev/null | grep -m1 "^var SRC_VER" | sed "s/.*'\(.*\)'.*/\1/")
   NEWV=$(grep -m1 "^var SRC_VER" $G | sed "s/.*'\(.*\)'.*/\1/")
