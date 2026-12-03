@@ -29,7 +29,7 @@ def check(name, code):
     return out.startswith('OK')
 ok=True
 s=io.open('index.html',encoding='utf-8').read()
-i=s.find('<script')
+i=s.find('<script>\n')                       # ★2026-12-04 05：先頭に1行だけの台本（国旗の字）が入ったので、改行で始まる本体を見る
 if i>=0:
     j=s.rfind('</script>')                      # ★最後の閉じタグまで（途中で切らない）
     body=s[s.find('>',i)+1:j]

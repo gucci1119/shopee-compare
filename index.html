@@ -27710,8 +27710,22 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   function alertToShip_(orders) { return (orders || []).filter(o => /to ?ship/i.test(o.status || '') && !o.tracking && !alertSelfTransit_(o)); }
   function alertLate_(orders) { return (orders || []).filter(o => o.tab === 300 && o.tracking && /to ?ship|processed/i.test(o.status || '') && !alertSelfTransit_(o) && ordDueBucket({ tab: 300, shipBy: o.ship_by, cc: o.cc }) === 'over'); }
   function alertBadgeSet_(k, ship, late) {
-    const total = k.rest + ship + late, urgentN = ship + late + k.eli + k.rowsync + (k.brake ? 1 : 0) + (k.hb || 0);
-    updateAlertBadge(total, urgentN, (k.kvErr ? '⚠ 一部の記録を読めず未確認（ELI・転記停止・🤖・在庫0・値付け）・' : '') + '急ぎ ' + urgentN + '件（未手配 ' + ship + '／伝票済みで期限超過 ' + late + '／ELI ' + k.eli + '／転記停止 ' + k.rowsync + (k.brake ? '／🤖自動ブレーキ' : '') + '）・そのほかの片付けもの ' + (total - urgentN) + '件', k.kvErr);
+    const total = k.rest + ship + late + (k.hb || 0), urgentN = ship + late + k.eli + k.rowsync + (k.brake ? 1 : 0) + (k.hb || 0);
+    updateAlertBadge(total, urgentN, (k.kvErr ? '⚠ 一部の記録を読めず未確認（ELI・転記停止・🤖・在庫0・値付け）・' : '') + '急ぎ ' + urgentN + '件（未手配 ' + ship + '／伝票済みで期限超過 ' + late + '／ELI ' + k.eli + '／転記停止 ' + k.rowsync + '／止まった処理 ' + (k.hb || 0) + (k.brake ? '／🤖自動ブレーキ' : '') + '）・そのほかの片付けもの ' + (total - urgentN) + '件', k.kvErr);
+  }
+  /* ★2026-12-04 05（00・本人「節約できればしたい」）：この PC の見張り（check-sc-login-tabs.py・5分ごと・Claude も Codex も起こさない）が見つけた困りごとを app_kv pc_monitor に置く。
+     お客さんへの自動の文・注文の取り込み・電話番号の控え・会話の取り込み・枠・ログイン切れ など。見張りが60分書いていなければ、それも1行にする */
+  function pcMonRows_(v) {
+    const age = v && v.at ? (Date.now() - Date.parse(v.at)) / 60000 : NaN;
+    const r = ((v && v.items) || []).filter(x => x && x.t).map(x => ({ name: '🖥 この PC の見張り', last: x.first || null, why: String(x.t), since: 1 }));
+    if (!(age <= 60)) r.unshift({ name: '🖥 この PC の見張りそのもの', last: (v && v.at) || null, why: isFinite(age) ? Math.round(age) + '分 書かれていない（PC が止まっているか、見張りの予定が動いていない）' : 'まだ一度も書かれていない' });
+    return r;
+  }
+  async function pcMonTick_() {   // 画面を開いたままでも、新しい困りごとを10分以内に🔔の数へ（1行だけの小さい読み）
+    const c = renderAlerts._cache, k = renderAlerts._badge;
+    if (!c || !k || k.pc == null) return;
+    try { const rs = await sbGet('app_kv', 'select=v&k=eq.pc_monitor', { allAccounts: true }); if (!Array.isArray(rs) || c !== renderAlerts._cache || k !== renderAlerts._badge) return;
+      c.pcMon = (rs[0] || {}).v || null; const n = pcMonRows_(c.pcMon).length; k.hb += n - k.pc; k.pc = n; } catch (_) {}   // 読めない時は前の数のまま
   }
   function alertBadgeTick_() {
     const c = renderAlerts._cache, k = renderAlerts._badge;
@@ -27739,7 +27753,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
           /* ★2026-11-15 05（通信の効率化）：🤖の状態（boshu_auto_status・約437KB）は、ここでは「足した記録（added）」と「ブレーキ（brake）」しか使わない（下の baStA）。
              その2つだけを DB で切り出して読む（約310KB）。ほかの鍵は今までどおり。1回の読み 約556KB → 約430KB。どちらかが読めなければ今までどおり全体を「読めなかった」にする */
           Promise.all([
-            sbGetAll('app_kv', 'select=k,v&k=in.(rowsync_last,eli_cases,boshu_auto_seen,stock_restore_state,stock_restore_manual,amz_class,price_adj_digest,cancel_stock_skip,cancel_stock_log,cancel_watch_state,boshu_dup_watch,llog_shift_watch,promo_back_skip,mam_patrol_seen,hb_watch,paypal_mail_log)'),
+            sbGetAll('app_kv', 'select=k,v&k=in.(rowsync_last,eli_cases,boshu_auto_seen,stock_restore_state,stock_restore_manual,amz_class,price_adj_digest,cancel_stock_skip,cancel_stock_log,cancel_watch_state,boshu_dup_watch,llog_shift_watch,promo_back_skip,mam_patrol_seen,hb_watch,pc_monitor,paypal_mail_log)'),
             sbGetAll('app_kv', 'select=k,added:v->added,brake:v->brake&k=eq.boshu_auto_status'),
           ]).then(([a0, b0]) => (a0 || []).concat((b0 || []).map(x => ({ k: x.k, v: { added: x.added, brake: x.brake } })))).catch(e => ({ __kvErr: e })),   /* ★2026-10-24 レビュー #1：失敗を空にしない（印を立てて画面とバッジに出す・キャッシュしない） */   // 📄SCタブ側転記の生存記録（GAS rowsync_ping が書く）＋🔋ELI（GAS eliMailScan_ が書く）
           readPromoSnap(),   /* ★11/13 値下げの控えが残っている品物（上の k=in.(…) とは別の小さい1本） */
@@ -27753,7 +27767,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
         renderAlerts._cache.promoBack = ((rs || []).find(x => x.k === 'promo_back_skip') || {}).v || null;
         renderAlerts._cache.mamSeen = ((rs || []).find(x => x.k === 'mam_patrol_seen') || {}).v || null;   /* ★11/13 メルカリのあいさつの見回りが最後に候補を聞きに来た時刻（GAS mamPending_・30分に1回書く） */   /* ★11/13 値下げに戻せなかった明細（GAS priceRelockPromo_） */
         renderAlerts._cache.ppm = ((rs || []).find(x => x.k === 'paypal_mail_log') || {}).v || null;   /* ★2026-11-20 05 PayPal の受領通知の台帳（取込GAS paypalMailTick・1時間ごと・表には書かない） */
-        renderAlerts._cache.hb = ((rs || []).find(x => x.k === 'hb_watch') || {}).v || null;   /* ★2026-11-15 05 止まりの見張り（GAS hbWatchTick・1時間ごと） */
+        renderAlerts._cache.hb = ((rs || []).find(x => x.k === 'hb_watch') || {}).v || null; renderAlerts._cache.pcMon = ((rs || []).find(x => x.k === 'pc_monitor') || {}).v || null;   /* ★2026-11-15 05 止まりの見張り（GAS hbWatchTick・1時間ごと） */
         renderAlerts._cache.promoSnap = pss0;   /* ★11/13 値下げの控えが残っている品物（readPromoSnap・読めない時は { err }） */
         renderAlerts._cache.cancelLog = ((rs || []).find(x => x.k === 'cancel_stock_log') || {}).v || null; renderAlerts._cache.cancelWatch = ((rs || []).find(x => x.k === 'cancel_watch_state') || {}).v || null;
         renderAlerts._cache.dupWatch = ((rs || []).find(x => x.k === 'boshu_dup_watch') || {}).v || null;   /* ★2026-11-05 🤖の重複の見張り（毎朝・GAS boshuDupWatch_） */
@@ -27911,6 +27925,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
         if (hbAge > 120) hbRows.push({ name: '⏱ 止まりの見張りそのもの', last: hbW.at, why: Math.round(hbAge) + '分 書かれていない（4台目も3台目も見張れていない）' });
         (hbW.items || []).filter(x => x && x.state === 'red').forEach(x => hbRows.push({ name: hbName(x.name), last: x.last, why: x.why || '', open: x.open || '' }));   /* ★11/20 open＝ログイン画面（GAS が付ける） */
       }
+      pcMonRows_(renderAlerts._cache && renderAlerts._cache.pcMon).forEach(x => hbRows.push(x));
     }
     const deadVal = dead.reduce((s, r) => s + (r.price || 0), 0); // 滞留在庫に寝ている仕入額
     const html =
@@ -27944,7 +27959,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
         `在庫保管中のまま仕入から90日以上＝<b style="color:#c0392b">資金が寝ている</b>状態。滞留している仕入額の合計 <b>${fmtJpy(deadVal)}</b>。値下げ・損切り・再出品を検討 → <button class="al-godead smd-btn" style="font-size:10.5px;padding:1px 8px">🏚 在庫の死に筋一覧で対処</button>`, 'al-dead') +
       card('⏱', '止まっている自動処理', '#b71c1c', hbRows.length,
         ['処理', '最後に動いた', '止まっている理由'],
-        hbRows.map(r => `<tr><td style="font-size:12px;font-weight:700">${esc(r.name)}</td><td style="font-size:11px;white-space:nowrap">${r.last ? esc(jstDateTime(r.last)) : '—'}</td><td style="font-size:11.5px;color:#b71c1c">${esc(r.why)}${/^https:\/\/script\.google\.com\/(u\/\d\/)?home\/projects\/[\w-]+\/edit$/.test(String(r.open || '')) ? ` <a class="smd-btn b-open" href="${esc(r.open)}" target="_blank" rel="noopener" style="font-size:11px;padding:1px 8px;white-space:nowrap" data-guide="${av('★11/20 本人「ログインするタイミングで、こっちに求めてきてよ」：この GAS の画面を新しいタブで開いて前に出します。Google のログインや承認を求められたら、それに答えてください（開いた先が別の Google アカウントになることがあります）。')}">🔑 ログイン画面を開く</a>` : ''}</td></tr>`).join(''),
+        hbRows.map(r => `<tr><td style="font-size:12px;font-weight:700">${esc(r.name)}</td><td style="font-size:11px;white-space:nowrap">${r.last ? esc(jstDateTime(r.last)) + (r.since ? ' から' : '') : '—'}</td><td style="font-size:11.5px;color:#b71c1c">${esc(r.why)}${/^https:\/\/script\.google\.com\/(u\/\d\/)?home\/projects\/[\w-]+\/edit$/.test(String(r.open || '')) ? ` <a class="smd-btn b-open" href="${esc(r.open)}" target="_blank" rel="noopener" style="font-size:11px;padding:1px 8px;white-space:nowrap" data-guide="${av('★11/20 本人「ログインするタイミングで、こっちに求めてきてよ」：この GAS の画面を新しいタブで開いて前に出します。Google のログインや承認を求められたら、それに答えてください（開いた先が別の Google アカウントになることがあります）。')}">🔑 ログイン画面を開く</a>` : ''}</td></tr>`).join(''),
         '全部の自動処理（同期・🤖・トレカ・キャンセルの見回り・あいさつ・転記・チャットの取り込み・AI の実績・4つの道具など）の最後に動いた時刻を、GAS の見張りが1時間ごとに見ています（見張りの最後：' + (hbW && hbW.at ? esc(jstDateTime(hbW.at)) : 'まだ無い') + '）。台のトリガーが欠けた時は見張りが自分で作り直します。ここに残る物は、タブ・ログイン・本人の操作が要る物か、作り直しても戻らなかった物です。', 'al-hb') +
       card('🔋', 'ELI（リチウム電池貨物）の情報提出', '#7b52c4', eliRows.length,
         ['期限', '国', 'Product ID', '商品', '電池', 'Case', 'フォーム', '済み'],
@@ -27985,7 +28000,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     // ※伝票を出した注文の status は 'Processed'（'To Ship' ではない）。最初 'To Ship' だけで数えて 0件になった（実データで確認 2026-09-19）
     const lateArranged = lateRows.length;   // ★2026-10-24 レビュー #3：上の🚨のカードと同じ行（表・要対応・🎉・チップにも入れる）
     const totalAll = total + lateArranged;
-    renderAlerts._badge = { rest: totalAll - shipRows.length - lateArranged, eli: eliRows.length, rowsync: rowsyncRows.length, brake: !!baBrake, kvErr: !!kvErr, hb: hbRows.length };   // 10分ごとの数え直し（alertBadgeTick_）用
+    renderAlerts._badge = { rest: totalAll - shipRows.length - lateArranged, eli: eliRows.length, rowsync: rowsyncRows.length, brake: !!baBrake, kvErr: !!kvErr, hb: hbRows.length, pc: kvErr ? null : pcMonRows_(renderAlerts._cache && renderAlerts._cache.pcMon).length };   // 10分ごとの数え直し（alertBadgeTick_）用
     alertBadgeSet_(renderAlerts._badge, shipRows.length, lateArranged);
     /* ★2026-11-04 全体レビュー 新-C：起動時の先読み・値付けの後の描き直しで、見ていない欄に部品 約1万・画像 約700 を作っていた（11/3 の中身を捨てる直しの効きが半分）。
        バッジの数だけ出して、⚠️自動検知の欄を見ていない時は中身を描かない（開いた時に renderTodo→renderAlerts で描く） */
@@ -33895,7 +33910,9 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '🖼️ <b>商品別の利益の行の写真を、公開中の出品の今の写真にしました</b>（本人「こことか、１つだけ変えれてなかったりする」）。注文の明細に出品番号が無い時は、同じ品の別の注文の番号で引きます。公開中の出品が無い時だけ注文した時の写真に「前の写真」の印を付けます。横展開・顧客・赤字ぎみの一覧も、出品の記録を読んだ後は今の写真を出します。行を開いた中の表の見出しが行の間に割り込むのも直しました',
       '🇵🇭 <b>Windows で国旗が「PH」の2文字になり、表示が崩れていたのを直しました</b>（本人「何か表示崩れてるとこない？」）。アクセス（各国）の国の選択欄は国の字1つにし、店名の下半分が切れていたのも直しました（長い店名は…・幅が狭い時は2列）。ほかの画面の本文の国旗は、Windows でも国旗に見える小さい字をポータルの中に持たせました（外のサイトは使いません。かざした時の吹き出しや小窓の中は今までどおりです）',
       '<b>「今月買うもの」を毎月自動で作成</b>。🎯の画面を開かなくても、担当のPCでShopee OSを開いていれば、月初めの表が1回だけ作られます。数え方は前と同じです。',
+      '🖥 <b>PC の見張りが見つけた困りごとを、🔔の「止まった自動処理」に出す</b>（本人「節約できればしたい」）。お客さんへの自動の文が届いた証拠が無い・注文が増えない・電話番号の控えが無い・ログイン切れ などです。5分ごとにプログラムが見て、Claude も Codex も起こしません。画面を開いたままでも、10分ごとに🔔の数へ入ります。PC の見張りが60分書いていない時も、1行出ます。',
     ], itemsEn: [
+      '🖥 <b>Problems found by this PC\'s monitor now appear under Stopped automations in the alerts</b>. For example: an automatic message with no proof of delivery, no new order rows, missing phone records, or a logged-out shop. A program checks every 5 minutes without starting Claude or Codex, and an open page updates the alert count every 10 minutes. If the monitor has written nothing for 60 minutes, that also appears.',
       '🖼️ <b>Row photos in Profit by product now use the current photo of the live listing</b>. When an order line has no item ID, the ID from another order of the same product is used. Only when there is no live listing is the order-time photo shown, marked "Old photo". Repeat sellers, Customers and the low-margin list also use it once listings have been loaded. The header of the table inside an opened row no longer overlaps the rows',
       '🇵🇭 <b>Fixed broken layouts on Windows where flags showed as two letters like "PH"</b>. The country selectors on Access (by country) now show one country code, and shop names are no longer cut off at the bottom (long names end with …; two columns on narrow screens). Elsewhere, flags in page text now look like flags on Windows using a small built-in font (no external site; tooltips and dialogs are unchanged)',
       '<b>Monthly buying list is now created automatically</b>. While Shopee OS is open on the assigned PC, the list for the month is saved once without opening the page. The calculation is unchanged.',
@@ -69611,7 +69628,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     document.getElementById('ret-refresh').addEventListener('click', () => renderReturns(true));   // ★force なしだと2分以内は古いまま（レビュー #7）
     document.getElementById('stock-scan').addEventListener('click', () => stockScanQR());
     if (start !== 'alerts') renderAlerts().catch(() => {}); // 裏でアラートを先読みしバッジを点灯（現在ページは変えない）
-    setInterval(alertBadgeTick_, 10 * 60 * 1000);   // ★2026-10-24 レビュー #2：朝に数えた赤い件数が昼に古いまま残らないように（読んだ注文で期限だけ今の日付でやり直す・読み書きなし）
+    setInterval(() => { pcMonTick_().then(alertBadgeTick_); }, 10 * 60 * 1000);   // ★2026-10-24 レビュー #2：朝に数えた赤い件数が昼に古いまま残らないように（読んだ注文で期限だけ今の日付でやり直す・読み書きなし）
     applyFxRates().then(() => { try { showPage(state.page); } catch (_) {} }); // 保存済み為替レートをREGIONSへ適用→現在ページを再描画（dash/trend等も新レートで再計算・旧: profitのみ再描画でダッシュが既定レートのままだった）
     const hasBridge = await detectBridge();
     state.mode = hasBridge ? 'live' : (settings.gasUrl ? 'snap' : 'boot');
