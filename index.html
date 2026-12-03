@@ -20050,6 +20050,34 @@
         ${col('new', '🆕 新しく入った', '#137333', gNew, 'new', '今月から入ったものはありません')}${col('keep', '🔁 続けて入っている', '#0b5cab', gKeep, 'keep', '先月から続けて入っているものはありません')}${col('gone', '👋 外れた', '#9aa0a6', gGone, 'gone', prev ? '外れたものはありません' : '比べる先月の表がありません')}
       </div>`);
   }
+  /* ★2026-12-04 05（00 の総点検）：今月の表は、担当PCで🎯の画面を開いた時しか固まらず、12月分が作られていなかった。
+     → 担当PCの代表のタブが、画面を開かなくても月に1回だけ作る。計算と保存の条件は画面と同じ関数（buildRepeatSellers・repSnapLoad）。
+     月1回だけ約5,000件を読む。固められなかった時は6時間あけてやり直す（店の絞り込み中・注文や入金が読めない時） */
+  async function repSnapMonthly() {
+    try {
+      if (!settings.sbSecret || demoOn() || !pcIsOwner() || !smdLeadTab() || repSnapBusy) return;
+      const ym = repSnapYmNow(), k = 'repeat_snap_' + ym; if (localStorage.getItem('smdRepSnapYm') === ym) return;
+      if (acctQs('orders', '') !== '' || Date.now() - Number(localStorage.getItem('smdRepSnapTry') || 0) < 6 * 3600000) return;
+      const ex = await sbGet('app_kv', 'select=k&k=eq.' + encodeURIComponent(k)).catch(() => null); if (ex === null) return;
+      if (ex.length) { localStorage.setItem('smdRepSnapYm', ym); return; }
+      if (document.getElementById('rep-snap') && !repeatCache) return;   /* 画面が集計の途中＝そちらが固める */
+      localStorage.setItem('smdRepSnapTry', String(Date.now())); repSnapBusy = true;
+      const had = !!repeatCache;
+      try {
+        if (!had || repeatCache.acctQ !== '') await buildRepeatSellers();
+        if (!repGrossMap || repGrossMap.size < 100) return;   /* 為替がまだ＝粗利の無い表を固めない */
+        await repSnapLoad();
+      } finally {
+        repSnapBusy = false;
+        const ok = !!(repSnap && repSnap.ym === ym && repSnap.curSaved);
+        if (ok) { localStorage.setItem('smdRepSnapYm', ym); try { logAct('仕入れ', '今月のリストを固めた', ym, (repSnap.cur.rows || []).length + '件（自動）'); } catch (_) {} }
+        const el = document.getElementById('rep-snap'); if (el) el.outerHTML = repSnapHtml();
+        else if (!had) { repeatCache = null; repGrossMap = null; if (!ok) repSnap = null; }   /* 画面を見ていなければ控えを残さない（メモリ） */
+      }
+    } catch (e) { console.warn('[今月のリスト]', e); }
+  }
+  setTimeout(() => { repSnapMonthly(); }, 10 * 60 * 1000);
+  setInterval(() => { repSnapMonthly(); }, 60 * 60 * 1000);
   async function renderRepeatSellers() {
     const host = document.getElementById('stk-repeat'); if (!host) return;
     if (!repeatCache) {
@@ -33805,6 +33833,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-04', items: [
+      '<b>「今月買うもの」を毎月自動で作成</b>。🎯の画面を開かなくても、担当のPCでShopee OSを開いていれば、月初めの表が1回だけ作られます。数え方は前と同じです。',
+    ], itemsEn: [
+      '<b>Monthly buying list is now created automatically</b>. While Shopee OS is open on the assigned PC, the list for the month is saved once without opening the page. The calculation is unchanged.',
+    ] },
     { date: '2026-12-02', items: [
       '<b>定期作業の担当を一括切替</b>。上部にいま実行中のCodex・Claudeの件数と作業名を表示し、10秒ごとに更新します。各作業には次回の担当予定と前回結果を表示します。個別変更もできます。実行中の枠は同じ担当で続きます。',
       '<b>フィリピンのペナルティの異議申立て</b>。WindowsのSeller CentreのMy Penaltyから取得した案件を、申立て状態と残り日数で確認できます。左側の「ペナルティの異議申立て」から、証拠をもとに英文の下書きを作って、公式画面を開けます。',
