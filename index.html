@@ -2030,7 +2030,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261204-174711';
+  const APP_BUILD = '20261204-180052';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -15968,13 +15968,20 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   /* ★2026-12-04 05-04（本人「梱包はして実際にはまだおくってないのとかがわかるようにして」）：Shipping date を【入れた時刻】。集荷の後（17時過ぎ）に今日の日付を入れた物＝次の集荷まで家にある、の見分けだけに使う。
      出どころは app_kv ship_marks（取込GAS が表を編集した瞬間に書く {d:表の日付, at:時刻, src:'edit'|'sweep'}）。見回りで見つけた分（sweep）は入れた時刻ではないので使わない。
-     鍵が無い・読めない時は日付だけで見分ける。costs.synced_at は使わない（印を書いても動かず、同期や仕入額の入力で動く＝review-yaku 高1） */
+     ship_marks に無い注文は、仕入額も入金も無い行だけ costs.synced_at を使う＝印を入れた時にできた行なので、行ができた時刻が入れた時刻（12/4 17:58 と 17:59 に実例2件。11/12〜12/4 の227件で、ほかに当たる物は0）。
+     仕入額か入金のある行の synced_at は、同期や入力で動くので使わない（review-yaku 高1）。どれも無ければ日付だけで見分ける */
   async function loadTransitIn_() {
+    const m = new Map(), old = state.orders.transitIn; let ng = 0;
     try {
-      const r = await sbGet('app_kv', 'select=v&k=eq.ship_marks'), v = (r && r[0] && r[0].v) || {}, m = new Map();
-      Object.keys(v).forEach(k => { const x = v[k]; if (x && x.src === 'edit' && x.d && x.at) m.set(k, { d: String(x.d).slice(0, 10), at: Date.parse(x.at) || 0 }); });
-      state.orders.transitIn = m;
-    } catch (_) { /* 前に読めた分のまま */ }
+      const from = new Date(Date.now() - 4 * 86400000).toISOString();
+      const rows = await sbGet('costs', 'select=cc,sn,self_transit_at,synced_at&cost=is.null&deposit=is.null&deposit_init=is.null&self_transit_at=gte.' + encodeURIComponent(from) + '&order=sn.asc');
+      (rows || []).forEach(r => m.set(r.cc + ':' + r.sn, { d: jstDate(r.self_transit_at), at: Date.parse(r.synced_at || '') || 0 }));
+    } catch (_) { ng++; }
+    try {
+      const r = await sbGet('app_kv', 'select=v&k=eq.ship_marks'), v = (r && r[0] && r[0].v) || {};
+      Object.keys(v).forEach(k => { const x = v[k]; if (!x || !x.d) return; if (x.src === 'edit' && x.at) m.set(k, { d: String(x.d).slice(0, 10), at: Date.parse(x.at) || 0 }); else m.delete(k); });
+    } catch (_) { ng++; }
+    state.orders.transitIn = ng && old ? old : m;   // 片方でも読めなければ、前に読めた分のまま
   }
   /* ★2026-09-22 本人「発送作業をしてる時に、残りどれぐらいか把握するために、即時でやりたい時もある」。
      注文管理を開いている間は【倉庫へ発送済の印だけ】1分ごとに読み直す（Supabaseの読み取り1〜2回・GASの枠は使わない）。
@@ -33997,7 +34004,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-04', items: [
-      '📦 <b>注文管理で「梱包はしたが、まだ送っていない物」が分かるようにしました</b>（本人「梱包はして実際にはまだおくってないのとかがわかるようにして」）。前は利益管理表の Shipping date を入れると、日付が明日でもすぐ「🚚倉庫へ送った」になっていました。今は、<b>その日の集荷（17時）までは緑の「📦梱包済」と出す日</b>、過ぎると「🚚倉庫へ送った」に変わります。土曜は集荷が無いので、日曜まで梱包済のままです。「🚚発送済にする」を手で押すと、その時から発送済です。上の帯とタブに<b>「📦梱包済」の件数</b>を足し（押すとその行だけ出ます）、本日の発送は「未梱包・梱包済・発送済」に分けました。出す日が期限に間に合わない物は赤で出ます。梱包済でも期限の赤い警告は消えません。ダッシュボードの未発送・やること・きょうの作業指示・利益明細も同じ見分けです。一括印刷は、期限で絞った時に梱包済を外します（刷り直しは📦梱包済のタブから）。お客さんへの発送のお知らせと、利益管理表は変えていません',
+      '📦 <b>注文管理で「梱包はしたが、まだ送っていない物」が分かるようにしました</b>（本人「梱包はして実際にはまだおくってないのとかがわかるようにして」）。前は利益管理表の Shipping date を入れると、日付が明日でもすぐ「🚚倉庫へ送った」になっていました。今は、<b>その日の集荷（17時）までは緑の「📦梱包済」と出す日</b>、過ぎると「🚚倉庫へ送った」に変わります。土曜は集荷が無いので、日曜まで梱包済のままです。今日の日付を17時より後に入れた物は、次の集荷まで梱包済です。「🚚発送済にする」を手で押すと、その時から発送済です。上の帯とタブに<b>「📦梱包済」の件数</b>を足し（押すとその行だけ出ます）、本日の発送は「未梱包・梱包済・発送済」に分けました。出す日が期限に間に合わない物は赤で出ます。梱包済でも期限の赤い警告は消えません。ダッシュボードの未発送・やること・きょうの作業指示・利益明細も同じ見分けです。一括印刷は、期限で絞った時に梱包済を外します（刷り直しは📦梱包済のタブから）。お客さんへの発送のお知らせと、利益管理表は変えていません',
       '💴 <b>🤖が新しく出す物の値段に、粗利の線を入れました</b>：前は仕入額ごとの利益率の表だけで、安い物は粗利 ¥1,250 ほどでした。表の値段と、粗利 ¥1,500（仕入れ ¥3,000 超は仕入れの50%）に届く値段の、高い方にします。為替は毎日見て、2%以上動いた国だけ値段の表を替えます（11/25 から替わっていませんでした）。もう出ている物の値段は変えません',
       '🖼 <b>🤖の写真集めが重なって止まるのを直しました</b>：通信を待つ間に次の回が何本も始まり、互いに止め合っていました（今朝 5:37〜5:45 に28回の失敗）。いつも1本だけが走ります。手動の集めと重なった時も、そこまでの結果を残して静かに終わります',
       '🖼️ <b>商品別の利益の行の写真を、公開中の出品の今の写真にしました</b>（本人「こことか、１つだけ変えれてなかったりする」）。注文の明細に出品番号が無い時は、同じ品の別の注文の番号で引きます。公開中の出品が無い時だけ注文した時の写真に「前の写真」の印を付けます。横展開・顧客・赤字ぎみの一覧も、出品の記録を読んだ後は今の写真を出します。行を開いた中の表の見出しが行の間に割り込むのも直しました',
@@ -34005,7 +34012,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '<b>「今月買うもの」を毎月自動で作成</b>。🎯の画面を開かなくても、担当のPCでShopee OSを開いていれば、月初めの表が1回だけ作られます。数え方は前と同じです。',
       '🖥 <b>PC の見張りが見つけた困りごとを、🔔の「止まった自動処理」に出す</b>（本人「節約できればしたい」）。お客さんへの自動の文が届いた証拠が無い・注文が増えない・電話番号の控えが無い・ログイン切れ などです。5分ごとにプログラムが見て、Claude も Codex も起こしません。画面を開いたままでも、10分ごとに🔔の数へ入ります。PC の見張りが60分書いていない時も、1行出ます。',
     ], itemsEn: [
-      '📦 <b>The order list now shows what is packed but not sent yet</b>. Until the pickup time (17:00) of the Shipping date on the profit sheet, the row shows a green "📦 Packed" with the day it leaves; after that it becomes "🚚 Sent to warehouse". There is no pickup on Saturday, so it stays packed until Sunday. The band and the tabs show the number of packed orders (click to list them), today\'s shipments are split into not packed / packed / sent, and a ship day that misses the deadline is shown in red. The dashboard, to-do, work sheet and profit details use the same rule. Messages to buyers and the profit sheet are unchanged',
+      '📦 <b>The order list now shows what is packed but not sent yet</b>. Until the pickup time (17:00) of the Shipping date on the profit sheet, the row shows a green "📦 Packed" with the day it leaves; after that it becomes "🚚 Sent to warehouse". There is no pickup on Saturday, so it stays packed until Sunday. Today\'s date entered after 17:00 counts for the next pickup. The band and the tabs show the number of packed orders (click to list them), today\'s shipments are split into not packed / packed / sent, and a ship day that misses the deadline is shown in red. The dashboard, to-do, work sheet and profit details use the same rule. Messages to buyers and the profit sheet are unchanged',
       '🖥 <b>Problems found by this PC\'s monitor now appear under Stopped automations in the alerts</b>. For example: an automatic message with no proof of delivery, no new order rows, missing phone records, or a logged-out shop. A program checks every 5 minutes without starting Claude or Codex, and an open page updates the alert count every 10 minutes. If the monitor has written nothing for 60 minutes, that also appears.',
       '🖼️ <b>Row photos in Profit by product now use the current photo of the live listing</b>. When an order line has no item ID, the ID from another order of the same product is used. Only when there is no live listing is the order-time photo shown, marked "Old photo". Repeat sellers, Customers and the low-margin list also use it once listings have been loaded. The header of the table inside an opened row no longer overlaps the rows',
       '🇵🇭 <b>Fixed broken layouts on Windows where flags showed as two letters like "PH"</b>. The country selectors on Access (by country) now show one country code, and shop names are no longer cut off at the bottom (long names end with …; two columns on narrow screens). Elsewhere, flags in page text now look like flags on Windows using a small built-in font (no external site; tooltips and dialogs are unchanged)',
