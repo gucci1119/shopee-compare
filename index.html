@@ -2039,7 +2039,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261206-105700';
+  const APP_BUILD = '20261208-054031';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -16071,25 +16071,27 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   function s3AmzLoad(force) {
     if (_s3AmzP) return _s3AmzP;
     if (!force && _s3Amz && Date.now() - _s3AmzAt < 10 * 60000) return Promise.resolve(_s3Amz);
-    _s3AmzP = sbGetAll('listings', 'select=cc,item_id,name,parent_sku,models&shop_id=in.(' + S3_AMZ_SHOPS.join(',') + ')').then(rows => {
-      const items = new Set(), mnames = new Set(), inames = new Set(), byCc = {};
+    _s3AmzP = sbGetAll('listings', 'select=cc,shop_id,item_id,parent_sku,models&shop_id=in.(' + S3_AMZ_SHOPS.join(',') + ')').then(rows => {
+      const items = new Set(), orderKeys = new Set(), byCc = {};
       (rows || []).forEach(r => {
         let ms = r.models; if (typeof ms === 'string') { try { ms = JSON.parse(ms); } catch (_) { ms = []; } } if (!Array.isArray(ms)) ms = [];
         const amzM = ms.filter(m => m && /^AMZ_/.test(String(m.sku || '')));
         if (!(/^AMZ_/.test(String(r.parent_sku || '')) || amzM.length)) return;
         items.add(r.cc + '|' + r.item_id); byCc[r.cc] = (byCc[r.cc] || 0) + (ms.length ? amzM.length : 1);
-        amzM.forEach(m => { if (m.n) mnames.add(r.cc + '|' + String(m.n).toLowerCase().trim()); });
-        if (!ms.length && r.name) inames.add(r.cc + '|' + String(r.name).toLowerCase().trim());
+        if (String(r.shop_id) !== famInfo(3).shops[r.cc] || !r.item_id) return;
+        const itemKey = r.shop_id + '|' + r.item_id + '|';
+        amzM.forEach(m => { if (m.id) orderKeys.add(itemKey + m.id); });
+        if (!ms.length) orderKeys.add(itemKey + '0');   // AMZ_ 親SKUの単品
       });
-      _s3Amz = { items, mnames, inames, byCc }; _s3AmzAt = Date.now(); return _s3Amz;
+      _s3Amz = { items, orderKeys, byCc }; _s3AmzAt = Date.now(); return _s3Amz;
     }).catch(() => _s3Amz).finally(() => { _s3AmzP = null; });
     return _s3AmzP;
   }
-  /* 注文の明細が第3の Amazon の道具の物か（明細名＝バリエの時・商品名＝単品の時） */
-  function s3AmzOrderHit(cc, variation, name) {
-    if (!_s3Amz) return false;
-    if (variation) return _s3Amz.mnames.has(String(cc || '') + '|' + String(variation).toLowerCase().trim());
-    return !!name && _s3Amz.inames.has(String(cc || '') + '|' + String(name).toLowerCase().trim());
+  /* 「Gray」などの明細名が他店にもあるため、店舗・商品・明細のIDを照合する。 */
+  function s3AmzOrderHit(cc, shopId, item) {
+    if (!_s3Amz || !shopId || String(shopId) !== famInfo(3).shops[cc] || !item || !item.item_id) return false;
+    if (item.variation && !Number(item.model_id)) return false;
+    return _s3Amz.orderKeys.has(shopId + '|' + item.item_id + '|' + (item.model_id || 0));
   }
   let _ordAuto = null, _ordAutoAt = 0, _ordAutoItems = null;   /* _ordAutoItems＝🤖が明細を足したカタログ item_id → { cc, hw, ids:Set(model_id) }（収支の厳密な突き合わせ用） */
   function ordAutoLoad() {
@@ -16124,8 +16126,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       });
     }).catch(() => { _ordAutoAt = 0; return _ordAuto; });
   }
-  function ordAutoBadge(cc, variation, name) {
-    if (s3AmzOrderHit(cc, variation, name)) return ` <span title="🤖自動出品（第3の店・Amazon の道具が出した明細＝SKU が AMZ_ で始まる）" style="display:inline-block;background:#ede7f6;color:#5e35b1;border:1px solid #b39ddb;border-radius:8px;padding:0 6px;font-size:10.5px;font-weight:700;white-space:nowrap">🤖自動（第3・Amazon）</span>`;
+  function ordAutoBadge(cc, variation, shopId, item) {
+    if (s3AmzOrderHit(cc, shopId, item)) return ` <span title="🤖自動出品（第3の店・Amazon の道具が出した明細＝SKU が AMZ_ で始まる）" style="display:inline-block;background:#ede7f6;color:#5e35b1;border:1px solid #b39ddb;border-radius:8px;padding:0 6px;font-size:10.5px;font-weight:700;white-space:nowrap">🤖自動（第3・Amazon）</span>`;
     if (!_ordAuto || !variation) return '';
     const hw = _ordAuto.get(String(cc || '') + '|' + String(variation).toLowerCase().trim());
     return hw ? ` <span title="🤖自動出品で入れた明細です（機種: ${esc(String(hw).toUpperCase())}）" style="display:inline-block;background:#ede7f6;color:#5e35b1;border:1px solid #b39ddb;border-radius:8px;padding:0 6px;font-size:10.5px;font-weight:700;white-space:nowrap">🤖自動出品</span>` : '';
@@ -17117,7 +17119,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     /* ★2026-09-28 本人「注文管理のところに、自動出品で出したやつがフィルターで見れるような機能も」。印（ordAutoBadge）と同じ判定で絞る。台帳が読めていない間は絞らず、ボタンに「読み込み中」と出す */
     { const ab = document.getElementById('ord-autoonly');
       if (ab) { ab.classList.toggle('on', !!state.orders.autoOnly); ab.textContent = '🤖 自動出品だけ表示' + (state.orders.autoOnly ? (_ordAuto ? '' : '（読み込み中）') : ''); } }
-    if (state.orders.autoOnly && (_ordAuto || _s3Amz)) rows = rows.filter(r => (r.items || []).some(it => !!ordAutoBadge(r.cc, it.variation, it.name)));
+    if (state.orders.autoOnly && (_ordAuto || _s3Amz)) rows = rows.filter(r => (r.items || []).some(it => !!ordAutoBadge(r.cc, it.variation, r.shopId, it)));
     if (state.orders.search) {
       const q = state.orders.search.toLowerCase();
       rows = rows.filter(r => r.buyer.toLowerCase().includes(q) || r.sn.toLowerCase().includes(q) ||
@@ -17151,7 +17153,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const itemThumb = (im) => `<img class="zimg" loading="lazy" src="${IMG_CDN}${im || ''}" onerror="this.style.opacity=.15" title="クリックで最大表示（ホバーで拡大プレビュー）" style="width:44px;height:44px;border-radius:6px;object-fit:cover;background:#eee;flex:none;cursor:zoom-in">`;
       const itemsHtml = (r.items.length ? r.items : [first]).map(it =>
         `<div style="display:flex;align-items:center;gap:8px;min-width:0">${itemThumb(it.image)}<div style="min-width:0;flex:1">` +
-        `<div class="ord-itemhead"><div class="ord-itemname" title="${esc(it.name || '')}">${esc(it.name || '')}${it.qty > 1 ? ` <b style="color:#d93025">×${it.qty}</b>` : ''} ${battBadge(batteryOf((it.name || '') + ' ' + (it.variation || '')))}${ordAutoBadge(r.cc, it.variation, it.name)}</div>${goLinksHtml(r.cc, it.item_id, r.shopId)}</div>` +
+        `<div class="ord-itemhead"><div class="ord-itemname" title="${esc(it.name || '')}">${esc(it.name || '')}${it.qty > 1 ? ` <b style="color:#d93025">×${it.qty}</b>` : ''} ${battBadge(batteryOf((it.name || '') + ' ' + (it.variation || '')))}${ordAutoBadge(r.cc, it.variation, r.shopId, it)}</div>${goLinksHtml(r.cc, it.item_id, r.shopId)}</div>` +
         (it.variation ? `<div class="ord-itemsub">${esc(it.variation)}</div>` : '') +
         `</div></div>`
       ).join('<div style="border-top:1px dashed #e8e8e8;margin:4px 0"></div>') +
@@ -34034,6 +34036,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-08', items: [
+      '🤖 <b>注文の「自動（第3・Amazon）」表示を修正しました。</b> 同じ色名の明細が別の店にあっても、店舗・商品・明細のIDが一致する注文だけに表示します。自動出品の絞り込みにも反映しました。',
+    ], itemsEn: [
+      '🤖 <b>Fixed the “Auto (Shop 3 · Amazon)” label on orders.</b> The order list and its auto-listing filter now match the shop, product and variation IDs, even when shops use the same variation name.',
+    ] },
     { date: '2026-12-06', items: [
       '🚚 <b>発送した注文が「📦梱包済・今日の集荷待ち」に残っていたのを直しました</b>（本人「なんでこれ発送したの（に消えない）？」「色々消えてないのある」）。利益管理表の Shipping date が<b>今日以前なら「🚚倉庫へ送った」</b>、<b>明日以降の時だけ「📦梱包済」</b>にしました。前は今日の日付でも17時までは梱包済とし、土曜の日付や17時の後に入れた日付も次の集荷まで梱包済にしていたため、今朝発送した16件が残っていました',
       '🏢 <b>左のメニューの「その他」に「🏢 事務所」を足しました</b>（本人「前に作ってくれた事務所のレイアウトとかの機能、ポータル内にほしい」）。12/1 に作った<b>梱包発送センターの配置図</b>（1階・2階の間取り、現状／こうするの切り替え、立体で回して見る、片付けの段取り、用意する物）と、<b>Shopee 物販の全体図</b>（業務フロー・システムのつながり・担当・決まり）を、上のタブで切り替えて見られます。間取りは家の中の事なので、誰でも見られる公開の置き場には置かず、ログインしたポータルだけが読むデータベースに置きました。外の字体や部品は読み込みません。全体図の2枚の図は、外の部品を使わない箱と表に描き直しました（言葉とつながりは元のまま）。中の文は日本語だけです',
@@ -53294,7 +53301,7 @@ grant all on listing_plan to anon;</pre><span class="smd-dim">作成後、この
           if (costY != null && !bundle && !String(it.variation || it.model_name || '').trim()) { const cur = cm[k]; if (!cur || ts > cur.ts) cm[k] = { cost: costY, ts }; }   /* ★2026-10-24 全体レビュー（出品管理 #33）：明細の注文はカタログ単位の提案にしない */
           if (profitY != null && !bundle) { (pm[k] = pm[k] || []).push({ profit: profitY, ts }); }
           // 過去オーダー明細（まとめ買い含む全件・💰実売クリックの履歴/変遷/原価統計用）
-          (om[k] = om[k] || []).push({ cc: o.cc, sn: o.sn, ts, status: String(o.status || ''), item_id: String(it.item_id || ''), model_id: String(it.model_id || ''), pending: !!incPend[key], costRaw: (sc && sc.cost != null) ? Number(sc.cost) : null, cost: (bundle ? null : costY), income: amtY, profit: (bundle ? null : profitY), bundle, nItems, variation: String(it.variation || ''), qty: Number(it.qty) || 1, status: String(o.status || ''), image: String(it.image || '') });   /* ★2026-09-28 明細名・個数・状態も持つ（💰実売の中に「どの明細が売れたか」を出す） */
+          (om[k] = om[k] || []).push({ cc: o.cc, shop_id: o.shop_id, sn: o.sn, ts, status: String(o.status || ''), item_id: String(it.item_id || ''), model_id: String(it.model_id || ''), pending: !!incPend[key], costRaw: (sc && sc.cost != null) ? Number(sc.cost) : null, cost: (bundle ? null : costY), income: amtY, profit: (bundle ? null : profitY), bundle, nItems, variation: String(it.variation || ''), qty: Number(it.qty) || 1, status: String(o.status || ''), image: String(it.image || '') });   /* ★2026-09-28 明細名・個数・状態も持つ（💰実売の中に「どの明細が売れたか」を出す） */
         });
       });
       lst._ledgerCostMap = cm; lst._ledgerProfitMap = pm; lst._ledgerOrderMap = om;
@@ -53359,7 +53366,7 @@ grant all on listing_plan to anon;</pre><span class="smd-dim">作成後、この
       ov.innerHTML = `<div style="background:#fff;border-radius:10px;padding:20px;max-width:480px"><b>💰 ${esc(name)}</b><div style="margin-top:8px;color:#666;font-size:13px">まだ売れた注文の実績（入金＋仕入が揃ったもの）がありません。</div><div style="text-align:right;margin-top:12px"><button class="oh-close" style="border:1px solid #ddd;background:#fff;border-radius:6px;padding:6px 14px;cursor:pointer">閉じる</button></div></div>`;
     } else {
       const sorted = arr.slice().sort((a, b) => b.ts - a.ts), cs = ledgerCostStatsByName(name), ps = ledgerProfitStatsByName(name);
-      const rows = sorted.map(o => { const rg = regionByCc(o.cc) || {}; const d = new Date(tsMs(o.ts)); const ds = o.ts ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '—'; return `<tr style="${o.bundle ? 'background:#fff8ec' : ''}"><td style="padding:3px 7px;white-space:nowrap">${ds}</td><td style="padding:3px 7px;white-space:nowrap"><span style="color:${rg.color || '#333'};font-weight:700">${CC_FLAG[o.cc] || ''}${o.cc}</span></td><td style="padding:3px 7px;font-family:monospace;font-size:10px;color:#888">${esc(o.sn || '')}</td><td style="padding:2px 4px;width:34px">${o.image ? `<img src="${/^https?:/.test(o.image) ? esc(o.image) : IMG_CDN + esc(String(o.image).replace(/_tn$/, '')) + '_tn'}" loading="lazy" decoding="async" title="${esc(o.variation || '')}" style="width:30px;height:30px;object-fit:cover;border-radius:4px;background:#eee;display:block" onerror="this.style.visibility='hidden'">` : ''}</td><td style="padding:3px 7px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(o.variation || '')}">${o.variation ? esc(o.variation) : '<span class="smd-dim">（単品）</span>'}${o.qty > 1 ? ' <b style="color:#d93025">×' + o.qty + '</b>' : ''}</td><td class="oh-auto" data-cc="${esc(o.cc || '')}" data-v="${esc(o.variation || '')}" style="padding:3px 7px;text-align:center;white-space:nowrap"><span class="smd-dim" style="font-size:10px">…</span></td><td style="padding:3px 7px;text-align:right;white-space:nowrap">${o.income != null ? '¥' + o.income.toLocaleString() : '—'}</td><td style="padding:3px 7px;text-align:right;white-space:nowrap">${o.cost != null ? '¥' + o.cost.toLocaleString() : '—'}</td><td style="padding:3px 7px;text-align:right;white-space:nowrap;font-weight:700">${o.bundle ? `<span title="まとめ買い（${o.nItems}品同時注文）は原価を1品に按分できないため利益不明" style="color:#c47">🧺まとめ買い ?</span>` : (o.profit != null ? `<span style="color:${o.profit >= 0 ? '#1a7f37' : '#d93025'}">${jpy(o.profit)}</span>` : '<span class="smd-dim">—</span>')}</td></tr>`; }).join('');
+      const rows = sorted.map(o => { const rg = regionByCc(o.cc) || {}; const d = new Date(tsMs(o.ts)); const ds = o.ts ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` : '—'; return `<tr style="${o.bundle ? 'background:#fff8ec' : ''}"><td style="padding:3px 7px;white-space:nowrap">${ds}</td><td style="padding:3px 7px;white-space:nowrap"><span style="color:${rg.color || '#333'};font-weight:700">${CC_FLAG[o.cc] || ''}${o.cc}</span></td><td style="padding:3px 7px;font-family:monospace;font-size:10px;color:#888">${esc(o.sn || '')}</td><td style="padding:2px 4px;width:34px">${o.image ? `<img src="${/^https?:/.test(o.image) ? esc(o.image) : IMG_CDN + esc(String(o.image).replace(/_tn$/, '')) + '_tn'}" loading="lazy" decoding="async" title="${esc(o.variation || '')}" style="width:30px;height:30px;object-fit:cover;border-radius:4px;background:#eee;display:block" onerror="this.style.visibility='hidden'">` : ''}</td><td style="padding:3px 7px;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(o.variation || '')}">${o.variation ? esc(o.variation) : '<span class="smd-dim">（単品）</span>'}${o.qty > 1 ? ' <b style="color:#d93025">×' + o.qty + '</b>' : ''}</td><td class="oh-auto" data-cc="${esc(o.cc || '')}" data-v="${esc(o.variation || '')}" data-shop="${esc(o.shop_id || '')}" data-item="${esc(o.item_id || '')}" data-model="${esc(o.model_id || '')}" style="padding:3px 7px;text-align:center;white-space:nowrap"><span class="smd-dim" style="font-size:10px">…</span></td><td style="padding:3px 7px;text-align:right;white-space:nowrap">${o.income != null ? '¥' + o.income.toLocaleString() : '—'}</td><td style="padding:3px 7px;text-align:right;white-space:nowrap">${o.cost != null ? '¥' + o.cost.toLocaleString() : '—'}</td><td style="padding:3px 7px;text-align:right;white-space:nowrap;font-weight:700">${o.bundle ? `<span title="まとめ買い（${o.nItems}品同時注文）は原価を1品に按分できないため利益不明" style="color:#c47">🧺まとめ買い ?</span>` : (o.profit != null ? `<span style="color:${o.profit >= 0 ? '#1a7f37' : '#d93025'}">${jpy(o.profit)}</span>` : '<span class="smd-dim">—</span>')}</td></tr>`; }).join('');
       ov.innerHTML = `<div style="background:#fff;border-radius:10px;width:660px;max-width:96vw;box-shadow:0 8px 40px rgba(0,0,0,.3)">
         <div style="display:flex;align-items:center;gap:8px;padding:14px 18px;border-bottom:1px solid #eee"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">💰 実売の履歴：<span title="${esc(name)}">${esc(name)}</span></b><button class="oh-close" style="border:1px solid #ddd;background:#fff;border-radius:6px;padding:4px 10px;cursor:pointer">閉じる</button></div>
         <div style="padding:14px 18px;max-height:calc(100vh - 160px);overflow:auto">
@@ -53375,7 +53382,7 @@ grant all on listing_plan to anon;</pre><span class="smd-dim">作成後、この
     ov.addEventListener('click', e => { if (e.target === ov) close(); });
     ov.querySelectorAll('.oh-close').forEach(b => b.addEventListener('click', close));
     /* ★2026-09-28 本人「この中にも、自動出品かどうかが分かるように列を」。注文管理の🤖印と同じ判定（台帳の読み込みを待ってから埋める） */
-    const fillAuto = () => ov.querySelectorAll('.oh-auto').forEach(td => { td.innerHTML = ordAutoBadge(td.dataset.cc, td.dataset.v) ? '<span title="🤖自動出品で入れた明細です" style="display:inline-block;background:#ede7f6;color:#5e35b1;border:1px solid #b39ddb;border-radius:8px;padding:0 6px;font-size:10px;font-weight:700">🤖自動</span>' : ''; });
+    const fillAuto = () => ov.querySelectorAll('.oh-auto').forEach(td => { td.innerHTML = ordAutoBadge(td.dataset.cc, td.dataset.v, td.dataset.shop, {item_id: td.dataset.item, model_id: td.dataset.model, variation: td.dataset.v}) ? '<span title="🤖自動出品で入れた明細です" style="display:inline-block;background:#ede7f6;color:#5e35b1;border:1px solid #b39ddb;border-radius:8px;padding:0 6px;font-size:10px;font-weight:700">🤖自動</span>' : ''; });
     if (ov.querySelector('.oh-auto')) (_ordAuto ? Promise.resolve() : (_ordAutoAt = 0, ordAutoLoad())).then(fillAuto).catch(fillAuto);
   }
   // 📈 1商品の 販売/閲覧/いいね の日ごとの推移（listing_stats_history のスナップショット）
@@ -59499,7 +59506,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   function ordersAllShared() {
     if (_ordAllP && Date.now() - _ordAllAt < 900000) return _ordAllP;   /* ★2026-10-12 2分→15分（注文全件・明細つき＝重い。出品ログを開き直すたびに読んでいた） */
     _ordAllAt = Date.now();
-    _ordAllP = sbGetAll('orders', 'select=cc,sn,items,order_ts,status').catch(e => { _ordAllP = null; _ordAllAt = 0; throw e; });
+    _ordAllP = sbGetAll('orders', 'select=cc,sn,items,order_ts,status,shop_id').catch(e => { _ordAllP = null; _ordAllAt = 0; throw e; });
     return _ordAllP;
   }
   var _lstOrd = null, _lstOrdLoading = null, _lstOrdAt = 0, _lstOrdIdx = null, _lstOrdSig = '', _lstOrdFailAt = 0;
