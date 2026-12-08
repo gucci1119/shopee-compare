@@ -2052,7 +2052,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261209-000328';
+  const APP_BUILD = '20261209-001019';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -34085,8 +34085,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-09', items: [
+      '<b>入金転記の応答を待ちます。</b> 結果が未確認のときは、画像転記を次の回に回して実行記録に残します。',
       '<b>やることのタイトルの保存結果を確認します。</b> 対象の行を更新できなかったときは成功と表示せず、保存エラーを表示します。',
     ], itemsEn: [
+      '<b>Scheduled transfers wait for the deposit transfer response.</b> If the result is unconfirmed, image transfer is deferred and recorded in the run history.',
       '<b>Task title updates are verified.</b> If the task row cannot be updated, the app shows a save error.',
     ] },
     { date: '2026-12-08', items: [
@@ -68176,26 +68178,21 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       depAutoArm(Date.now() + 30 * 60 * 1000);   // 30分後にもう一度みる
       return;
     }
-    // ★順番に。F/G が終わってから画像。
-    const clickAndWait = (btnId, statusId) => new Promise(resolve => {
-      const b = document.getElementById(btnId); if (!b) return resolve();
-      b.click();
-      const t0 = Date.now();
-      const iv = setInterval(() => {
-        const busy = document.getElementById(btnId) && document.getElementById(btnId).disabled;
-        if (!busy || Date.now() - t0 > 20 * 60 * 1000) { clearInterval(iv); resolve(); }
-      }, 3000);
-    });
-    // ★明細（{国}_row）は 2026-10-01 から各国のセラーセンターのタブが3時間おきに自分で入れ替える（ここからは呼ばない）。
-    //   2026-10-24 レビュー#9：前は rowAllGo を呼んで毎回「見送り」を記録し、直近の記録の枠を埋めていた
-    await clickAndWait('dep-run', 'dep-status');
+    // F/G の処理結果を待つ。応答が途切れたときは向こうで書き込みが続くため、画像も次の回まで待つ。
+    // 注文明細（{国}_row）は各国のSeller Centreタブが更新する。
+    if (await depRun() === 'pending') {
+      depRunsSave(depRecordRow('自動', null, '画像は次回：入金転記の結果が未確認のため'));
+      try { renderDepRuns(); } catch (_) {}
+      depAutoArm();
+      return;
+    }
     // ★自動のときは画像を「直近7日」で回す（2026-09-11 本人指摘「画像を撮れてないところある」）。
     //   既定の「当日(最新日)」だと、あとから同期された前日の注文（例：9/10のBR 4件が 00:52 に同期→04:16 の回は 9/11 しか見ない）が
     //   一生入らなかった。書き済みの行は GAS 側で飛ばす（既に画像あり）ので、広げても二重には書かない。
     const irEl = document.getElementById('img-range'); const irPrev = irEl ? irEl.value : null;
     if (irEl) irEl.value = 'l7';
-    await clickAndWait('img-run', 'img-status');
-    if (irEl && irPrev != null) irEl.value = irPrev;
+    try { await imgRun(); }
+    finally { if (irEl && irPrev != null) irEl.value = irPrev; }
     try { renderDepRuns(); } catch (_) {}
     try { localStorage.setItem('smdDepAutoLast', String(Date.now())); } catch (_) {}
     depAutoArm();
@@ -68935,10 +68932,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       });
       if (depAutoOn()) depAutoArm(depAutoInitialAt());
     } }
-  document.getElementById('dep-run').addEventListener('click', async () => {
+  async function depRun() {
     const btn = document.getElementById('dep-run');
     const st = document.getElementById('dep-status');
-    if (btn.disabled) return;
+    if (btn.disabled) return 'pending';
     if (demoOn()) { st.textContent = '🎭 デモ表示モードのままです。転記を中止しました（ダミーの値が利益管理表に書き込まれるため）。🎭を戻してからやり直してください'; return; }
     if (toolBusy) { st.textContent = toolBusyMsg(); return; }
     if (state.mode !== 'live') { st.textContent = '❌ ライブモード（中継・Tampermonkey 入りPC）でのみ実行できます'; return; }
@@ -69000,13 +68997,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         depRunsSave(depRecordRow('入金F/G', typeof plan !== 'undefined' ? plan : null, '待ち時間切れ（結果は未確認）'));
         toolBusy = null;
         setTimeout(() => { const b2 = document.getElementById('dep-run'); if (b2) b2.disabled = false; }, DEP_COOLDOWN_MS);
-        return;   // ★ここでボタンを戻さない（5分は押せない）
+        return 'pending';   // ボタンは5分間無効のまま
       }
       st.textContent += `\n❌ ${e.message}`;
       depRunsSave(depRecordRow('入金F/G', typeof plan !== 'undefined' ? plan : null, '失敗: ' + ((e && e.message) || e)));
     }
     btn.disabled = false; toolBusy = null;
-  });
+  }
+  document.getElementById('dep-run').addEventListener('click', depRun);
 
   // ---------------- 転記: 商品画像（注文データ → AC列） ----------------
   async function waitOrdersLoaded(st) {
@@ -69021,7 +69019,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     throw new Error('注文データの読み込みがタイムアウトしました');
   }
 
-  document.getElementById('img-run').addEventListener('click', async () => {
+  async function imgRun() {
     const btn = document.getElementById('img-run');
     const st = document.getElementById('img-status');
     if (demoOn()) { st.textContent = '🎭 デモ表示モードのままです。転記を中止しました（ダミーの商品名がAC列に焼き付くため）。🎭を戻してからやり直してください'; return; }
@@ -69142,7 +69140,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       try { depRunsSave(depRecordRow('画像', null, '失敗: ' + ((e && e.message) || e))); renderDepRuns(); } catch (_) {}
     }
     btn.disabled = false; toolBusy = null;
-  });
+  }
+  document.getElementById('img-run').addEventListener('click', imgRun);
 
   // ---------------- 売れ行き: コントロール ----------------
   const segHandler = (segId, apply, refetch) => {
