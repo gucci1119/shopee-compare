@@ -1080,6 +1080,19 @@
   #smd-logout{white-space:nowrap;}
   /* ★2026-11-17 05（本人「金額は1の位で右寄せ」11/16）：data-numr の表は1列目（名前・月）以外を右寄せ・数字は同じ幅 */
   table[data-numr] td:not(:first-child), table[data-numr] th:not(:first-child) { text-align: right; font-variant-numeric: tabular-nums; }
+  .pr-history { margin-bottom:10px; }
+  .pr-history h3 { margin:0 0 4px; font-size:14px; }
+  .pr-history > div { overflow-x:auto; }
+  .pr-history table { border-collapse:collapse; font-variant-numeric:tabular-nums; width:min(100%, 560px); }
+  .pr-history table :is(th,td) { position:static; padding:4px 8px; border-bottom:1px solid #8894a33d; text-align:right; white-space:nowrap; }
+  .pr-history table th:first-child { text-align:left; }
+  .pr-history td small { display:block; font-size:10px; }
+  .pr-history-bar { display:block; position:relative; height:4px; background:linear-gradient(90deg,transparent 49.5%,#8894a3 49.5%,#8894a3 50.5%,transparent 50.5%); }
+  .pr-history-bar i { position:absolute; top:0; bottom:0; border-radius:2px; background:#227a58; }
+  .pr-history-loss { color:#bb3026; }
+  .pr-history-loss i { background:currentColor; }
+  :root[data-theme="dark"] .pr-history-loss { color:#ff7b72; }
+  .pr-history-toggle { margin-right:4px; padding:0 6px; font-size:11px; }
 </style>
 <!-- ★2026-12-04 05-13（00 経由・本人「何か表示崩れてるとこない？」）：Windows の絵文字の字には国旗の形が無く、🇵🇭 が「PH」の2文字で出る
      （国の字と並ぶと「PH PH」になる）。8か国の国旗だけを描いた小さい字（tools/make_flag_font.py で作成・外の素材やサイトは使わない）を
@@ -2039,7 +2052,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261208-054031';
+  const APP_BUILD = '20261208-140743';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6783,6 +6796,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     '違反巡回の前にDBの応答を確認できませんでした': 'Could not verify the database response before the review',
     '違反巡回の読取中…': 'Reading violation review results…',
     '違反巡回の読取が完了しました': 'Violation review reads complete',
+    '利益履歴': 'Profit history', '月ごとの粗利': 'Monthly gross profit', '注文月': 'Order month',
+    '注文月不明': 'Unknown order month', '（今月・途中）': '(current month, so far)', '粗利に含めた点数': 'Units with profit',
     '違反巡回の途中結果を保持しました': 'Kept the violation review results retrieved so far',
     '違反巡回の応答を照合できませんでした': 'Could not verify the violation review response',
     '出品違反を確認': 'Review listing violations',
@@ -34037,8 +34052,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-08', items: [
+      '<b>商品別の利益に「利益履歴」を追加しました。</b> 各商品の月別粗利・売れた点数・1点あたりの粗利を、上の期間と絞り込みに合わせて確認できます。',
       '🤖 <b>注文の「自動（第3・Amazon）」表示を修正しました。</b> 同じ色名の明細が別の店にあっても、店舗・商品・明細のIDが一致する注文だけに表示します。自動出品の絞り込みにも反映しました。',
     ], itemsEn: [
+      '<b>Added profit history to Profit by product.</b> Open a product to see monthly gross profit, units sold, and gross profit per unit for the selected period and filters.',
       '🤖 <b>Fixed the “Auto (Shop 3 · Amazon)” label on orders.</b> The order list and its auto-listing filter now match the shop, product and variation IDs, even when shops use the same variation name.',
     ] },
     { date: '2026-12-06', items: [
@@ -66243,6 +66260,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     const V = prVarPer();
     const groups = new Map(), tot = { n: 0, gross: 0, orders: 0, unitsP: 0, units: 0, uncounted: {} };
+    const historyKey = PR.group !== 'hw' ? PR.open : null;
     const skipProfit = (gr, reason, qty) => {
       const reasons = gr.uncounted || (gr.uncounted = {});
       reasons[reason] = (reasons[reason] || 0) + qty;
@@ -66313,6 +66331,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (!inP || !inMode) return;
         /* ★2026-11-05 本人「11月に5個・10月に5個売れたら10個分の合計額が出るんじゃないの？」：売れた数は期間に売れた全部（nP）。粗利の1点あたりなどは粗利に入れた点数（n）で割る */
         gr.nP = (gr.nP || 0) + q; tot.unitsP = (tot.unitsP || 0) + q;
+        // 開いている行だけ、注文の表示上限とは別に全点数を月別に集計する。
+        let month = null;
+        if (key === historyKey) {
+          const ym = /^\d{4}-(0[1-9]|1[0-2])-\d{2}$/.test(d) ? d.slice(0, 7) : '';
+          const months = gr.months || (gr.months = {});
+          month = months[ym] || (months[ym] = { sold: 0, counted: 0, gross: 0 });
+          month.sold += q;
+        }
         gr.byCc = gr.byCc || {}; const bc = gr.byCc[o.cc] || (gr.byCc[o.cc] = { nP: 0, n: 0, sales: 0, salesL: 0, ded: 0, cost: 0, gross: 0, vari: 0, last: '' }); bc.nP += q; if (d > bc.last) bc.last = d;
         gr.labels = gr.labels || {}; gr.labels[label] = (gr.labels[label] || 0) + q;
         gr.lcc = gr.lcc || {}; (gr.lcc[label] || (gr.lcc[label] = {}))[o.cc] = ((gr.lcc[label] || {})[o.cc] || 0) + q;
@@ -66326,12 +66352,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (!known) {
           if (paypal.pending) skipProfit(gr, 'paypal', q);
           else if (cost != null || (dep == null && !(salesL > 0))) skipProfit(gr, 'payout', q);
-          else (gr.pend || (gr.pend = [])).push({ q, depY: dep != null ? dep * rate * sh : null, pp: pp * sh, sales: sales * sh, salesL: salesL * sh, cc: o.cc, d, sn: o.sn, rate, order_ts: o.order_ts, vari: V * sh, oldDep: !!oldDep, depFixed: !!(depInfo && depInfo.fixed) });
+          else (gr.pend || (gr.pend = [])).push({ q, depY: dep != null ? dep * rate * sh : null, pp: pp * sh, sales: sales * sh, salesL: salesL * sh, cc: o.cc, d, sn: o.sn, rate, order_ts: o.order_ts, vari: V * sh, oldDep: !!oldDep, depFixed: !!(depInfo && depInfo.fixed), month });
           return;
         }
         if (!(salesL > 0)) { tot.noSales = (tot.noSales || 0) + 1; }
         if (src === 'est') gr.est = (gr.est || 0) + q; else if (src === 'sheet') gr.sheet = (gr.sheet || 0) + q;   /* ★レビュー（低）：売上が空の注文は、売り値の平均と幅に入れない（粗利には入れる＝利益明細と同じ） */
         const uc = cost * sh / q, us = sales * sh / q, ul = salesL * sh / q;
+        if (month) { month.counted += q; month.gross += g * sh; }
         gr.n += q; gr.sales += sales * sh; gr.gross += g * sh; gr.cost += cost * sh; gr.ded += ded * sh; gr.vari = (gr.vari || 0) + V * sh;   /* 1件の変動費は注文1件の物＝点数で割って配る */
         bc.n += q; bc.sales += sales * sh; bc.salesL += salesL * sh; bc.ded += ded * sh; bc.cost += cost * sh; bc.gross += g * sh; bc.vari += V * sh;
         gr.cMin = Math.min(gr.cMin, uc); gr.cMax = Math.max(gr.cMax, uc); { const ug = g * sh / q; gr.gMin = Math.min(gr.gMin == null ? Infinity : gr.gMin, ug); gr.gMax = Math.max(gr.gMax == null ? -Infinity : gr.gMax, ug); }
@@ -66352,6 +66379,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         else if (p.salesL > 0) { try { const pr = prEstimateOrderProfit(p.cc, uc, p.salesL / p.q, p, p.rate); if (pr && isFinite(pr.profit)) g2 = pr.profit * p.q + p.pp; } catch (_) {} }
         if (g2 == null) { skipProfit(gr, 'payout', p.q); return; }
         const ded2 = p.sales - (g2 - p.pp + costE) - p.pp;
+        if (p.month) { p.month.counted += p.q; p.month.gross += g2; }
         gr.n += p.q; gr.sales += p.sales; gr.gross += g2; gr.cost += costE; gr.ded += ded2; gr.est = (gr.est || 0) + p.q; gr.vari = (gr.vari || 0) + p.vari;
         { const bc2 = (gr.byCc || {})[p.cc]; if (bc2) { bc2.n += p.q; bc2.sales += p.sales; bc2.salesL += p.salesL; bc2.ded += ded2; bc2.cost += costE; bc2.gross += g2; bc2.vari += p.vari; } }
         const ug = g2 / p.q; gr.gMin = Math.min(gr.gMin == null ? Infinity : gr.gMin, ug); gr.gMax = Math.max(gr.gMax == null ? -Infinity : gr.gMax, ug);
@@ -66453,6 +66481,26 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (x.bundle && Number(x.bundle.d)) parts.push('まとめ買い ' + n(x.bundle.d));
     return parts.length ? `<div class="smd-dim" style="font-size:10px;line-height:1.3;white-space:normal;max-width:220px;margin-left:auto">${esc(parts.join('・'))}（注文全体）</div>` : '';
   }
+  function prHistoryHtml(r, yen) {
+    const months = Object.entries(r.months || {}).sort(([a], [b]) => b.localeCompare(a));
+    if (!months.length) return '';
+    const currentMonth = jstDate(Date.now()).slice(0, 7);
+    const scale = months.reduce((max, [, m]) => Math.max(max, Math.abs(m.gross)), 1);
+    const lines = months.map(([month, m]) => {
+      const label = month ? esc(month) : '<span>注文月不明</span>';
+      const ongoing = month === currentMonth ? ' <small class="smd-dim">（今月・途中）</small>' : '';
+      const basis = m.counted < m.sold ? `<small class="smd-dim"><span>粗利に含めた点数</span> ${m.counted.toLocaleString()}</small>` : '';
+      const bar = m.gross ? `<span class="pr-history-bar" aria-hidden="true"><i style="width:${Math.abs(m.gross) / scale * 50}%;${m.gross < 0 ? 'right:50%' : 'left:50%'}"></i></span>` : '';
+      return `<tr><th scope="row">${label}${ongoing}</th><td>${m.sold.toLocaleString()}${basis}</td>
+        <td class="${m.gross < 0 ? 'pr-history-loss' : ''}"><strong>${m.counted ? yen(m.gross) : '—'}</strong>${bar}</td>
+        <td>${m.counted ? yen(m.gross / m.counted) : '—'}</td></tr>`;
+    }).join('');
+    return `<section class="pr-history" id="pr-product-history" aria-labelledby="pr-product-history-title">
+      <h3 id="pr-product-history-title">月ごとの粗利</h3>
+      <div><table><thead><tr><th scope="col">注文月</th><th scope="col">売れた数</th><th scope="col">粗利の合計</th><th scope="col">粗利/点</th></tr></thead><tbody>${lines}</tbody></table></div>
+    </section>`;
+  }
+
   function prDetailHtml(r, R, yen) {
     const cur = (cc) => (regionByCc(cc) || {}).cur || '';
     const fmtL = (cc, v) => cur(cc) + Number(v).toLocaleString('en-US', { maximumFractionDigits: (regionByCc(cc) || {}).priceUnit < 1 ? 2 : 0 });
@@ -66472,6 +66520,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     const ords = r.ords.slice().sort((a, b) => b.d.localeCompare(a.d));
     return `<div style="padding:8px 10px;background:#fafbfc;border:1px solid #e3e6ea;border-radius:8px;font-size:12.5px;line-height:1.7">
+      ${prHistoryHtml(r, yen)}
       <div><b>仕入れ値</b>：1点あたり ${yen(avgC)}（いちばん安い ${yen(r.cMin)}〜いちばん高い ${yen(r.cMax)}）・合計 ${yen(r.cost)}</div>
       <div><b>売り値</b>：1点あたり ${yen(avgS)}（${esc(locTxt)}）（いちばん安い ${yen(r.sMin)}〜いちばん高い ${yen(r.sMax)}）</div>
       <div><b>手数料・送料など</b>（売り値から Shopee の入金までに引かれた額＝販売・決済の手数料、送料、まとめ買い割引やクーポン、為替の差）：1点あたり ${yen(avgD)}　⇒　売り値 ${yen(avgS)} − 手数料・送料など ${yen(avgD)} − 仕入れ値 ${yen(avgC)} ＝ <b>粗利 ${yen(r.n > 0 ? r.gross / r.n : 0)}</b>/点（粗利に入れた ${r.n}点・売れた ${r.nP || 0}点）</div>
@@ -66656,7 +66705,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       ${PR.group === 'prod' && PR.merge === undefined ? '<div style="margin:6px 0;color:#d93025;font-size:12px">⚠ 手でまとめた行・言い換えの表を読めませんでした。いまは既定の言い換えだけで束ねています。🔄 更新を押してください</div>' : ''}
       <div><table class="prk-tbl">
         <thead><tr>${th('順位')}${th({ prod: '明細', model: '明細', item: 'カタログ', hw: '機種' }[PR.group] || '明細', 'left')}${sth('n', '売れた数', 'left')}${sth('gross', '粗利の合計')}${sth('per', '粗利/点')}${sth('sale', '売り値/点')}${sth('cost', '仕入れ値/点')}${sth('be', '<span title="価格計算と同じ式（国ごとの手数料・送料・為替）で、売れた点数がいちばん多い国で出します。損益分岐＝粗利が0（1件の変動費 約¥240 込み）。目標の粗利＝10/25 に決めた値付けの決まりの粗利。右の数字は「この仕入れ値までなら分岐・目標の粗利を守れる」上限。行を開くと国ごとに見えます。並べ替えは損益分岐の売り値（円）で" style="cursor:help;border-bottom:1px dotted #999">損益分岐/点</span>')}</tr></thead>
-        <tbody>${shown.map((r, i) => { const open = PR.open === r.key; return `<tr class="pr-row${open ? ' open' : ''}" data-key="${esc(r.key)}" style="cursor:pointer"><td class="rk">${i + 1}</td><td class="nm"><div style="display:flex;gap:6px;align-items:flex-start"><div style="min-width:0;flex:1">${boxChip(r)}${r.est ? `<span title="入金がまだ・無い注文は価格計算と同じ式で、仕入れが分からない物は同じ商品の平均の仕入れで概算した点数" style="display:inline-block;margin-right:4px;padding:0 5px;border-radius:4px;background:#fff4e5;color:#b45309;font-size:10.5px">概算 ${r.est}点</span>` : ''}${r.unitsOut ? `<span title="行を開くと粗利に入れなかった理由が表示されます" style="display:inline-block;margin-right:4px;padding:0 5px;border-radius:4px;background:#f1f3f5;color:#5a6b8c;font-size:10.5px"><span>粗利に入れられなかった</span> <b>${r.unitsOut.toLocaleString()}</b><span>点</span></span>` : ''}${r.sheet ? `<span title="入金または仕入れに古い月の利益管理表を使った点数" style="display:inline-block;margin-right:4px;padding:0 5px;border-radius:4px;background:#eef5ff;color:#2673dd;font-size:10.5px">利益管理表 ${r.sheet}点</span>` : ''}${PR.group === 'prod' ? prNameList(r, open) + `<div class="prk-sub">${prMoreBtn(r, open)}${Object.keys(r.cc || {}).sort((a, b) => r.cc[b] - r.cc[a]).map(c => `<span title="この国の粗利の合計" style="padding:0 4px;border-radius:4px;background:${(regionByCc(c) || {}).color || '#888'};color:#fff;font-size:11px;white-space:nowrap">${c} ${yen(r.cc[c])}</span>`).join('')}<button class="pr-mg" data-key="${esc(r.key)}" title="同じ物なのに別の行になっている時、もう1つの行を選んで1行にまとめます（あとで外せます）" style="margin:4px 0 0 0;padding:0 6px;border:1px solid ${PR.pick && PR.pick.key === r.key ? '#ee4d2d' : '#c7cdd6'};border-radius:5px;background:${PR.pick && PR.pick.key === r.key ? '#fdf0ec' : '#fff'};cursor:pointer;font-size:10.5px;color:#5a6b8c">${PR.pick ? (PR.pick.key === r.key ? '⇄ この行を選んでいます（もう一度押すとやめる）' : '⇄ この行とまとめる') : '⇄ ほかの行とまとめる'}</button></div>` : `<div style="display:flex;gap:6px;align-items:flex-start">${prImgs(r)}<div>${prLabelHtml(r.label)}${PR.group !== 'hw' && r.hw !== '他' ? ` <span class="smd-dim" style="font-size:10.5px">${esc(r.hw)}</span>` : ''}<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:3px">${Object.keys(r.cc || {}).sort((a, b) => r.cc[b] - r.cc[a]).map(c => `<span title="この国の粗利の合計" style="padding:0 4px;border-radius:4px;background:${(regionByCc(c) || {}).color || '#888'};color:#fff;font-size:11px;white-space:nowrap">${c} ${yen(r.cc[c])}</span>`).join('')}</div></div></div>`}</div></div></td>${'<td class="l">'}${('<span class="prk-n">' + (r.nP || 0).toLocaleString() + '</span><span class="prk-s">30日 ' + r.n30 + (prRefNow() ? '（参考）' : '') + '</span><span class="prk-s">90日 ' + r.n90 + '</span><span class="prk-s">' + esc(r.last || '') + '</span>')}</td>${td('<span class="prk-n prk-b' + neg(r.gross) + '">' + yen(r.gross) + '</span><span class="prk-s">ROI ' + (r.cost > 0 ? Math.round(r.gross / r.cost * 100) + '%' : '—') + '</span>')}${r.n > 0 ? td('<span class="prk-n prk-b' + neg(r.gross) + '">' + yen(r.gross / r.n) + '</span>' + prRng(r.gMin, r.gMax, r.n)) + td('<span class="prk-n">' + yen(r.sales / r.n) + '</span>' + prRng(r.sMin, r.sMax, r.n) + prCcDiff(r)) + td('<span class="prk-n">' + yen(r.cost / r.n) + '</span>' + prRng(r.cMin, r.cMax, r.n)) + prBECell(r) : td('—') + td('—') + td('—') + td('—')}</tr>${open ? `<tr><td></td><td colspan="7" style="padding:4px 6px 10px;white-space:normal;text-align:left">${prDetailHtml(r, R, yen)}</td></tr>` : ''}`; }).join('')}</tbody></table></div>
+        <tbody>${shown.map((r, i) => { const open = PR.open === r.key; return `<tr class="pr-row${open ? ' open' : ''}" data-key="${esc(r.key)}" style="cursor:pointer"><td class="rk">${i + 1}</td><td class="nm"><div style="display:flex;gap:6px;align-items:flex-start"><div style="min-width:0;flex:1">${boxChip(r)}${PR.group !== 'hw' ? `<button type="button" class="smd-btn pr-history-toggle" aria-expanded="${open}"${open ? ' aria-controls="pr-product-history"' : ''}>利益履歴</button>` : ''}${r.est ? `<span title="入金がまだ・無い注文は価格計算と同じ式で、仕入れが分からない物は同じ商品の平均の仕入れで概算した点数" style="display:inline-block;margin-right:4px;padding:0 5px;border-radius:4px;background:#fff4e5;color:#b45309;font-size:10.5px">概算 ${r.est}点</span>` : ''}${r.unitsOut ? `<span title="行を開くと粗利に入れなかった理由が表示されます" style="display:inline-block;margin-right:4px;padding:0 5px;border-radius:4px;background:#f1f3f5;color:#5a6b8c;font-size:10.5px"><span>粗利に入れられなかった</span> <b>${r.unitsOut.toLocaleString()}</b><span>点</span></span>` : ''}${r.sheet ? `<span title="入金または仕入れに古い月の利益管理表を使った点数" style="display:inline-block;margin-right:4px;padding:0 5px;border-radius:4px;background:#eef5ff;color:#2673dd;font-size:10.5px">利益管理表 ${r.sheet}点</span>` : ''}${PR.group === 'prod' ? prNameList(r, open) + `<div class="prk-sub">${prMoreBtn(r, open)}${Object.keys(r.cc || {}).sort((a, b) => r.cc[b] - r.cc[a]).map(c => `<span title="この国の粗利の合計" style="padding:0 4px;border-radius:4px;background:${(regionByCc(c) || {}).color || '#888'};color:#fff;font-size:11px;white-space:nowrap">${c} ${yen(r.cc[c])}</span>`).join('')}<button class="pr-mg" data-key="${esc(r.key)}" title="同じ物なのに別の行になっている時、もう1つの行を選んで1行にまとめます（あとで外せます）" style="margin:4px 0 0 0;padding:0 6px;border:1px solid ${PR.pick && PR.pick.key === r.key ? '#ee4d2d' : '#c7cdd6'};border-radius:5px;background:${PR.pick && PR.pick.key === r.key ? '#fdf0ec' : '#fff'};cursor:pointer;font-size:10.5px;color:#5a6b8c">${PR.pick ? (PR.pick.key === r.key ? '⇄ この行を選んでいます（もう一度押すとやめる）' : '⇄ この行とまとめる') : '⇄ ほかの行とまとめる'}</button></div>` : `<div style="display:flex;gap:6px;align-items:flex-start">${prImgs(r)}<div>${prLabelHtml(r.label)}${PR.group !== 'hw' && r.hw !== '他' ? ` <span class="smd-dim" style="font-size:10.5px">${esc(r.hw)}</span>` : ''}<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:3px">${Object.keys(r.cc || {}).sort((a, b) => r.cc[b] - r.cc[a]).map(c => `<span title="この国の粗利の合計" style="padding:0 4px;border-radius:4px;background:${(regionByCc(c) || {}).color || '#888'};color:#fff;font-size:11px;white-space:nowrap">${c} ${yen(r.cc[c])}</span>`).join('')}</div></div></div>`}</div></div></td>${'<td class="l">'}${('<span class="prk-n">' + (r.nP || 0).toLocaleString() + '</span><span class="prk-s">30日 ' + r.n30 + (prRefNow() ? '（参考）' : '') + '</span><span class="prk-s">90日 ' + r.n90 + '</span><span class="prk-s">' + esc(r.last || '') + '</span>')}</td>${td('<span class="prk-n prk-b' + neg(r.gross) + '">' + yen(r.gross) + '</span><span class="prk-s">ROI ' + (r.cost > 0 ? Math.round(r.gross / r.cost * 100) + '%' : '—') + '</span>')}${r.n > 0 ? td('<span class="prk-n prk-b' + neg(r.gross) + '">' + yen(r.gross / r.n) + '</span>' + prRng(r.gMin, r.gMax, r.n)) + td('<span class="prk-n">' + yen(r.sales / r.n) + '</span>' + prRng(r.sMin, r.sMax, r.n) + prCcDiff(r)) + td('<span class="prk-n">' + yen(r.cost / r.n) + '</span>' + prRng(r.cMin, r.cMax, r.n)) + prBECell(r) : td('—') + td('—') + td('—') + td('—')}</tr>${open ? `<tr><td></td><td colspan="7" style="padding:4px 6px 10px;white-space:normal;text-align:left">${prDetailHtml(r, R, yen)}</td></tr>` : ''}`; }).join('')}</tbody></table></div>
       ${R.rows.length > 100 && !PR.more ? `<div style="margin-top:8px"><button class="pr-more" style="padding:5px 12px;border:1px solid #c7cdd6;border-radius:6px;background:#fff;cursor:pointer">残り ${(R.rows.length - 100).toLocaleString()}件も出す</button></div>` : ''}`;
     try { smdFitToScreen(body.querySelector('.prk-tbl')); } catch (_) {}   /* ★11/5 表は画面に見えている幅まで（窓が画面より大きい時に 1,877px まで伸びない） */
     void heldReady.then(() => {
@@ -66676,7 +66725,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       prSave(); renderProfitRank(); }));
     body.querySelectorAll('.pr-date').forEach(el => el.addEventListener('change', () => { PR[el.dataset.k] = el.value; PR.more = false; PR.open = null; prSave(); renderProfitRank(); }));
     body.querySelectorAll('.pr-chk').forEach(el => el.addEventListener('change', () => { PR[el.dataset.k] = el.checked; PR.more = false; PR.open = null; renderProfitRank(); }));
-    body.querySelectorAll('.pr-row').forEach(tr => tr.addEventListener('click', () => { PR.open = PR.open === tr.dataset.key ? null : tr.dataset.key; renderProfitRank(); }));
+    body.querySelectorAll('.pr-row').forEach(tr => tr.addEventListener('click', async e => {
+      const key = tr.dataset.key;
+      const restoreFocus = e.target.closest('.pr-history-toggle');
+      PR.open = PR.open === key ? null : key;
+      await renderProfitRank();
+      if (restoreFocus) body.querySelector(`.pr-row[data-key="${CSS.escape(key)}"] .pr-history-toggle`)?.focus({ preventScroll: true });
+    }));
     body.querySelectorAll('.pr-altmore').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); PR.expAlt = PR.expAlt || new Set(); if (PR.expAlt.has(b.dataset.key)) PR.expAlt.delete(b.dataset.key); else PR.expAlt.add(b.dataset.key); renderProfitRank(); }));
     { const po = body.querySelector('.pr-pickoff'); if (po) po.addEventListener('click', () => { PR.pick = null; renderProfitRank(); }); }
     body.querySelectorAll('.pr-mg').forEach(b => b.addEventListener('click', async e => {
