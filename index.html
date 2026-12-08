@@ -2052,7 +2052,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261209-001019';
+  const APP_BUILD = '20261209-001950';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -34085,9 +34085,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-09', items: [
+      '<b>過去の利益管理表は、取込対象のタブに欠けがあると未確認として記録します。</b> 前回の注文データを保持します。',
       '<b>入金転記の応答を待ちます。</b> 結果が未確認のときは、画像転記を次の回に回して実行記録に残します。',
       '<b>やることのタイトルの保存結果を確認します。</b> 対象の行を更新できなかったときは成功と表示せず、保存エラーを表示します。',
     ], itemsEn: [
+      '<b>Historical profit imports flag unreadable or missing tabs for review.</b> Previously imported order data is retained.',
       '<b>Scheduled transfers wait for the deposit transfer response.</b> If the result is unconfirmed, image transfer is deferred and recorded in the run history.',
       '<b>Task title updates are verified.</b> If the task row cannot be updated, the app shows a save error.',
     ] },
@@ -66071,7 +66073,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
      ①古い月の利益管理表（⭐ YYYYMM_shopee_利益管理表・{国}_p／{国}2_p）を、ボタンを押した時に月ごとに1回だけ読み、app_kv profit_sheet_old に控える（本番の costs には書かない）
      ②それでも無い物は価格計算と同じ式（priceProfitFor）で粗利を見込み、「見込み」の印を付ける。入金明細の取り直し（GAS の枠を食う）はしない。
      見出しで11月様式を確認して読む。入金は注文ごとに最初の金額、仕入額は明細の数値を合計する。 */
-  const PR_OLD_READ_VERSION = 3;
+  const PR_OLD_READ_VERSION = 4;
   async function prOldLoad() {
     try { const r = await sbGet('app_kv', 'select=v&k=eq.profit_sheet_old'); PR.old = (r && r[0] && r[0].v) || { items: {}, months: {} }; } catch (_) { PR.old = PR.old || null; }
   }
@@ -66132,19 +66134,19 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const info = await read('/htmlview');
     const gids = new Map(Array.from(info.matchAll(/items\.push\(\{name: "([a-z0-9_]+)", pageUrl: "[^"]+", gid: "([0-9]+)"/g), match => [match[1], match[2]]));
     const orders = new Map();
-    let tabs = 0;
+    const tabNames = [];
     for (const {cc} of REGIONS) {
       const code = cc.toLowerCase();
       for (const name of [code + '_p', code + '2_p']) {
         const gid = gids.get(name);
         if (!gid) continue;
         const rows = prOldCsvRows(await read('/export?format=csv&gid=' + gid));
-        if (String(rows[0]?.[23] ?? '').trim() !== 'Order ID') continue;
+        if (String(rows[0]?.[23] ?? '').trim() !== 'Order ID') throw new Error(name + ' の注文番号の列を確認できません');
         for (const [key, item] of prOldCollectTab(rows.slice(1), cc, ym)) orders.set(key, item);
-        tabs++;
+        tabNames.push(name);
       }
     }
-    return { orders, tabs };
+    return { orders, tabNames };
   }
   async function prOldBuild(btn, say) {
     if (!settings.sbSecret) { alert('⚙️設定の書き込みキーが要ります'); return; }
@@ -66155,27 +66157,36 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const yms = [...need].sort();
     const old = { items: { ...PR.old?.items }, months: { ...PR.old?.months } };
     let got = 0, mOk = 0, mNo = 0;
+    const markUnread = (ym, why) => {
+      // 前回までの注文を保持し、この月を次回も確認できるようにする。
+      old.months[ym] = { ...old.months[ym], ok: false, why };
+      mNo++;
+    };
     for (let i = 0; i < yms.length; i++) {
       const ym = yms[i]; if (say) say('📄 ' + ym + ' の利益管理表を読んでいます（' + (i + 1) + '/' + yms.length + '）…');
       const prior = old.months[ym];
       if (prior?.ok && prior.readVersion === PR_OLD_READ_VERSION) { mOk++; continue; }
       let id = null; try { const j = await fetch(u + '?action=sheet_id&ym=' + ym, { credentials: 'omit' }).then(x => x.json()); if (j && j.ok && j.id) id = j.id; } catch (_) {}
-      if (!id) { old.months[ym] ??= { ok: false, why: 'シートが見つからない' }; mNo++; continue; }
+      if (!id) { markUnread(ym, 'シートが見つからない'); continue; }
       let sheet;
       try { sheet = await prOldReadMonthlyTabs(id, ym); }
-      catch (error) { old.months[ym] ??= { ok: false, why: String(error?.message || error) }; mNo++; continue; }
-      const { orders: monthOrders, tabs } = sheet;
-      if (!tabs) {
-        old.months[ym] ??= { ok: false, why: '対応する利益管理表の見出しが無い' };
-        mNo++;
+      catch (error) { markUnread(ym, String(error?.message || error)); continue; }
+      const { orders: monthOrders, tabNames } = sheet;
+      if (!tabNames.length) {
+        markUnread(ym, '対応する利益管理表の見出しが無い');
         continue;
       }
-      if (prior?.ok && (tabs < prior.tabs || (!monthOrders.size && prior.n > 0))) {
-        mNo++;
+      const missingTabs = (prior?.tabNames || []).filter(name => !tabNames.includes(name));
+      if (missingTabs.length || tabNames.length < (prior?.tabs || 0)) {
+        markUnread(ym, missingTabs.length ? '前に読めたタブが無い：' + missingTabs.join('、') : '前より読めたタブが少ない');
+        continue;
+      }
+      if (!monthOrders.size && prior?.n > 0) {
+        markUnread(ym, '前回読めた注文が見つからない');
         continue;
       }
       for (const [key, item] of monthOrders) old.items[key] = item;
-      old.months[ym] = { ok: true, n: monthOrders.size, tabs, readVersion: PR_OLD_READ_VERSION };
+      old.months[ym] = { ok: true, n: monthOrders.size, tabs: tabNames.length, tabNames, readVersion: PR_OLD_READ_VERSION };
       mOk++;
       got += monthOrders.size;
     }
