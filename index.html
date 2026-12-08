@@ -2052,7 +2052,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261208-232644';
+  const APP_BUILD = '20261209-000328';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -10922,6 +10922,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "2店舗目の注文": "Second-shop orders",   /* ★2026-11-27 05 */
     "件は2店舗目の表（{国}2_p）の AC に送りました": " were sent to column AC of the second-shop sheet ({cc}2_p)",   /* ★2026-11-27 05 */
     "3店舗目など本店・2店舗目以外の注文": "Orders from shops other than the main and second shop (e.g. third shop)",   /* ★2026-11-27 05 */
+    "タイトルの保存を確認できませんでした": "Could not verify that the title was saved",
     "画像転記 一部未確認": "Image transfer partially unverified",
     "2店舗目の表に書けなかった分": "Could not write to the second-shop sheet",   /* ★2026-11-27 05 */
     "2店舗目の送信に失敗": "Sending second-shop images failed",   /* ★2026-11-27 05 */
@@ -13098,8 +13099,21 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           inp.style.borderColor = 'transparent'; inp.style.background = 'transparent';
           const v = String(inp.value || '').trim();
           if (!v || v === inp.defaultValue) { inp.value = inp.defaultValue; return; }
-          try { await sbPatch('tasks', 'id=eq.' + inp.dataset.id, { title: v }); inp.defaultValue = v; toast('✓ 書き換えました'); }
-          catch (e) { alert('保存エラー: ' + e.message); inp.value = inp.defaultValue; }
+          if (inp.readOnly) return;
+          const id = inp.dataset.id;
+          inp.readOnly = true;
+          try {
+            const saved = await sbPatch('tasks', 'id=eq.' + encodeURIComponent(id), { title: v }, { returning: 'id,title' });
+            if (!Array.isArray(saved) || saved.length !== 1 || String(saved[0].id) !== id || saved[0].title !== v)
+              throw new Error(appUpdateText('タイトルの保存を確認できませんでした'));
+            inp.defaultValue = v;
+            toast('✓ 書き換えました');
+          } catch (e) {
+            alert('保存エラー: ' + e.message);
+            inp.value = inp.defaultValue;
+          } finally {
+            inp.readOnly = false;
+          }
         });
       });
       // ★確認ダイアログは出さない。ToDoの1行を消すのに毎回はさむのは邪魔なだけ（本人指摘 2026-08-15）。
@@ -17841,17 +17855,20 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     }); } catch (eF) { sbWriteFail('delete', table, eF); throw eF; }   /* ★2026-11-15 05（全面改修・型A）：通信の失敗も出す */
     if (!r.ok) { const e = new Error(`${table}削除 HTTP ${r.status}: ${(await r.text()).slice(0, 120)}`); sbWriteFail('delete', table, e); throw e; }
   }
-  async function sbPatch(table, qs, patch) {
+  async function sbPatch(table, qs, patch, opts) {
     try { sbBootDrop(table); } catch (_) {} // 主キー(item_id)自体の変更など、キー指定での更新
     demoWriteGuard('patch', table, patch);
     const key = settings.sbSecret;
     if (!key) throw new Error('書き込みキー未設定');
-    let r; try { r = await fetch(`${SB_URL}/rest/v1/${table}?${qs}`, {
+    const returning = opts?.returning;
+    const query = returning ? 'select=' + encodeURIComponent(returning) + '&' + qs : qs;
+    let r; try { r = await fetch(`${SB_URL}/rest/v1/${table}?${query}`, {
       method: 'PATCH',
-      headers: { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Prefer: 'return=minimal' },
+      headers: { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Prefer: returning ? 'return=representation' : 'return=minimal' },
       body: JSON.stringify(patch),
     }); } catch (eF) { sbWriteFail('patch', table, eF); throw eF; }   /* ★2026-11-15 05（全面改修・型A）：通信の失敗も出す */
     if (!r.ok) { const e = new Error(`${table}更新 HTTP ${r.status}: ${(await r.text()).slice(0, 120)}`); sbWriteFail('patch', table, e); throw e; }
+    if (returning) return r.json();
   }
   const snToDate = sn => {
     const m = /^(\d{2})(\d{2})(\d{2})/.exec(sn || '');
@@ -34067,6 +34084,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-09', items: [
+      '<b>やることのタイトルの保存結果を確認します。</b> 対象の行を更新できなかったときは成功と表示せず、保存エラーを表示します。',
+    ], itemsEn: [
+      '<b>Task title updates are verified.</b> If the task row cannot be updated, the app shows a save error.',
+    ] },
     { date: '2026-12-08', items: [
       '🖼️ <b>画像転記で第2店舗の結果を確認できなかった場合、実行記録にも対象月とシートを残します。</b>',
       '📦 <b>発送スケジュールに未梱包・梱包済み・全数を表示します。</b> 一番上は、その日に家から出す全数から梱包済みを引いた数です。',
