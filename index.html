@@ -2052,7 +2052,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261208-190511';
+  const APP_BUILD = '20261208-232644';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -10918,9 +10918,11 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "読めなかった国": "Countries that could not be loaded",   /* ★2026-11-15 05（全面改修） */
     "見送り: 担当でない": "Skipped: not the assigned PC",   /* ★2026-11-15 05（全面改修） */
     "確認し直し: 担当の確認が古いので確かめ直して3分後にもう一度みます": "Re-checking: the owner check was stale, so it is checked again and retried in 3 minutes",   /* ★2026-11-27 05 */
+    "件が対象です": " in scope",
     "2店舗目の注文": "Second-shop orders",   /* ★2026-11-27 05 */
     "件は2店舗目の表（{国}2_p）の AC に送りました": " were sent to column AC of the second-shop sheet ({cc}2_p)",   /* ★2026-11-27 05 */
     "3店舗目など本店・2店舗目以外の注文": "Orders from shops other than the main and second shop (e.g. third shop)",   /* ★2026-11-27 05 */
+    "画像転記 一部未確認": "Image transfer partially unverified",
     "2店舗目の表に書けなかった分": "Could not write to the second-shop sheet",   /* ★2026-11-27 05 */
     "2店舗目の送信に失敗": "Sending second-shop images failed",   /* ★2026-11-27 05 */
     "件は利益管理表に表が無いので「未マッチ」に入っています": " have no sheet in the profit table, so they are counted as unmatched",   /* ★2026-11-27 05 */
@@ -34066,10 +34068,12 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-08', items: [
+      '🖼️ <b>画像転記で第2店舗の結果を確認できなかった場合、実行記録にも対象月とシートを残します。</b>',
       '📦 <b>発送スケジュールに未梱包・梱包済み・全数を表示します。</b> 一番上は、その日に家から出す全数から梱包済みを引いた数です。',
       '<b>商品別の利益に「利益履歴」を追加しました。</b> 各商品の月別粗利・売れた点数・1点あたりの粗利を、上の期間と絞り込みに合わせて確認できます。',
       '🤖 <b>注文の「自動（第3・Amazon）」表示を修正しました。</b> 同じ色名の明細が別の店にあっても、店舗・商品・明細のIDが一致する注文だけに表示します。自動出品の絞り込みにも反映しました。',
     ], itemsEn: [
+      '🖼️ <b>The image transfer history now lists the month and sheet when a second-shop result cannot be verified.</b>',
       '📦 <b>The shipping schedule shows unpacked, packed and total orders.</b> The top row is the daily total due to ship from home minus the packed orders.',
       '<b>Added profit history to Profit by product.</b> Open a product to see monthly gross profit, units sold, and gross profit per unit for the selected period and filters.',
       '🤖 <b>Fixed the “Auto (Shop 3 · Amazon)” label on orders.</b> The order list and its auto-listing filter now match the shop, product and variation IDs, even when shops use the same variation name.',
@@ -69075,33 +69079,40 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const dataMain = {}, data2 = {};
       Object.keys(data).forEach(k => { if (/2$/.test(k)) data2[k] = data[k]; else dataMain[k] = data[k]; });
       const img2Warn = [];
+      const k2 = Object.keys(data2).filter(k => Object.keys(data2[k] || {}).length);
       const addAgg = res => Object.keys(res || {}).forEach(cc => { const a = aggImg[cc] = aggImg[cc] || { wrote: 0, nomatch: 0, skip: 0 }; a.wrote += (res[cc].wrote || 0); a.nomatch += (res[cc].nomatch || 0); a.skip += (res[cc].skip || 0); });
-      for (const sid of sidsImg) {
+      for (const [i, sid] of sidsImg.entries()) {
+        const month = planImg.list[i].ym;
         st.textContent = `画像: ${orderCount}注文 → GASへ送信中... (シート${sidsImg.indexOf(sid) + 1}/${sidsImg.length})`;
         const resp = await depPostChecked({ token: settings.depToken, action: 'images', data: dataMain, sheetId: sid }, r => r.action === 'images' && r.result != null, '画像');
         if (!resp.ok) throw new Error(resp.error || 'GAS応答エラー');
         addAgg(resp.result);
-        const k2 = Object.keys(data2).filter(k => Object.keys(data2[k] || {}).length);
         if (k2.length) {
           try {
             const resp2 = await depPostChecked({ token: settings.depToken, action: 'images', data: data2, sheetId: sid }, r => r.action === 'images' && r.result != null, '画像（2店舗目）');
             if (!resp2.ok) throw new Error(resp2.error || 'GAS応答エラー');
             addAgg(resp2.result);
-            k2.forEach(k => { if (!(resp2.result || {})[k]) img2Warn.push(k.toUpperCase() + '_p（返事が無い）'); });
-          } catch (e2) { img2Warn.push('2店舗目の送信に失敗: ' + ((e2 && e2.message) || e2)); }
+            k2.forEach(k => { if (!resp2.result[k]) img2Warn.push(month + ' ' + k.toUpperCase() + '_p（返事が無い）'); });
+          } catch (e2) {
+            const reason = isTimeoutErr(e2) ? '待ち時間切れ（結果は未確認）' : '2店舗目の送信に失敗';
+            k2.forEach(k => img2Warn.push(month + ' ' + k.toUpperCase() + '_p（' + reason + '）'));
+          }
         }
       }
-      st.textContent = `✅ 画像転記 完了（${orderCount}注文・${sheetPlanLabel(planImg)}）\n` + Object.keys(aggImg).map(cc =>
+      const img2Details = img2Warn.join(' ／ ');
+      const imgStatus = img2Details ? '⚠ 画像転記 一部未確認' : '✅ 画像転記 完了';
+      st.textContent = `${imgStatus}（${orderCount}注文・${sheetPlanLabel(planImg)}）\n` + Object.keys(aggImg).map(cc =>
         `${cc.toUpperCase()}_p AC列: 記入=${aggImg[cc].wrote} / 既に画像あり=${aggImg[cc].skip || 0} / 未マッチ=${aggImg[cc].nomatch}`).join('\n');
       // 実行記録にも残す（自動実行の3つのうち画像だけ記録が無かった・2026-09-10）
       { const wrote = Object.keys(aggImg).reduce((n, cc) => n + (aggImg[cc].wrote || 0), 0);
-        try { depRunsSave(depRecordRow('画像', planImg, '記入 ' + wrote + '件')); renderDepRuns(); } catch (_) {} }
+        const note = '記入 ' + wrote + '件' + (img2Details ? ' ／ 画像転記 一部未確認 ' + img2Details : '');
+        try { depRunsSave(depRecordRow('画像', planImg, note)); renderDepRuns(); } catch (_) {} }
       // ★入らなかった理由を必ず出す。出さないと「たまに入らない」としか分からない（2026-09-10）。
       if (imgNoPic) st.textContent += `\n⚠ 画像を持っていない明細 ${imgNoPic}件は送っていません（壊れたURLを書かないため）`;
       if (imgSkipOrd) st.textContent += `\n⚠ 明細の画像が1枚も無い注文 ${imgSkipOrd}件は丸ごと送っていません`;
       if (imgOneLeft.length) st.textContent += `\n⚠ まとめ買いで画像のある明細が1つだけの注文 ${imgOneLeft.length}件は送っていません（送ると画像の無い明細の行にも同じ画像が入るため・手で入れてください）\n　 ${imgOneLeft.slice(0, 8).join('\n　 ')}${imgOneLeft.length > 8 ? '\n　 …ほか' + (imgOneLeft.length - 8) + '件' : ''}`;
-      if (imgShop2) st.textContent += `\nℹ 2店舗目の注文 ${imgShop2}件は2店舗目の表（{国}2_p）の AC に送りました`;
-      if (img2Warn.length) st.textContent += `\n⚠ 2店舗目の表に書けなかった分: ${[...new Set(img2Warn)].join(' ／ ')}`;
+      if (imgShop2) st.textContent += `\nℹ 2店舗目の注文 ${imgShop2}件が対象です`;
+      if (img2Details) st.textContent += `\n⚠ 2店舗目の表に書けなかった分: ${img2Details}`;
       if (imgSub) st.textContent += `\nℹ 3店舗目など本店・2店舗目以外の注文 ${imgSub}件は利益管理表に表が無いので「未マッチ」に入っています`;
       if (imgAmbig.length) st.textContent += `\n⚠ まとめ買いで同じ明細が複数ある注文 ${imgAmbig.length}件は、どの行に入れるか決められません（手で確認してください）\n　 ${imgAmbig.slice(0, 8).join('\n　 ')}${imgAmbig.length > 8 ? '\n　 …ほか' + (imgAmbig.length - 8) + '件' : ''}`;
     } catch (e) {
