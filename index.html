@@ -2054,7 +2054,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261210-022249';
+  const APP_BUILD = '20261210-024203';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -34128,8 +34128,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-10', items: [
+      '🖼️ 画像転記が途中で止まっても、記入できた件数と先に出た警告を実行記録に残します。',
       '💬 支払いのお願いが止まった場合に、前回会話を開けなかったことやShopeeの本人確認待ちを注文行に表示します。',
     ], itemsEn: [
+      '🖼️ When an image transfer stops midway, its history retains the confirmed write count and earlier warnings.',
       '💬 Payment reminders show whether the last attempt could not open the chat or Shopee verification is still pending.',
     ] },
     { date: '2026-12-09', items: [
@@ -69089,6 +69091,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (state.mode !== 'live') { st.textContent = '❌ ライブモード（中継・Tampermonkey 入りPC）でのみ実行できます'; return; }
     if (!settings.depUrl || !settings.depToken) { st.textContent = '❌ ⚙️設定で転記GASのURLとトークンを入力してください'; return; }
     btn.disabled = true; toolBusy = 'img';
+    let planImg = null, writingMonth = '';
+    const aggImg = {}, img2Warn = [];
+    const imageWriteNote = () => '記入 ' + Object.values(aggImg).reduce((total, row) => total + row.wrote, 0) + '件';
     try {
       await waitOrdersLoaded(st);
       const opt = document.getElementById('img-range').value;
@@ -69150,21 +69155,19 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         });
       });
       if (!orderCount) throw new Error(imgOneLeft.length ? ('対象0件（まとめ買いで画像のある明細が1つだけの注文 ' + imgOneLeft.length + '件は送っていません: ' + imgOneLeft.slice(0, 8).join(' ') + '）') : '対象0件（選んだ日付に注文がありません）');
-      const planImg = activeSheetPlan();
+      planImg = activeSheetPlan();
       if (planImg.missingCur) throw new Error('今月（' + planImg.cur + '）のシートIDが未登録です。⚙️設定の「YYYY-MM: ID」に追加してください。\n※このまま実行すると先月のシートに書いてしまうので止めました。');
       const sidsImg = planImg.list.map(x => x.id);
       if (!sidsImg.length) throw new Error('シートID未設定（⚙️設定に「YYYY-MM: ID」を入力）');
       st.textContent += '\n📄 書き込み先: ' + sheetPlanLabel(planImg);
-      const aggImg = {};
       /* ★2026-11-27 05 レビュー3・4：2店舗目（{国}2）は本店と別の要求で送る＝{国}2_p が無い表・GAS が受け付けない時も本店の AC は止めない。返事に無い鍵は「⚠ 返事が無い」と出す */
       const dataMain = {}, data2 = {};
       Object.keys(data).forEach(k => { if (/2$/.test(k)) data2[k] = data[k]; else dataMain[k] = data[k]; });
-      const img2Warn = [];
       const k2 = Object.keys(data2).filter(k => Object.keys(data2[k] || {}).length);
       const addAgg = res => Object.keys(res || {}).forEach(cc => { const a = aggImg[cc] = aggImg[cc] || { wrote: 0, nomatch: 0, skip: 0 }; a.wrote += (res[cc].wrote || 0); a.nomatch += (res[cc].nomatch || 0); a.skip += (res[cc].skip || 0); });
       for (const [i, sid] of sidsImg.entries()) {
-        const month = planImg.list[i].ym;
-        st.textContent = `画像: ${orderCount}注文 → GASへ送信中... (シート${sidsImg.indexOf(sid) + 1}/${sidsImg.length})`;
+        const month = writingMonth = planImg.list[i].ym;
+        st.textContent = `画像: ${orderCount}注文 → GASへ送信中... (シート${i + 1}/${sidsImg.length})`;
         const resp = await depPostChecked({ token: settings.depToken, action: 'images', data: dataMain, sheetId: sid }, r => r.action === 'images' && r.result != null, '画像');
         if (!resp.ok) throw new Error(resp.error || 'GAS応答エラー');
         addAgg(resp.result);
@@ -69180,13 +69183,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           }
         }
       }
+      writingMonth = '';
       const img2Details = img2Warn.join(' ／ ');
       const imgStatus = img2Details ? '⚠ 画像転記 一部未確認' : '✅ 画像転記 完了';
       st.textContent = `${imgStatus}（${orderCount}注文・${sheetPlanLabel(planImg)}）\n` + Object.keys(aggImg).map(cc =>
         `${cc.toUpperCase()}_p AC列: 記入=${aggImg[cc].wrote} / 既に画像あり=${aggImg[cc].skip || 0} / 未マッチ=${aggImg[cc].nomatch}`).join('\n');
       // 実行記録にも残す（自動実行の3つのうち画像だけ記録が無かった・2026-09-10）
-      { const wrote = Object.keys(aggImg).reduce((n, cc) => n + (aggImg[cc].wrote || 0), 0);
-        const note = '記入 ' + wrote + '件' + (img2Details ? ' ／ 画像転記 一部未確認 ' + img2Details : '');
+      { const note = imageWriteNote() + (img2Details ? ' ／ 画像転記 一部未確認 ' + img2Details : '');
         try { depRunsSave(depRecordRow('画像', planImg, note)); renderDepRuns(); } catch (_) {} }
       // ★入らなかった理由を必ず出す。出さないと「たまに入らない」としか分からない（2026-09-10）。
       if (imgNoPic) st.textContent += `\n⚠ 画像を持っていない明細 ${imgNoPic}件は送っていません（壊れたURLを書かないため）`;
@@ -69197,8 +69200,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (imgSub) st.textContent += `\nℹ 3店舗目など本店・2店舗目以外の注文 ${imgSub}件は利益管理表に表が無いので「未マッチ」に入っています`;
       if (imgAmbig.length) st.textContent += `\n⚠ まとめ買いで同じ明細が複数ある注文 ${imgAmbig.length}件は、どの行に入れるか決められません（手で確認してください）\n　 ${imgAmbig.slice(0, 8).join('\n　 ')}${imgAmbig.length > 8 ? '\n　 …ほか' + (imgAmbig.length - 8) + '件' : ''}`;
     } catch (e) {
-      st.textContent = `❌ ${e.message}`;
-      try { depRunsSave(depRecordRow('画像', null, '失敗: ' + ((e && e.message) || e))); renderDepRuns(); } catch (_) {}
+      const reason = String((e && e.message) || e);
+      const failure = writingMonth ? writingMonth + (isTimeoutErr(e) ? ' 画像の結果を確認できず' : ' 本店の画像転記に失敗') : '画像転記に失敗';
+      const summary = [failure, Object.keys(aggImg).length ? imageWriteNote() : '', ...img2Warn].filter(Boolean);
+      st.textContent = '⚠ ' + summary.join('\n') + '\n' + reason;
+      try { depRunsSave(depRecordRow('画像', planImg, summary.join(' ／ ') + ' ／ ' + reason)); renderDepRuns(); } catch (_) {}
     }
     btn.disabled = false; toolBusy = null;
   }
