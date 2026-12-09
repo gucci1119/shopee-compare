@@ -2054,7 +2054,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261210-024203';
+  const APP_BUILD = '20261210-025905';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -34128,9 +34128,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-10', items: [
+      '📊 過去の利益管理表で以前の注文が一部欠けた場合は、保存済みの金額を保持してその月を未確認にします。',
       '🖼️ 画像転記が途中で止まっても、記入できた件数と先に出た警告を実行記録に残します。',
       '💬 支払いのお願いが止まった場合に、前回会話を開けなかったことやShopeeの本人確認待ちを注文行に表示します。',
     ], itemsEn: [
+      '📊 Historical profit figures are retained when a repeat import is missing previously read orders. The month stays unverified.',
       '🖼️ When an image transfer stops midway, its history retains the confirmed write count and earlier warnings.',
       '💬 Payment reminders show whether the last attempt could not open the chat or Shopee verification is still pending.',
     ] },
@@ -66208,6 +66210,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     (PR.orders || []).forEach(o => { if (o.tab === 200 || o.tab === 600) return; if (pfDepInfo(o) && pfCost(o) != null) return; const ym = ordYmd(o).slice(0, 7); if (ym && ym !== cur && ym !== prev) need.add(ym); });
     const yms = [...need].sort();
     const old = { items: { ...PR.old?.items }, months: { ...PR.old?.months } };
+    const previousOrders = new Map();
+    for (const [key, item] of Object.entries(old.items)) {
+      if (!need.has(item?.ym)) continue;
+      if (!previousOrders.has(item.ym)) previousOrders.set(item.ym, []);
+      previousOrders.get(item.ym).push(key);
+    }
     let got = 0, mOk = 0, mNo = 0;
     const markUnread = (ym, why) => {
       // 前回までの注文を保持し、この月を次回も確認できるようにする。
@@ -66217,7 +66225,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     for (let i = 0; i < yms.length; i++) {
       const ym = yms[i]; if (say) say('📄 ' + ym + ' の利益管理表を読んでいます（' + (i + 1) + '/' + yms.length + '）…');
       const prior = old.months[ym];
-      if (prior?.ok && prior.readVersion === PR_OLD_READ_VERSION) { mOk++; continue; }
+      const priorKeys = previousOrders.get(ym) || [];
+      if (prior?.ok && prior.readVersion === PR_OLD_READ_VERSION && prior.n === priorKeys.length) { mOk++; continue; }
       let id = null; try { const j = await fetch(u + '?action=sheet_id&ym=' + ym, { credentials: 'omit' }).then(x => x.json()); if (j && j.ok && j.id) id = j.id; } catch (_) {}
       if (!id) { markUnread(ym, 'シートが見つからない'); continue; }
       let sheet;
@@ -66233,8 +66242,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         markUnread(ym, missingTabs.length ? '前に読めたタブが無い：' + missingTabs.join('、') : '前より読めたタブが少ない');
         continue;
       }
-      if (!monthOrders.size && prior?.n > 0) {
-        markUnread(ym, '前回読めた注文が見つからない');
+      const missingOrders = priorKeys.filter(key => !monthOrders.has(key)).length;
+      const missingCount = Math.max(missingOrders, (prior?.n || 0) - monthOrders.size);
+      if (missingCount) {
+        markUnread(ym, '前回読めた注文を' + missingCount + '件確認できない');
         continue;
       }
       for (const [key, item] of monthOrders) old.items[key] = item;
