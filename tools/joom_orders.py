@@ -250,6 +250,10 @@ def _order_summary(item, store_id):
     _parse_time(item["updateTimestamp"])
     product = item["product"]
     prices = item["priceInfo"]
+    warehouse_fulfillment = item.get("isFbj") is True
+    shipping_type = item.get("allowedShippingTypes")
+    if shipping_type not in ("offlineOnly", "offlineOrOnline", "onlineOnly"):
+        shipping_type = None
     return {
         "platform": "joom",
         "store_id": store_id,
@@ -260,7 +264,11 @@ def _order_summary(item, store_id):
         "variant_sku": product["variant"]["sku"],
         "quantity": quantity,
         "status": item["status"],
-        "fulfillment_allowed": item.get("isFulfillmentAllowed") is True,
+        "fulfillment_allowed": item.get("isFulfillmentAllowed") is True and not warehouse_fulfillment,
+        "shipping_options": {
+            "type": shipping_type,
+            "warehouse_fulfillment": warehouse_fulfillment,
+        },
         "ordered_at": item["orderTimestamp"],
         "updated_at": item["updateTimestamp"],
         "currency": item["currency"],
