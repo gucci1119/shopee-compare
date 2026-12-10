@@ -6,6 +6,8 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timezone
 
+from .joom_orders import FULFILLABLE_ORDER_STATUSES
+
 
 PURCHASE_TABLE = "joom_purchase_records"
 DISPATCH_TABLE = "joom_dispatch_plans"
@@ -115,8 +117,10 @@ def _save_record(database, store_id, order_id, revision, table, schema, detail_f
         actual_revision = previous[-2] if previous else 0
         if revision != actual_revision:
             raise JoomWorkConflict("Order record changed")
-        if (table == DISPATCH_TABLE or not previous) and json.loads(sale[0]).get("fulfillment_allowed") is not True:
-            raise JoomWorkConflict("Joom order is not eligible")
+        if table == DISPATCH_TABLE or not previous:
+            summary = json.loads(sale[0])
+            if summary.get("fulfillment_allowed") is not True or summary.get("status") not in FULFILLABLE_ORDER_STATUSES:
+                raise JoomWorkConflict("Joom order is not eligible")
         now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         saved = (order_id, *details, revision + 1, now)
         placeholders = ", ".join("?" for _ in range(len(saved) + 1))

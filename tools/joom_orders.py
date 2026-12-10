@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 API_ORIGIN = "https://api-merchant.joom.com"
 PAGE_LIMIT = 1000
 RESPONSE_LIMIT = 10 * 1024 * 1024
+FULFILLABLE_ORDER_STATUSES = ("approved", "fulfilledOnline")
 
 
 class JoomReadError(Exception):
@@ -121,9 +122,7 @@ def read_order_for_allocation(store_id, order_id, access_token, *, opener=None):
         fields = _order_summary(order, store_id)
     except (ValueError, KeyError, TypeError, AttributeError):
         raise JoomReadError("Could not validate the Joom order for stock allocation.") from None
-    result = {key: fields[key] for key in ("store_id", "order_id", "status", "variant_sku", "quantity", "fulfillment_allowed")}
-    result["fulfillment_allowed"] = fields["fulfillment_allowed"] and fields["status"] in ("approved", "fulfilledOnline")
-    return result
+    return {key: fields[key] for key in ("store_id", "order_id", "status", "variant_sku", "quantity", "fulfillment_allowed")}
 
 
 def read_shipping_label(store_id, order_id, access_token, *, opener=None):
@@ -277,9 +276,16 @@ def _order_summary(item, store_id):
     shipping_type = item.get("allowedShippingTypes")
     if shipping_type not in ("offlineOnly", "offlineOrOnline", "onlineOnly"):
         shipping_type = None
+    status = item["status"]
+    fulfillment_allowed = (status in FULFILLABLE_ORDER_STATUSES and
+                           item.get("isFulfillmentAllowed") is True and not warehouse_fulfillment)
+    refund = item.get("refund")
+    refund_price = refund.get("price") if isinstance(refund, dict) else None
+    if not isinstance(refund_price, str) or len(refund_price) > 40 or not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", refund_price):
+        refund_price = None
     hours_left = item.get("hoursToFulfill")
     ship_window = None
-    if type(hours_left) is int and hours_left >= 0 and not warehouse_fulfillment:
+    if type(hours_left) is int and hours_left >= 0 and fulfillment_allowed:
         ship_window = {"hours_left": hours_left, "observed_at": datetime.now(timezone.utc).isoformat()}
     return {
         "platform": "joom",
@@ -290,8 +296,8 @@ def _order_summary(item, store_id):
         "variant_id": product["variant"]["id"],
         "variant_sku": product["variant"]["sku"],
         "quantity": quantity,
-        "status": item["status"],
-        "fulfillment_allowed": item.get("isFulfillmentAllowed") is True and not warehouse_fulfillment,
+        "status": status,
+        "fulfillment_allowed": fulfillment_allowed,
         "shipping_options": {
             "type": shipping_type,
             "warehouse_fulfillment": warehouse_fulfillment,
@@ -302,6 +308,7 @@ def _order_summary(item, store_id):
         "unit_price": prices["unitPrice"],
         "shipping_price": prices["shippingPrice"],
         "pricing": _order_pricing(prices),
+        "refund_price": refund_price,
         "shipment": _shipment_summary(item.get("shipment")),
         "ship_window": ship_window,
     }
