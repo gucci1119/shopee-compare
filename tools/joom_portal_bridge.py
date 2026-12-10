@@ -13,7 +13,7 @@ from time import monotonic, time
 
 from .joom_oauth import JoomOAuthError, refresh
 from .joom_order_sync import read_order_snapshot, sync_orders
-from .joom_orders import JoomLabelUnavailable, JoomReadError, read_products, read_shipping_label
+from .joom_orders import JoomLabelUnavailable, JoomReadError, read_product_diagnostics, read_products, read_shipping_label
 from .joom_order_work import JoomWorkConflict, read_dispatch_plans, read_purchases, save_dispatch_plan, save_purchase
 from .joom_windows_vault import read, save
 
@@ -23,6 +23,8 @@ PORT = 8766
 ORIGIN = "https://gucci1119.github.io"
 SNAPSHOT_ROUTE = "/joom-snapshot"
 LABEL_ROUTE = "/joom-label"
+DIAGNOSTICS_ROUTE = "/joom-diagnostics"
+READ_ROUTES = (SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE)
 WRITE_ROUTES = {
     "/joom-purchase": ("purchase", save_purchase),
     "/joom-dispatch": ("dispatch", save_dispatch_plan),
@@ -41,6 +43,9 @@ class StoreSnapshot:
         self.last_orders = {"last_success_at": None, "orders": []}
         self.last_products = {"last_success_at": None, "products": []}
         self.result = None
+        self.diagnostics_lock = Lock()
+        self.next_diagnostics_read = 0
+        self.last_diagnostics = {"last_success_at": None, "findings": {}, "error": False}
 
     def _access_token(self):
         credentials = read(self.vault)
@@ -61,6 +66,26 @@ class StoreSnapshot:
         with self.lock:
             access_token = self._access_token()
         return read_shipping_label(self.store_id, order_id, access_token)
+
+    def product_diagnostics(self):
+        with self.diagnostics_lock:
+            if monotonic() < self.next_diagnostics_read:
+                return self.last_diagnostics
+            try:
+                with self.lock:
+                    access_token = self._access_token()
+                findings = read_product_diagnostics(self.store_id, access_token)
+            except (JoomOAuthError, JoomReadError, OSError, ValueError, KeyError, TypeError):
+                self.last_diagnostics = {**self.last_diagnostics, "error": True}
+                self.next_diagnostics_read = monotonic() + MIN_REFRESH_SECONDS
+            else:
+                self.last_diagnostics = {
+                    "last_success_at": datetime.now(timezone.utc).isoformat(),
+                    "findings": findings,
+                    "error": False,
+                }
+                self.next_diagnostics_read = monotonic() + MIN_REFRESH_SECONDS
+            return self.last_diagnostics
 
     def snapshot(self):
         with self.lock:
@@ -108,7 +133,7 @@ class StoreSnapshot:
 
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
-        if self.path not in (SNAPSHOT_ROUTE, LABEL_ROUTE) and self.path not in WRITE_ROUTES:
+        if self.path not in READ_ROUTES and self.path != LABEL_ROUTE and self.path not in WRITE_ROUTES:
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -143,7 +168,7 @@ class PortalHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         if not self._accept():
             return
-        method = "GET" if self.path == SNAPSHOT_ROUTE else "POST"
+        method = "GET" if self.path in READ_ROUTES else "POST"
         if self.headers.get("Access-Control-Request-Method") != method:
             self.send_error(405)
             return
@@ -157,10 +182,13 @@ class PortalHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._accept():
             return
+        store = self.server.store
+        if self.path == DIAGNOSTICS_ROUTE:
+            self._json(200, {"store_id": store.store_id, **store.product_diagnostics()})
+            return
         if self.path != SNAPSHOT_ROUTE:
             self._json(405, {"error": "method"})
             return
-        store = self.server.store
         snapshot = store.snapshot()
         work = {}
         for name, fetch in (("purchases", read_purchases), ("dispatch", read_dispatch_plans)):

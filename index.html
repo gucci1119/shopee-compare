@@ -2124,7 +2124,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-045140';
+  const APP_BUILD = '20261211-051459';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6727,6 +6727,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "国・モール": "Market",
     "画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
     "手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。": "A manual profit sheet update uses the export order numbers to fill missing images for recent orders.",
+    "Joomの出品一覧で、ブランド承認などのJoom公式診断を確認できます。": "View official Joom listing diagnostics, including brand authorization, in the product list.",
     "Joomを更新": "Refresh Joom",
     "キャンセル・未払いを表示しても、利益明細と国別の金額集計には含めません。": "Cancelled and unpaid orders stay out of profit and country totals when displayed.",
     "Joomでオンライン発行済みの発送ラベルを注文一覧から取得できます。": "Download Joom labels already created through Online Shipping from the order list.",
@@ -18020,7 +18021,26 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     ].filter(Boolean).join(' ・ ');
   }
 
-  function renderJoomSnapshot(snapshot) {
+  function renderJoomProductIssues(item, diagnostics) {
+    const findings = diagnostics?.findings?.[item.product_id];
+    if (!Array.isArray(findings) || !findings.length) return '';
+    const labels = {
+      'Product disabled by you': joomLabel('販売停止中', 'Disabled by you'),
+      'Brand not authorized': joomLabel('ブランド承認が必要', 'Brand authorization required'),
+      'Brand not found in Joom catalog': joomLabel('Joomのブランド名と一致しません', 'Brand name does not match Joom')
+    };
+    const notes = {
+      'Product disabled by you': '',
+      'Brand not authorized': joomLabel('Joomでこのブランドの販売承認を受けてください。', 'Obtain authorization for this brand in Joom.'),
+      'Brand not found in Joom catalog': joomLabel('ブランド名を確認するか、Joomで追加を依頼してください。', 'Check the spelling or request the brand in Joom.')
+    };
+    return '<ul style="margin:0;padding-inline-start:17px">' + findings.map(issue =>
+      '<li><strong>' + esc(labels[issue.title] || issue.title) + '</strong>' +
+      ((notes[issue.title] ?? issue.note) ? '<div class="smd-dim">' + esc(notes[issue.title] ?? issue.note) + '</div>' : '') + '</li>'
+    ).join('') + '</ul>';
+  }
+
+  function renderJoomSnapshot(snapshot, diagnostics) {
     const { orders, products } = snapshot;
     const stateLabels = {
       authorized: 'GCS ONLINE',
@@ -18028,7 +18048,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       unavailable: joomLabel('Joomの認証情報を使用できません', 'Could not use Joom credentials')
     };
     paintJoomStatus(stateLabels[snapshot.auth_status] || joomLabel('Joomの状態を確認できません', 'Could not check Joom status'));
-    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('販売', 'Availability')];
+    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('販売', 'Availability'), joomLabel('Joomの診断', 'Joom diagnostics')];
     const status = joomReadStatus(products, products.products.length);
     joomHealth.innerHTML = '<div>' + esc(joomLabel('注文 ', 'Orders ') + joomReadStatus(orders, orders.orders.length)) +
       '</div><div>' + esc(joomLabel('商品 ', 'Products ') + status) + '</div>';
@@ -18037,8 +18057,11 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       '</tr></thead><tbody>' + products.products.map(item => '<tr>' + [
         item.name, item.product_sku, item.status,
         item.purchasable ? joomLabel('販売中', 'On sale') : joomLabel('未公開', 'Offline')
-      ].map(cell => '<td>' + esc(cell) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>' : '';
-    const output = '<div class="smd-dim" style="margin-bottom:6px">' + esc(status) + '</div>' + table;
+      ].map(cell => '<td>' + esc(cell) + '</td>').join('') + '<td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>').join('') + '</tbody></table></div>' : '';
+    const diagnosticTime = diagnostics && joomReadTime(diagnostics);
+    const diagnosticStatus = diagnostics?.error ? joomLabel('Joomの診断を取得できませんでした', 'Could not refresh Joom diagnostics')
+      : diagnosticTime && joomLabel('診断取得 ', 'Diagnostics fetched ') + diagnosticTime;
+    const output = '<div class="smd-dim" style="margin-bottom:6px">' + esc([status, diagnosticStatus].filter(Boolean).join(' ・ ')) + '</div>' + table;
     joomProductFields.forEach(field => { field.innerHTML = output; });
   }
 
@@ -18073,6 +18096,23 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       connection.snapshot = snapshot;
       connection.phase = 'ready';
       if (!demoOn()) renderJoomSnapshot(snapshot);
+      if (snapshot.auth_status === 'authorized' && snapshot.products.products.length) {
+        let diagnostics = { error: true };
+        try {
+          const response = await fetch(JOOM_PORTAL + '/joom-diagnostics', {
+            cache: 'no-store',
+            credentials: 'omit',
+            signal: AbortSignal.timeout(25000)
+          });
+          if (response.ok) {
+            const received = await response.json();
+            if (received.store_id === snapshot.store_id && received.findings && typeof received.findings === 'object') diagnostics = received;
+          }
+        } catch (_) {
+          // A diagnostics failure must leave the orders and product listings usable.
+        }
+        if (!demoOn() && connection.snapshot === snapshot) renderJoomSnapshot(snapshot, diagnostics);
+      }
     } catch (_) {
       connection.phase = 'error';
       if (!demoOn()) paintJoomStatus(joomLabel('GCS WindowsのJoom連携に接続できませんでした',
@@ -34992,6 +35032,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      'Joomの出品一覧で、ブランド承認などのJoom公式診断を確認できます。',
       '手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。',
       'キャンセル・未払いを表示しても、利益明細と国別の金額集計には含めません。',
       '画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。',

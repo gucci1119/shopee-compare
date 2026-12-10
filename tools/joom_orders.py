@@ -69,6 +69,18 @@ def read_products(store_id, access_token, *, updated_from=None, opener=None):
     return list(products.values())
 
 
+def read_product_diagnostics(store_id, access_token, *, opener=None):
+    """Read product issues for the authorized store from the Merchant API."""
+    if not store_id or not access_token:
+        raise JoomReadError("Joom store ID and access token are required.")
+    path = "/api/v3/products/diagnoses/multi"
+    url = API_ORIGIN + path + "?" + urlencode({"locale": "en-US", "limit": 100})
+    return dict(_iter_items(
+        url, path, access_token, opener, "product diagnostics",
+        lambda item: _product_diagnostics(item, store_id),
+    ))
+
+
 def read_shipping_label(store_id, order_id, access_token, *, opener=None):
     """Retrieve the existing online shipping label for an order in this store."""
     if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", order_id):
@@ -167,6 +179,23 @@ def _product_summary(item, store_id):
         "variant_count": len(variants),
         "updated_at": item["updateTimestamp"],
     }
+
+
+def _product_diagnostics(item, store_id):
+    if item["storeId"] != store_id:
+        raise JoomReadError("Joom returned diagnostics for another store.")
+    product_id = item["id"]
+    findings = item["diagnoses"]
+    if not isinstance(product_id, str) or not product_id or not isinstance(findings, list):
+        raise JoomReadError("Joom returned invalid product diagnostics.")
+    return product_id, [
+        {
+            "kind": finding["kind"],
+            "title": str(finding["title"])[:180],
+            "note": str(finding.get("note") or "")[:500],
+        }
+        for finding in findings
+    ]
 
 
 def _parse_time(value):
