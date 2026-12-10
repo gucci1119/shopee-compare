@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime
 from urllib.error import HTTPError, URLError
@@ -16,6 +17,10 @@ RESPONSE_LIMIT = 10 * 1024 * 1024
 
 
 class JoomReadError(Exception):
+    pass
+
+
+class JoomLabelUnavailable(JoomReadError):
     pass
 
 
@@ -62,6 +67,40 @@ def read_products(store_id, access_token, *, updated_from=None, opener=None):
         if previous is None or _parse_time(product["updated_at"]) >= _parse_time(previous["updated_at"]):
             products[product_id] = product
     return list(products.values())
+
+
+def read_shipping_label(store_id, order_id, access_token, *, opener=None):
+    """Retrieve the existing online shipping label for an order in this store."""
+    if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", order_id):
+        raise ValueError("Invalid Joom order ID")
+    opener = opener or build_opener(NoRedirects())
+    query = "?" + urlencode({"id": order_id})
+
+    def read(path, mime):
+        request = Request(API_ORIGIN + path + query, headers={
+            "Authorization": f"Bearer {access_token}", "Accept": mime,
+        })
+        try:
+            with opener.open(request, timeout=20) as response:
+                if response.headers.get_content_type() != mime:
+                    raise JoomReadError("Unexpected Joom response format.")
+                content = response.read(RESPONSE_LIMIT + 1)
+        except (HTTPError, URLError, TimeoutError, OSError):
+            raise JoomReadError("Could not retrieve the Joom shipping label.") from None
+        if len(content) > RESPONSE_LIMIT:
+            raise JoomReadError("Joom shipping label response exceeds the size limit.")
+        return content
+
+    try:
+        order = json.loads(read("/api/v3/orders", "application/json"))["data"]
+        if order["id"] != order_id or order["storeId"] != store_id or order["status"] != "fulfilledOnline":
+            raise JoomLabelUnavailable("Order does not have an online shipping label for this store.")
+    except (ValueError, KeyError, TypeError):
+        raise JoomReadError("Could not confirm the Joom order for this label.") from None
+    pdf = read("/api/v3/orders/shippingLabel", "application/pdf")
+    if not pdf.startswith(b"%PDF-"):
+        raise JoomReadError("Joom did not return a PDF label.")
+    return pdf
 
 
 def _iter_items(url, path, access_token, opener, resource, transform):

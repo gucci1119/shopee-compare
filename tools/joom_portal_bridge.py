@@ -13,7 +13,7 @@ from time import monotonic, time
 
 from .joom_oauth import JoomOAuthError, refresh
 from .joom_order_sync import read_order_snapshot, sync_orders
-from .joom_orders import JoomReadError, read_products
+from .joom_orders import JoomLabelUnavailable, JoomReadError, read_products, read_shipping_label
 from .joom_order_work import JoomWorkConflict, read_dispatch_plans, read_purchases, save_dispatch_plan, save_purchase
 from .joom_windows_vault import read, save
 
@@ -22,6 +22,7 @@ HOST = "127.0.0.1"
 PORT = 8766
 ORIGIN = "https://gucci1119.github.io"
 SNAPSHOT_ROUTE = "/joom-snapshot"
+LABEL_ROUTE = "/joom-label"
 WRITE_ROUTES = {
     "/joom-purchase": ("purchase", save_purchase),
     "/joom-dispatch": ("dispatch", save_dispatch_plan),
@@ -50,6 +51,16 @@ class StoreSnapshot:
             ))
             save(self.vault, {**credentials, "tokens": tokens})
         return tokens["access_token"]
+
+    def shipping_label(self, data):
+        if not isinstance(data, dict) or data.keys() != {"store_id", "order_id"}:
+            raise ValueError("Invalid label request")
+        if data["store_id"] != self.store_id:
+            raise JoomLabelUnavailable("Order belongs to another store.")
+        order_id = data["order_id"]
+        with self.lock:
+            access_token = self._access_token()
+        return read_shipping_label(self.store_id, order_id, access_token)
 
     def snapshot(self):
         with self.lock:
@@ -87,6 +98,7 @@ class StoreSnapshot:
             self.result = {
                 "store_id": self.store_id,
                 "auth_status": auth_status,
+                "shipping_label_pdf": True,
                 "orders": {**self.last_orders, "error": order_error},
                 "products": {**self.last_products, "error": product_error},
             }
@@ -96,7 +108,7 @@ class StoreSnapshot:
 
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
-        if self.path != SNAPSHOT_ROUTE and self.path not in WRITE_ROUTES:
+        if self.path not in (SNAPSHOT_ROUTE, LABEL_ROUTE) and self.path not in WRITE_ROUTES:
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -111,10 +123,16 @@ class PortalHandler(BaseHTTPRequestHandler):
 
     def _json(self, status, value):
         body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self._response(status, "application/json; charset=utf-8", body)
+
+    def _response(self, status, mime, body):
         self.send_response(status)
         self._cors()
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", mime)
+        if mime == "application/pdf":
+            self.send_header("Content-Disposition", 'attachment; filename="joom-shipping-label.pdf"')
+            self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         try:
@@ -156,6 +174,8 @@ class PortalHandler(BaseHTTPRequestHandler):
         if not self._accept():
             return
         route = WRITE_ROUTES.get(self.path)
+        if self.path == LABEL_ROUTE:
+            route = ("shipping-label", None)
         if route is None:
             self._json(405, {"error": "method"})
             return
@@ -169,7 +189,11 @@ class PortalHandler(BaseHTTPRequestHandler):
                 raise ValueError
             data = json.loads(self.rfile.read(length))
             store = self.server.store
-            result = save_record(store.database, store.store_id, data)
+            result = store.shipping_label(data) if save_record is None else save_record(store.database, store.store_id, data)
+        except JoomLabelUnavailable:
+            self._json(409, {"error": "label_unavailable"})
+        except (JoomReadError, JoomOAuthError):
+            self._json(502, {"error": "label_fetch"})
         except JoomWorkConflict:
             self._json(409, {"error": "conflict"})
         except LookupError:
@@ -179,7 +203,10 @@ class PortalHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._json(503, {"error": "storage"})
         else:
-            self._json(200, result)
+            if self.path == LABEL_ROUTE:
+                self._response(200, "application/pdf", result)
+            else:
+                self._json(200, result)
 
     def log_message(self, format, *args):
         pass

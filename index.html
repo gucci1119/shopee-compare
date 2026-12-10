@@ -2124,7 +2124,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-041410';
+  const APP_BUILD = '20261211-043220';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6728,6 +6728,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
     "Joomを更新": "Refresh Joom",
     "キャンセル・未払いを表示しても、利益明細と国別の金額集計には含めません。": "Cancelled and unpaid orders stay out of profit and country totals when displayed.",
+    "Joomでオンライン発行済みの発送ラベルを注文一覧から取得できます。": "Download Joom labels already created through Online Shipping from the order list.",
     "Joomの追跡番号と配送会社を注文一覧に表示します。": "Joom tracking numbers and carriers now appear in the order list.",
     "Joomの発送予定": "Joom dispatch plan",
     "発送予定日": "Planned dispatch date",
@@ -17730,6 +17731,44 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     document.getElementById('ord-market-status').textContent = labels.join(' ・ ');
   }
 
+  const joomLabelDownloads = new Set();
+
+  async function downloadJoomShippingLabel(button, row) {
+    const { storeId, orderId } = row.dataset;
+    const order = getJoomWorkOrders().find(entry => entry.store_id === storeId && entry.order_id === orderId);
+    if (demoOn() || order?.status !== 'fulfilledOnline' || joomLabelDownloads.has(orderId)) return;
+    joomLabelDownloads.add(orderId);
+    button.disabled = true;
+    try {
+      const response = await fetch(JOOM_PORTAL + '/joom-label', {
+        method: 'POST', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(45000),
+        headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'shipping-label' },
+        body: JSON.stringify({ store_id: storeId, order_id: orderId })
+      });
+      if (response.status === 409) {
+        toast(joomLabel('Joomで発送ラベルを確認できません。注文を更新してください。',
+          'No shipping label is available for this order. Refresh the Joom orders.'), true);
+        return;
+      }
+      if (!response.ok || !/^application\/pdf(?:;|$)/i.test(response.headers.get('Content-Type') || '')) throw new Error('Joom label unavailable');
+      const blob = await response.blob();
+      if (!blob.size || demoOn() || state.orders.joom.snapshot?.store_id !== storeId) return;
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objectUrl;
+      link.download = 'Joom-' + orderId + '-label.pdf';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+    } catch (_) {
+      toast(joomLabel('Joomの発送ラベルを取得できませんでした。', 'Could not download the Joom shipping label.'), true);
+    } finally {
+      button.disabled = false;
+      joomLabelDownloads.delete(orderId);
+    }
+  }
+
   function joomOrderRow(order) {
     const row = document.createElement('div');
     row.className = 'ord-row ord-joom';
@@ -17755,6 +17794,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       '<div class="ord-buyer"></div>' + trackingCell +
       '<div class="ord-links"><a href="https://merchant.joom.com/panel" target="_blank" rel="noopener noreferrer">' +
       esc(joomLabel('Joom管理', 'Joom Merchant Panel')) + ' ↗</a>' +
+      (order.status === 'fulfilledOnline' && state.orders.joom.snapshot?.shipping_label_pdf === true &&
+        state.orders.joom.snapshot.auth_status === 'authorized'
+        ? '<br><button type="button" class="smd-btn ord-joom-label">' + esc(joomLabel('発送ラベルPDF', 'Shipping label PDF')) + '</button>' : '') +
       (order.fulfillment_allowed || order.purchase ? '<br><button type="button" class="smd-btn ord-joom-buy">' +
         esc(order.purchase ? joomLabel('仕入れ記録', 'Purchase record') : joomLabel('仕入れを探す', 'Find a supplier')) + '</button>' : '') +
       (String(order.variant_sku || '').trim()
@@ -18058,6 +18100,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   });
   /* ★2026-11-15 05-04 『💬 支払いのお願いを送る』は描き直しで差し替わるので、一覧の枠で受ける */
   document.getElementById('ord-list').addEventListener('click', e => {
+    const label = e.target.closest('.ord-joom-label');
+    if (label) {
+      const row = label.closest('.ord-joom');
+      if (row && e.isTrusted) downloadJoomShippingLabel(label, row);
+      return;
+    }
     const inventory = e.target.closest('.ord-joom-inventory');
     if (inventory) {
       const row = inventory.closest('.ord-joom');
@@ -34949,6 +34997,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       'Joomの注文から仕入れ検索へ進み、発注番号と入荷状況を記録できます。',
       'Joomの発送予定と梱包状況を発送スケジュールに表示します。',
       'Joomの追跡番号と配送会社を注文一覧に表示します。',
+      'Joomでオンライン発行済みの発送ラベルを注文一覧から取得できます。',
       'Joomの注文から同じSKUの在庫を割り当て、引当済みの在庫Noを確認できます。',
       '注文から在庫を割り当てるとき、別の画面で先に変更された紐付けを保護します。',
       '注文管理からJoomの注文と商品の公開状態を確認できるようにしました。',
