@@ -2125,7 +2125,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-062606';
+  const APP_BUILD = '20261211-065208';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6728,6 +6728,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "国・モール": "Market",
     "画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
     "手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。": "A manual profit sheet update uses the export order numbers to fill missing images for recent orders.",
+    "本店の利益管理表を手動更新するとき、接続先が登録済みの本店と一致することを確認します。": "Manual profit updates verify that the connected shop matches the registered main shop.",
     "新着のまとめ買いで画像が一部足りないときも、公式の注文明細から補います。": "Missing images in recent multi-item orders are filled from the official order details.",
     "Joomの注文に、購入者支払額・店舗売上・手数料などを通貨付きで表示します。": "Joom orders show buyer payment, order revenue, fees and other amounts with their currency.",
     "Joomで利用できる配送方法を、注文一覧と発送予定に表示します。": "Joom orders and dispatch plans show the available shipping options.",
@@ -11709,6 +11710,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     [/^(.+) 記録なし（取り込まれていません）$/, '$1 no data (not imported)'], [/^(.+)（記録なし）$/, '$1 (no data)'], [/^全部（(.+)）$/, 'All ($1)'],
     [/^(本店|2店舗目|3店舗目|第3)（(.+)）だけ$/, (m, f, n) => ({ '本店': 'Main shop', '2店舗目': '2nd shop', '3店舗目': '3rd shop', '第3': 'Shop 3' })[f] + ' (' + n + ') only'],
     [/^・記録なし (\d+)店：(.+)（一度も取り込まれていません）$/, ' · No data at $1 shops: $2 (never imported)'],
+    [/^本店の店舗IDを確認できないため、明細の更新を止めました$/, 'Order update stopped because the main shop ID could not be verified'],
+    [/^(❌ |⚠ )?店舗が変わったか、本店の店舗IDを確認できません$/, (m, mark) => (mark || '') + 'The connected shop changed or the main shop ID could not be verified'],
     [/^本店以外の店（(.+)）でログイン中なので止めました。本店に切り替えてからもう一度押してください$/, 'Stopped: logged in to a non-main shop ($1). Switch to the main shop and press again'],
     [/^止めました: 本店以外の店（(.+)）でログイン中$/, 'Stopped: logged in to a non-main shop ($1)'],
     [/^([A-Z]{2}) 第3$/, '$1 Shop 3'],
@@ -35080,6 +35083,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      '本店の利益管理表を手動更新するとき、接続先が登録済みの本店と一致することを確認します。',
       '新着のまとめ買いで画像が一部足りないときも、公式の注文明細から補います。',
       'Joomで利用できる配送方法を、注文一覧と発送予定に表示します。',
       'Joomの注文に、購入者支払額・店舗売上・手数料などを通貨付きで表示します。',
@@ -70005,6 +70009,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     return [...orderNumbers].sort().reverse();
   }
 
+  function profitMainShopId(market, liveShop) {
+    const activeId = String(liveShop?.shop_id || '');
+    const expected = new Set((state.accounts || [])
+      .filter(a => a?.shop_id && String(a.cc || '').toUpperCase() === market && famNoOfAcct(a) === 1)
+      .map(a => String(a.shop_id)));
+    return expected.size === 1 && expected.has(activeId) ? activeId : '';
+  }
+
   // 1か国ぶんを最後まで通す。rid が空なら、エクスポートの作成からやる。
   // 戻り値 { ok, rowsWritten, cleared, exportRows, exportCols, rid, msg }
   async function rowOne(cc, opt) {
@@ -70040,7 +70052,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     rowMarkUsed(cc);
     const b64 = await rowDownload(cc, rid);
     if (!b64 || b64.length < 100) throw new Error('ファイルの中身が取れませんでした');
-    say('📤 ' + cc.toUpperCase() + ' をGASへ送信中…（' + Math.round(b64.length / 1024) + 'KB）');
+    const market = cc.toUpperCase();
+    const live = await detectShopIds([regionByCc(market)], 12000);
+    if (!opt.shopId || profitMainShopId(market, live[market]) !== opt.shopId) {
+      throw new Error('店舗が変わったか、本店の店舗IDを確認できません');
+    }
+    say('📤 ' + market + ' をGASへ送信中…（' + Math.round(b64.length / 1024) + 'KB）');
     const resp = await depPostChecked({
       token: settings.depToken, action: 'row_paste', sheetId: targetSid,
       cc: cc, fileB64: b64, dryRun: dryRun,
@@ -70072,13 +70089,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     let rowLive = {};
     try { rowLive = (await detectShopIds(CCS.map(cc => regionByCc(String(cc).toUpperCase())).filter(Boolean), 12000)) || {}; } catch (_) { rowLive = {}; }
     if (!state.accounts) await loadAccounts().catch(() => {});
-    /* ★2026-11-16 05（本人「第3アカウントのやつが抜けてる」）：前は status が sub（2店舗目）の時だけ止めていた＝第3（maneki_neko_japan）でログイン中だと本店の表へ第3の注文を書く筋があった。
-       → 登録簿にある【本店以外】の店（系統は SHOP_FAMS・label から決める・status は見ない）でログイン中なら止める。登録簿に無い店・登録簿が読めない時は今まで通り止めない（親の判断待ち） */
-    const rowNotMain = {};
-    (state.accounts || []).forEach(a => { if (a && a.shop_id && famNoOfAcct(a) !== 1) rowNotMain[String(a.shop_id)] = a; });   /* 系統の表に無い店（今後の4つ目など）も本店ではない＝止める */
-    const rowBlocked = {};
-    const _accOk = Array.isArray(state.accounts) && state.accounts.length > 0;   /* ★11/16 05（中12）：登録簿が読めない時は、どの店でログイン中か見分けられない＝止める（第3の注文を本店の表に書かない） */
-    CCS.forEach(cc => { const lv = rowLive[String(cc).toUpperCase()]; if (!_accOk && lv && lv.shop_id) { rowBlocked[cc] = '店の登録簿を読めない（どの店か分からない）'; return; } const ra = lv && lv.shop_id ? rowNotMain[String(lv.shop_id)] : null; if (ra) rowBlocked[cc] = (famShortOfAcct(ra) ? famShortOfAcct(ra) + ' ' : '') + (ra.label || lv.name || lv.shop_id); });
+    const sourceShops = {};
+    for (const cc of CCS) {
+      const market = cc.toUpperCase();
+      sourceShops[cc] = profitMainShopId(market, rowLive[market]);
+    }
     const draw = () => {
       listEl.innerHTML = CCS.map(cc => {
         const r = rows[cc];
@@ -70094,7 +70109,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     // ① 対象の国ぶんのエクスポートをいっぺんに作る
     const rids = {};
     await Promise.all(CCS.map(async cc => {
-      if (rowBlocked[cc]) { rows[cc].ok = false; rows[cc].msg = '本店以外の店（' + rowBlocked[cc] + '）でログイン中なので止めました。本店に切り替えてからもう一度押してください'; draw(); return; }
+      if (!sourceShops[cc]) {
+        rows[cc].ok = false;
+        rows[cc].msg = '本店の店舗IDを確認できないため、明細の更新を止めました';
+        draw();
+        return;
+      }
       rows[cc].msg = 'エクスポートを作成中…'; draw();
       try { rids[cc] = await rowCreateReport(cc, mr); rows[cc].msg = '作成しました（' + rids[cc] + '）。順番待ち…'; }
       catch (e) { rows[cc].ok = false; rows[cc].msg = '作成に失敗: ' + ((e && e.message) || e); }
@@ -70104,8 +70124,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     let done = 0, fail = 0;
     const failed = [], imageReports = {};
     for (const cc of CCS) {
-      if (rowBlocked[cc]) {
-        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, '止めました: 本店以外の店（' + rowBlocked[cc] + '）でログイン中')); } catch (_) {} }
+      if (!sourceShops[cc]) {
+        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, rows[cc].msg)); } catch (_) {} }
         failed.push(cc.toUpperCase()); fail++; continue;
       }
       if (!rids[cc]) {
@@ -70115,11 +70135,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const say = m => { rows[cc].msg = m; draw(); };
       try {
         await rowWaitReady(cc, rids[cc], say);
-        const r = await rowOne(cc, { rid: rids[cc], dryRun: dryRun, targetSid: tg.sid, say: say, mr: mr, readImageOrders: !dryRun && !testSid });
-        if (r.imageReport) {
-          const shopId = String(rowLive[cc.toUpperCase()]?.shop_id || '');
-          imageReports[cc] = { ...r.imageReport, shopId };
-        }
+        const r = await rowOne(cc, { rid: rids[cc], dryRun, targetSid: tg.sid, say, mr, shopId: sourceShops[cc], readImageOrders: !dryRun && !testSid });
+        if (r.imageReport) imageReports[cc] = { ...r.imageReport, shopId: sourceShops[cc] };
         rows[cc].ok = true;
         rows[cc].msg = dryRun
           ? ('下見OK：' + (r.exportRows != null ? r.exportRows : '?') + '行 / ' + (r.exportCols != null ? r.exportCols : '?') + '列（1行も書いていません）')
@@ -70231,7 +70248,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         try {
           if (countries) {
             const current = live?.[region.cc];
-            if (!current?.shop_id || !state.accounts?.some(a => String(a.shop_id) === String(current.shop_id) && famNoOfAcct(a) === 1)) {
+            if (!profitMainShopId(region.cc, current)) {
               throw new Error('本店のログインを確認できません');
             }
           }
