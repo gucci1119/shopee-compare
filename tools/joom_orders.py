@@ -1,4 +1,4 @@
-"""Read orders for one Joom store using the official Merchant API v3."""
+"""Read orders or products for one Joom store using the official Merchant API v3."""
 
 import argparse
 import json
@@ -36,9 +36,37 @@ def read_orders(store_id, access_token, *, updated_from=None, opener=None):
         path = "/api/v3/orders/multi"
         url = API_ORIGIN + path + "?" + urlencode({"updatedFrom": updated_from})
 
+    orders = {}
+    for order in _iter_items(url, path, access_token, opener, "order", lambda item: _order_summary(item, store_id)):
+        order_id = order["order_id"]
+        previous = orders.get(order_id)
+        if previous is None or _parse_time(order["updated_at"]) >= _parse_time(previous["updated_at"]):
+            orders[order_id] = order
+    return list(orders.values())
+
+
+def read_products(store_id, access_token, *, updated_from=None, opener=None):
+    """Read product state and purchasability for the store scoped to the token."""
+    if not store_id or not access_token:
+        raise JoomReadError("Joom store ID and access token are required.")
+    path = "/api/v3/products/multi"
+    url = API_ORIGIN + path
+    if updated_from is not None:
+        _parse_time(updated_from)
+        url += "?" + urlencode({"updatedFrom": updated_from})
+
+    products = {}
+    for product in _iter_items(url, path, access_token, opener, "product", lambda item: _product_summary(item, store_id)):
+        product_id = product["product_id"]
+        previous = products.get(product_id)
+        if previous is None or _parse_time(product["updated_at"]) >= _parse_time(previous["updated_at"]):
+            products[product_id] = product
+    return list(products.values())
+
+
+def _iter_items(url, path, access_token, opener, resource, transform):
     opener = opener or build_opener(NoRedirects())
     visited = set()
-    orders = {}
     while url:
         parts = urlsplit(url)
         if (
@@ -59,28 +87,47 @@ def read_orders(store_id, access_token, *, updated_from=None, opener=None):
             with opener.open(request, timeout=20) as response:
                 content = response.read(RESPONSE_LIMIT + 1)
             if len(content) > RESPONSE_LIMIT:
-                raise JoomReadError("Joom order page exceeds the response size limit.")
+                raise JoomReadError(f"Joom {resource} page exceeds the response size limit.")
             page = json.loads(content)
             if page.get("error"):
-                raise JoomReadError("Joom rejected the order request.")
+                raise JoomReadError(f"Joom rejected the {resource} request.")
             items = page["data"]["items"]
             next_url = page.get("paging", {}).get("next")
             if not isinstance(items, list) or (next_url is not None and not isinstance(next_url, str)):
                 raise TypeError
             for item in items:
-                order = _order_summary(item, store_id)
-                order_id = order["order_id"]
-                previous = orders.get(order_id)
-                if previous is None or _parse_time(order["updated_at"]) >= _parse_time(previous["updated_at"]):
-                    orders[order_id] = order
+                yield transform(item)
             url = urljoin(url, next_url) if next_url else None
         except HTTPError as exc:
-            raise JoomReadError(f"Joom order request failed (HTTP {exc.code}).") from None
+            raise JoomReadError(f"Joom {resource} request failed (HTTP {exc.code}).") from None
         except (URLError, TimeoutError, OSError):
-            raise JoomReadError("Joom order request failed to connect or timed out.") from None
+            raise JoomReadError(f"Joom {resource} request failed to connect or timed out.") from None
         except (AttributeError, KeyError, TypeError, ValueError):
-            raise JoomReadError("Joom returned an invalid order response.") from None
-    return list(orders.values())
+            raise JoomReadError(f"Joom returned an invalid {resource} response.") from None
+
+
+def _product_summary(item, store_id):
+    if item.get("storeId", store_id) != store_id:
+        raise JoomReadError("Joom returned a product for another store.")
+    product_id = item["id"]
+    enabled = item["enabled"]
+    purchasable = item["hasActiveVersion"]
+    variants = item["variants"]
+    if not isinstance(product_id, str) or not product_id or type(enabled) is not bool or type(purchasable) is not bool or not isinstance(variants, list):
+        raise JoomReadError("Joom returned an invalid product ID, availability or variants.")
+    _parse_time(item["updateTimestamp"])
+    return {
+        "platform": "joom",
+        "store_id": store_id,
+        "product_id": product_id,
+        "product_sku": item["sku"],
+        "name": item["name"],
+        "status": item["state"],
+        "enabled": enabled,
+        "purchasable": purchasable,
+        "variant_count": len(variants),
+        "updated_at": item["updateTimestamp"],
+    }
 
 
 def _parse_time(value):
@@ -124,15 +171,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--store", required=True)
     parser.add_argument("--updated-from", help="RFC3339 timestamp for changed orders")
-    parser.add_argument("--orders", action="store_true", help="Include order summaries")
+    show = parser.add_mutually_exclusive_group()
+    show.add_argument("--orders", action="store_true", help="Include order summaries")
+    show.add_argument("--products", action="store_true", help="Read product and availability summaries")
     args = parser.parse_args()
+    read = read_products if args.products else read_orders
     try:
-        orders = read_orders(args.store, os.environ.get("JOOM_ACCESS_TOKEN"), updated_from=args.updated_from)
+        items = read(args.store, os.environ.get("JOOM_ACCESS_TOKEN"), updated_from=args.updated_from)
     except (JoomReadError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
-    result = {"count": len(orders)}
-    if args.orders:
-        result["orders"] = orders
+    result = {"count": len(items)}
+    if args.products:
+        result["products"] = items
+    elif args.orders:
+        result["orders"] = items
     json.dump(result, sys.stdout, ensure_ascii=True)
     print()
 

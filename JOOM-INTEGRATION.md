@@ -40,6 +40,8 @@
 
 Windowsの注文読取部分は `tools/joom_orders.py`。OAuth取得済みのアクセストークンをWindowsサービス側の `JOOM_ACCESS_TOKEN` に設定し、`python tools/joom_orders.py --store <Joom店舗ID>` で未発送注文数を確認できる。変更注文は `--updated-from <RFC3339>` を指定し、業務上必要な項目だけを読み取るときは `--orders` を追加する。複数ページ、二重取得、範囲外URL、別店舗、401/429は模擬応答で検証済み。GCS実店舗と照合する前に、API Appsの正式なOAuth受け口とアクセストークンの保管先を登録する。
 
+商品一覧は同じツールに `--products` を付ける。Joom公式の `GET /products/multi` から審査状態 `state`、販売者の有効設定 `enabled`、実際に販売中のバリエーションがあるかを示す `hasActiveVersion` を取得する。審査中の編集と従来版の販売が並行する場合も3項目を個別に表示できる。商品APIの店舗範囲はアクセストークンに従う。
+
 ## 入れる順番と完了の判定
 
 1. 「設定 → アカウント」にJoom接続を追加。公式OAuth後、ポータルにJoomの商品と状態を表示し、Seller Centreと照合する。商品0件の正常応答と、未接続・取得失敗を分ける。
