@@ -81,35 +81,58 @@ def read_product_diagnostics(store_id, access_token, *, opener=None):
     ))
 
 
-def read_shipping_label(store_id, order_id, access_token, *, opener=None):
-    """Retrieve the existing online shipping label for an order in this store."""
+def _fetch_order_resource(path, order_id, access_token, opener, mime):
+    query = urlencode({"id": order_id})
+    request = Request(API_ORIGIN + path + "?" + query, headers={
+        "Authorization": f"Bearer {access_token}", "Accept": mime,
+    })
+    try:
+        with opener.open(request, timeout=20) as response:
+            if response.headers.get_content_type() != mime:
+                raise JoomReadError("Unexpected Joom response format.")
+            content = response.read(RESPONSE_LIMIT + 1)
+    except (HTTPError, URLError, TimeoutError, OSError):
+        raise JoomReadError("Could not retrieve the Joom order resource.") from None
+    if len(content) > RESPONSE_LIMIT:
+        raise JoomReadError("Joom order resource exceeds the size limit.")
+    return content
+
+
+def _read_order_document(order_id, access_token, opener):
     if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", order_id):
         raise ValueError("Invalid Joom order ID")
-    opener = opener or build_opener(NoRedirects())
-    query = "?" + urlencode({"id": order_id})
-
-    def read(path, mime):
-        request = Request(API_ORIGIN + path + query, headers={
-            "Authorization": f"Bearer {access_token}", "Accept": mime,
-        })
-        try:
-            with opener.open(request, timeout=20) as response:
-                if response.headers.get_content_type() != mime:
-                    raise JoomReadError("Unexpected Joom response format.")
-                content = response.read(RESPONSE_LIMIT + 1)
-        except (HTTPError, URLError, TimeoutError, OSError):
-            raise JoomReadError("Could not retrieve the Joom shipping label.") from None
-        if len(content) > RESPONSE_LIMIT:
-            raise JoomReadError("Joom shipping label response exceeds the size limit.")
-        return content
-
+    content = _fetch_order_resource("/api/v3/orders", order_id, access_token, opener, "application/json")
     try:
-        order = json.loads(read("/api/v3/orders", "application/json"))["data"]
-        if order["id"] != order_id or order["storeId"] != store_id or order["status"] != "fulfilledOnline":
-            raise JoomLabelUnavailable("Order does not have an online shipping label for this store.")
+        order = json.loads(content)["data"]
+        if not isinstance(order, dict):
+            raise ValueError
+        return order
     except (ValueError, KeyError, TypeError):
-        raise JoomReadError("Could not confirm the Joom order for this label.") from None
-    pdf = read("/api/v3/orders/shippingLabel", "application/pdf")
+        raise JoomReadError("Could not read the Joom order.") from None
+
+
+def read_order_for_allocation(store_id, order_id, access_token, *, opener=None):
+    """Fetch the requested order directly and return only fields needed before a stock write."""
+    opener = opener or build_opener(NoRedirects())
+    order = _read_order_document(order_id, access_token, opener)
+    if order.get("id") != order_id or order.get("storeId") != store_id:
+        raise LookupError("Joom returned a different order or store.")
+    try:
+        fields = _order_summary(order, store_id)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise JoomReadError("Could not validate the Joom order for stock allocation.") from None
+    result = {key: fields[key] for key in ("store_id", "order_id", "status", "variant_sku", "quantity", "fulfillment_allowed")}
+    result["fulfillment_allowed"] = fields["fulfillment_allowed"] and fields["status"] in ("approved", "fulfilledOnline")
+    return result
+
+
+def read_shipping_label(store_id, order_id, access_token, *, opener=None):
+    """Retrieve the existing online shipping label for an order in this store."""
+    opener = opener or build_opener(NoRedirects())
+    order = _read_order_document(order_id, access_token, opener)
+    if order.get("id") != order_id or order.get("storeId") != store_id or order.get("status") != "fulfilledOnline":
+        raise JoomLabelUnavailable("Order does not have an online shipping label for this store.")
+    pdf = _fetch_order_resource("/api/v3/orders/shippingLabel", order_id, access_token, opener, "application/pdf")
     if not pdf.startswith(b"%PDF-"):
         raise JoomReadError("Joom did not return a PDF label.")
     return pdf

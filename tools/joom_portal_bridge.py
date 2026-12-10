@@ -13,7 +13,10 @@ from time import monotonic, time
 
 from .joom_oauth import JoomOAuthError, refresh
 from .joom_order_sync import read_order_snapshot, sync_orders
-from .joom_orders import JoomLabelUnavailable, JoomReadError, read_product_diagnostics, read_products, read_shipping_label
+from .joom_orders import (
+    JoomLabelUnavailable, JoomReadError, read_order_for_allocation,
+    read_product_diagnostics, read_products, read_shipping_label,
+)
 from .joom_order_work import JoomWorkConflict, read_dispatch_plans, read_purchases, save_dispatch_plan, save_purchase
 from .joom_windows_vault import read, save
 
@@ -23,6 +26,7 @@ PORT = 8766
 ORIGIN = "https://gucci1119.github.io"
 SNAPSHOT_ROUTE = "/joom-snapshot"
 LABEL_ROUTE = "/joom-label"
+STOCK_CHECK_ROUTE = "/joom-stock-check"
 DIAGNOSTICS_ROUTE = "/joom-diagnostics"
 READ_ROUTES = (SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE)
 WRITE_ROUTES = {
@@ -66,6 +70,15 @@ class StoreSnapshot:
         with self.lock:
             access_token = self._access_token()
         return read_shipping_label(self.store_id, order_id, access_token)
+
+    def order_for_allocation(self, data):
+        if not isinstance(data, dict) or data.keys() != {"store_id", "order_id"}:
+            raise ValueError("Invalid stock check request")
+        if data["store_id"] != self.store_id:
+            raise LookupError("Order belongs to another store.")
+        with self.lock:
+            access_token = self._access_token()
+        return read_order_for_allocation(self.store_id, data["order_id"], access_token)
 
     def product_diagnostics(self):
         with self.diagnostics_lock:
@@ -133,7 +146,7 @@ class StoreSnapshot:
 
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
-        if self.path not in READ_ROUTES and self.path != LABEL_ROUTE and self.path not in WRITE_ROUTES:
+        if self.path not in READ_ROUTES and self.path not in (LABEL_ROUTE, STOCK_CHECK_ROUTE) and self.path not in WRITE_ROUTES:
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -204,6 +217,8 @@ class PortalHandler(BaseHTTPRequestHandler):
         route = WRITE_ROUTES.get(self.path)
         if self.path == LABEL_ROUTE:
             route = ("shipping-label", None)
+        elif self.path == STOCK_CHECK_ROUTE:
+            route = ("stock-check", None)
         if route is None:
             self._json(405, {"error": "method"})
             return
@@ -217,11 +232,16 @@ class PortalHandler(BaseHTTPRequestHandler):
                 raise ValueError
             data = json.loads(self.rfile.read(length))
             store = self.server.store
-            result = store.shipping_label(data) if save_record is None else save_record(store.database, store.store_id, data)
+            if self.path == LABEL_ROUTE:
+                result = store.shipping_label(data)
+            elif self.path == STOCK_CHECK_ROUTE:
+                result = store.order_for_allocation(data)
+            else:
+                result = save_record(store.database, store.store_id, data)
         except JoomLabelUnavailable:
             self._json(409, {"error": "label_unavailable"})
         except (JoomReadError, JoomOAuthError):
-            self._json(502, {"error": "label_fetch"})
+            self._json(502, {"error": "stock_check" if self.path == STOCK_CHECK_ROUTE else "label_fetch"})
         except JoomWorkConflict:
             self._json(409, {"error": "conflict"})
         except LookupError:
