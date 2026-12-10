@@ -14,13 +14,16 @@ from time import monotonic, time
 from .joom_oauth import JoomOAuthError, refresh
 from .joom_order_sync import read_order_snapshot, sync_orders
 from .joom_orders import JoomReadError, read_products
+from .joom_purchase_records import PurchaseRecordConflict, read_purchases, save_purchase
 from .joom_windows_vault import read, save
 
 
 HOST = "127.0.0.1"
 PORT = 8766
 ORIGIN = "https://gucci1119.github.io"
-ROUTE = "/joom-snapshot"
+SNAPSHOT_ROUTE = "/joom-snapshot"
+PURCHASE_ROUTE = "/joom-purchase"
+REQUEST_LIMIT = 4096
 MIN_REFRESH_SECONDS = 30
 
 
@@ -90,7 +93,7 @@ class StoreSnapshot:
 
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
-        if self.path != ROUTE:
+        if self.path not in (SNAPSHOT_ROUTE, PURCHASE_ROUTE):
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -103,22 +106,9 @@ class PortalHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Vary", "Origin")
 
-    def do_OPTIONS(self):
-        if not self._accept():
-            return
-        if self.headers.get("Access-Control-Request-Method") != "GET":
-            self.send_error(405)
-            return
-        self.send_response(204)
-        self._cors()
-        self.send_header("Access-Control-Allow-Methods", "GET")
-        self.end_headers()
-
-    def do_GET(self):
-        if not self._accept():
-            return
-        body = json.dumps(self.server.store.snapshot(), ensure_ascii=False).encode("utf-8")
-        self.send_response(200)
+    def _json(self, status, value):
+        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
         self._cors()
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -128,6 +118,61 @@ class PortalHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             pass
+
+    def do_OPTIONS(self):
+        if not self._accept():
+            return
+        method = "GET" if self.path == SNAPSHOT_ROUTE else "POST"
+        if self.headers.get("Access-Control-Request-Method") != method:
+            self.send_error(405)
+            return
+        self.send_response(204)
+        self._cors()
+        self.send_header("Access-Control-Allow-Methods", method)
+        if method == "POST":
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-GCS-Joom")
+        self.end_headers()
+
+    def do_GET(self):
+        if not self._accept():
+            return
+        if self.path != SNAPSHOT_ROUTE:
+            self._json(405, {"error": "method"})
+            return
+        store = self.server.store
+        snapshot = store.snapshot()
+        try:
+            purchases = {"records": read_purchases(store.database, store.store_id), "error": False}
+        except (OSError, sqlite3.Error):
+            purchases = {"records": [], "error": True}
+        self._json(200, {**snapshot, "purchases": purchases})
+
+    def do_POST(self):
+        if not self._accept():
+            return
+        if self.path != PURCHASE_ROUTE:
+            self._json(405, {"error": "method"})
+            return
+        if self.headers.get("X-GCS-Joom") != "purchase" or self.headers.get_content_type() != "application/json":
+            self._json(415, {"error": "request_type"})
+            return
+        try:
+            length = int(self.headers["Content-Length"])
+            if not 0 < length <= REQUEST_LIMIT:
+                raise ValueError
+            data = json.loads(self.rfile.read(length))
+            store = self.server.store
+            result = save_purchase(store.database, store.store_id, data)
+        except PurchaseRecordConflict:
+            self._json(409, {"error": "conflict"})
+        except LookupError:
+            self._json(404, {"error": "order"})
+        except (TypeError, ValueError):
+            self._json(400, {"error": "record"})
+        except (OSError, sqlite3.Error):
+            self._json(503, {"error": "storage"})
+        else:
+            self._json(200, result)
 
     def log_message(self, format, *args):
         pass
