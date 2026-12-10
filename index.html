@@ -352,7 +352,7 @@
   #ord-summary .cc { font-weight: 700; margin-right: 2px; }
   #ord-head { position: sticky; top: var(--smd-bar-h, 31px); z-index: 15; display: flex; flex-wrap: nowrap; gap: 6px; align-items: center; padding: 6px 30px; background: #f2f2f2; border-bottom: 1px solid #e0e0e0; font-size: 11.5px; font-weight: 700; color: #6b7280; }
   #ord-list { padding: 8px 20px 30px; }
-  #page-orders[data-market="joom"] :is(#ord-shopee-help, #ship-check, #ord-tabsbar, #ord-actbar, #ord-summary, #ord-deadline),
+  #page-orders[data-market="joom"] :is(#ord-shopee-help, #ship-check, #ord-tabsbar, #ord-actbar, #ord-summary),
   #page-orders[data-market="shopee"] #ord-joom { display: none; }
   .ord-joom .ord-cc { background: #364968; padding-inline: 4px; }
   .ord-joom .ord-status, .ord-joom .ord-no { overflow-wrap: anywhere; }
@@ -1610,6 +1610,21 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       <span class="ord-links"></span>
     </div>
     <div id="ord-list"></div>
+    <dialog id="ord-joom-dispatch" class="tool-card">
+      <form>
+        <h3>Joomの発送予定</h3>
+        <p data-dispatch-order></p>
+        <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+          <label>発送予定日 <input type="date" name="planned_on"></label>
+          <label><input type="checkbox" name="packed"> 梱包済み</label>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
+          <button type="submit" class="smd-btn">発送予定を保存</button>
+          <button type="button" class="smd-btn" data-dispatch-close>閉じる</button>
+        </div>
+        <div role="status" class="smd-dim" style="margin-top:6px"></div>
+      </form>
+    </dialog>
   </div>
 
   <!-- 転記ページ -->
@@ -2095,7 +2110,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-025410';
+  const APP_BUILD = '20261211-030318';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6691,6 +6706,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "国・モール": "Market",
     "画面上の名称をGCS販売ポータルにしました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
     "Joomを更新": "Refresh Joom",
+    "Joomの発送予定": "Joom dispatch plan",
+    "発送予定日": "Planned dispatch date",
+    "発送予定を保存": "Save dispatch plan",
+    "Joomの発送予定と梱包状況を発送スケジュールに表示します。": "View Joom dispatch plans and packing status in the shipping schedule.",
     "Joomの出品": "Joom listings",
     "Joomの注文から仕入れ検索へ進み、発注番号と入荷状況を記録できます。": "Open supplier searches from Joom orders and record purchase references and arrival status.",
     "Joomで新規出品 ↗": "Create in Joom ↗",
@@ -16804,9 +16823,50 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       </div>
     </div>`;
   }
-  function shipCalendarHtml(undone) {
+  function joomDispatchMatches(order, filter) {
+    if (!order.fulfillment_allowed || (order.dispatch?.planned_on || '') !== filter.date) return false;
+    return filter.packing === 'all' || !!order.dispatch?.packed === (filter.packing === 'packed');
+  }
+
+  function joomDispatchSchedule() {
+    if (state.orders.market === 'shopee' || demoOn()) return null;
+    const snapshot = state.orders.joom.snapshot;
+    if (!snapshot || !snapshot.orders.last_success_at || snapshot.dispatch?.error !== false) return null;
+    const days = new Map();
+    for (const order of getJoomWorkOrders().filter(row => row.fulfillment_allowed)) {
+      const date = order.dispatch?.planned_on || '';
+      const count = days.get(date) || { all: 0, packed: 0 };
+      count.all++;
+      if (order.dispatch?.packed) count.packed++;
+      days.set(date, count);
+    }
+    return { days, stale: snapshot.orders.error || state.orders.joom.phase === 'error' };
+  }
+
+  function joomDispatchCount(date, packing, count) {
+    if (!count) return '0';
+    const active = state.orders.joomDispatchFilter;
+    const name = {
+      all: joomLabel('全数', 'All'),
+      unpacked: joomLabel('未梱包', 'Unpacked'),
+      packed: joomLabel('梱包済み', 'Packed')
+    }[packing];
+    const label = (date || joomLabel('日付未設定', 'Unscheduled')) + ' Joom ' + name + ' ' + count;
+    return '<button type="button" class="ord-calpack" data-joom-dispatch-date="' + esc(date) +
+      '" data-packing="' + packing + '" aria-pressed="' + (active?.date === date && active.packing === packing) +
+      '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + count + '</button>';
+  }
+
+  function shipCalendarHtml(undone, joomSchedule = joomDispatchSchedule()) {
     const list = (undone || []).filter(r => r.shipBy);
-    if (!list.length) return '';
+    if (!list.length && !joomSchedule?.days.size) {
+      if (state.orders.market !== 'joom' || !joomSchedule) return '';
+      const status = joomSchedule.stale
+        ? joomLabel('Joomの注文を更新できませんでした', 'Could not refresh Joom orders')
+        : joomLabel('Joom 発送予定 0件', 'Joom dispatch plan · 0 orders');
+      return '<div class="smd-dim" style="padding:6px 0">' + esc(status) + '</div>';
+    }
+    const hasJoomDispatch = !!joomSchedule?.days.size;
     const W = ['日', '月', '火', '水', '木', '金', '土'];
     // ★2026-09-10：期日は【その国の現地日付】で数える（上のチップと同じ基準にする）。
     //   ここだけ日本時間で丸めていたため、チップが「遅延9件」でもカレンダーは「期限を過ぎた分2件」と食い違っていた。
@@ -16892,9 +16952,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         ${ofs ? `<span class="smd-dim" style="font-size:10.5px">${ofs > 0 ? '+' + ofs : ofs}日ずらして表示中</span>` : ''}
 
         ${past ? `<span style="background:#b71c1c;color:#fff;font-size:11px;font-weight:700;border-radius:12px;padding:2px 9px">🚨 期限を過ぎた分 ${past}件</span>` : ''}
-        <label style="font-size:10.5px;color:#8a8f98;display:inline-flex;align-items:center;gap:3px" title="1日あたりの処理可能件数。繁忙日の判定基準（実績12〜20件/日）">
-          上限 <input type="number" id="ord-cap" value="${DAY_CAP()}" min="1" max="200" style="width:44px;padding:1px 4px;font-size:11px"> 件/日</label>
-        ${offDays.length ? `<span style="margin-left:auto;background:#f6f7f9;border:1px solid #e3e6ea;color:#8a8f98;font-size:11px;border-radius:12px;padding:2px 9px" title="現在の注文で0件というだけです。今後の注文で増えます。休業日の判断は下の曜日別実績を参照">📭 現時点で予定なし：${offDays.join('・')}<span style="font-size:10px">（今後の注文で増えます）</span></span>` : ''}
+        ${list.length ? `<label style="font-size:10.5px;color:#8a8f98;display:inline-flex;align-items:center;gap:3px" title="1日あたりの処理可能件数。繁忙日の判定基準（実績12〜20件/日）">
+          上限 <input type="number" id="ord-cap" value="${DAY_CAP()}" min="1" max="200" style="width:44px;padding:1px 4px;font-size:11px"> 件/日</label>` : ''}
+        ${list.length && !joomSchedule?.days.size && offDays.length ? `<span style="margin-left:auto;background:#f6f7f9;border:1px solid #e3e6ea;color:#8a8f98;font-size:11px;border-radius:12px;padding:2px 9px" title="現在の注文で0件というだけです。今後の注文で増えます。休業日の判断は下の曜日別実績を参照">📭 現時点で予定なし：${offDays.join('・')}<span style="font-size:10px">（今後の注文で増えます）</span></span>` : ''}
       </div>
       ${(() => {
         const C = days.map(cell);
@@ -16911,6 +16971,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         };
         return `<div class="ord-calgrid" style="display:flex;flex-direction:column;gap:1px;overflow-x:auto;-webkit-overflow-scrolling:touch">
           ${row(head('', '#8a8f98', ''), x => `<div style="font-size:9.5px;color:${x.isToday ? '#ee4d2d' : x.wCol};font-weight:700">${W[x.d.w]}</div><div style="font-size:11px;color:${x.isToday ? '#ee4d2d' : x.wCol};font-weight:${x.isToday ? '700' : '600'}">${x.isToday ? '今日 ' : ''}${x.d.md}</div>${jpHolidayOf(x.d.k) ? `<div style="font-size:8px;color:#c0392b;font-weight:700;line-height:1.2">${jpHolidayOf(x.d.k)}</div>` : '<div style="height:10px"></div>'}`)}
+          ${list.length ? `
           ${row(head('📦 未梱包', '#1a7f37', '家から出す全数から梱包済みを引いた数'), x => {
             const remaining = !packedKnown && x.d.n ? null : x.d.n - x.d.packed;
             return `<div style="font-size:${remaining ? '19' : '13'}px;font-weight:800;color:${remaining ? (x.isPast ? '#b71c1c' : '#1a7f37') : '#6b7280'};line-height:1.15">${packCount(x.d, 'unpacked', remaining)}</div>`;
@@ -16928,14 +16989,34 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             const f2 = (y) => { const d2 = new Date(y + 'T00:00:00+09:00'); return (d2.getMonth() + 1) + '/' + d2.getDate() + '(' + W[d2.getDay()] + ')'; };
             return esc(ds[0] === ds[ds.length - 1] ? f2(ds[0]) : (f2(ds[0]) + '〜' + f2(ds[ds.length - 1]))) + '注文';
           })()}</div>`)}
+          ` : ''}
+          ${hasJoomDispatch ? (() => {
+            const plan = joomLabel('Joomの発送予定', 'Joom dispatch plan');
+            const scheduled = [['unpacked', joomLabel('Joom 未梱包', 'Joom unpacked')],
+              ['packed', joomLabel('Joom 梱包済み', 'Joom packed')], ['all', joomLabel('Joom 全数', 'Joom total')]];
+            return scheduled.map(([packing, label]) => row(head(label, '#364968', plan), ({ d }) => {
+              const count = joomSchedule.days.get(d.k) || { all: 0, packed: 0 };
+              return joomDispatchCount(d.k, packing, packing === 'unpacked' ? count.all - count.packed : count[packing]);
+            }, false)).join('');
+          })() : ''}
         </div>`;
       })()}
-      ${calAdviceHtml(days0, cnt, key, pkCnt)}
-      ${dowStatsHtml()}
+      ${hasJoomDispatch ? `<div class="smd-toolbar" style="padding:5px 0 0"><span class="smd-dim">${esc(joomLabel('Joom 発送予定日未設定', 'Joom dispatch date not set'))}</span>
+        ${joomDispatchCount('', 'all', joomSchedule.days.get('')?.all || 0)}
+        ${joomSchedule.stale ? '<span class="smd-dim">' + esc(joomLabel('注文の最新情報を取得できませんでした', 'Could not refresh orders')) + '</span>' : ''}
+        ${state.orders.joomDispatchFilter ? '<button type="button" class="smd-btn" data-joom-dispatch-clear>' + esc(joomLabel('発送予定の絞り込みを解除', 'Clear dispatch filter')) + '</button>' : ''}
+      </div>` : ''}
+      ${list.length ? calAdviceHtml(days0, cnt, key, pkCnt) + dowStatsHtml() : ''}
     </div>`;
   }
   function renderShipDeadline() {
     const el = document.getElementById('ord-deadline'); if (!el) return;
+    const joomSchedule = joomDispatchSchedule();
+    if (state.orders.market === 'joom') {
+      el.innerHTML = shipCalendarHtml([], joomSchedule);
+      wireShippingCalendar(el);
+      return;
+    }
     let rows = [];
     REGIONS.filter(x => state.enabled.has(x.cc)).forEach(region => {
       const oc = state.orders.perCountry.get(region.cc);
@@ -16961,8 +17042,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const notArranged = (list) => list.filter(r => !ordArranged(r)).length;
     if (!rows.length) {
       const _ls = ordLoadState_();   /* ★2026-10-24 #2：読めていない時に帯を消すと「出す物が無い」と読める */
-      if (_ls.pending || _ls.failed) { workSheetN = null; el.innerHTML = `<div class="smd-dim" style="margin:6px 0 2px;font-size:11.5px">📦 本日の発送：${_ls.pending ? '注文を読み込み中…' : '⚠ 注文を読めませんでした（0件ではありません）'}</div>`; return; }
-      el.innerHTML = ''; return;
+      if (_ls.pending || _ls.failed) workSheetN = null;
+      const warning = _ls.pending || _ls.failed
+        ? `<div class="smd-dim" style="margin:6px 0 2px;font-size:11.5px">📦 本日の発送：${_ls.pending ? '注文を読み込み中…' : '⚠ 注文を読めませんでした（0件ではありません）'}</div>` : '';
+      el.innerHTML = warning + shipCalendarHtml([], joomSchedule);
+      wireShippingCalendar(el);
+      return;
     }
     const _lsF = ordLoadState_().failedCc;
     if (_lsF.length) workSheetN = null;   /* ★#2 読めなかった国がある時に、🖨きょうの作業指示へ少ない数を刷らない（空欄になる） */
@@ -16978,7 +17063,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         <span class="ord-duechip" data-k="packed" title="梱包は済んだが、まだ家にある荷物（利益管理表の Shipping date が明日以降）。期限の近い・遠いに関係なく全部（クリックで該当分を表示）" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;background:#e0f2f1;color:#00695c;border:1px solid #80cbc4;font-size:11px;font-weight:700;border-radius:12px;padding:2px 9px;${pkAll.length ? '' : 'opacity:.55'}">${state.orders.selfTransitOk === false ? '📦 梱包済 ⚠ 印を読めていません' : `📦 梱包済・まだ送っていない <b style="font-size:12.5px">${pkAll.length}</b>件`}${notArranged(pkAll) ? `<span style="font-weight:400;opacity:.75">（未手配${notArranged(pkAll)}）</span>` : ''}${pkMiss ? `<span style="color:#b71c1c">⚠ 期限に間に合わない ${pkMiss}件</span>` : ''}</span>
         <span class="smd-dim" style="font-size:10.5px;margin-left:auto;white-space:nowrap" title="伝票発行のみ・梱包済（まだ家にある）は完了に含みません。Shipping date が今日以前の分と、🚚倉庫へ発送済を押した分が完了です">※「倉庫へ発送済」にした分だけ完了</span>
       </div>
-      ${shipCalendarHtml(undone)}
+      ${shipCalendarHtml(undone, joomSchedule)}
       <details id="ord-rules" ${(() => { try { return localStorage.getItem('smdOrdRulesOpen') === '1' ? 'open' : ''; } catch (_) { return ''; } })()} style="margin-top:6px;padding-top:6px;border-top:1px dashed #e6d6d3">
       <summary style="cursor:pointer;font-size:11.5px;color:#5a6b8c;list-style:revert"><b>📦 家から出す日</b>だけ見れば大丈夫です（＝スキャン期限の前日）。<span class="smd-dim">期日の数え方・集荷の時刻などの説明を開く</span></summary>
       <div style="margin-top:4px;font-size:11px;line-height:1.8;color:#5a6b8c">
@@ -16993,6 +17078,27 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     { const ic = el.querySelector('#ord-cap'); if (ic) ic.addEventListener('change', () => {
         settings.shipCapPerDay = Math.max(1, Number(ic.value) || 20); saveSettings(); renderShipDeadline();
       }); }
+    wireShippingCalendar(el);
+  }
+
+  function wireShippingCalendar(el) {
+    el.querySelectorAll('[data-joom-dispatch-date]').forEach(button => button.addEventListener('click', () => {
+      const { joomDispatchDate: date, packing } = button.dataset;
+      state.orders.market = 'joom';
+      state.orders.joomDispatchFilter = { date, packing };
+      state.orders.search = '';
+      const search = document.getElementById('ord-search');
+      if (search) search.value = '';
+      state.orders.page = 1;
+      const restoreFocus = document.activeElement === button;
+      renderOrders();
+      if (restoreFocus) el.querySelector(`[data-joom-dispatch-date="${date}"][data-packing="${packing}"]`)?.focus({ preventScroll: true });
+    }));
+    el.querySelector('[data-joom-dispatch-clear]')?.addEventListener('click', () => {
+      state.orders.joomDispatchFilter = null;
+      state.orders.page = 1;
+      renderOrders();
+    });
     el.querySelectorAll('.ord-cal-nav').forEach(b2 => b2.addEventListener('click', () => {
       const v = Number(b2.dataset.o);
       state.orders.calOfs = (v === 0) ? 0 : (Number(state.orders.calOfs || 0) + v);
@@ -17518,8 +17624,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (stateOrders.market === 'all' && (stateOrders.filter !== 'all' || stateOrders.autoOnly ||
         filters.ccs.length || filters.shops.length)) return [];
     const search = stateOrders.search.trim().toLowerCase();
-    return getJoomWorkOrders().filter(order => !search || [order.order_id, order.productName, order.variant_sku, order.product_sku]
-      .some(value => String(value || '').toLowerCase().includes(search)));
+    const dispatchFilter = stateOrders.market === 'joom' ? stateOrders.joomDispatchFilter : null;
+    return getJoomWorkOrders().filter(order => {
+      if (dispatchFilter && !joomDispatchMatches(order, dispatchFilter)) return false;
+      return !search || [order.order_id, order.productName, order.variant_sku, order.product_sku]
+        .some(value => String(value || '').toLowerCase().includes(search));
+    });
   }
 
   function getJoomWorkOrders() {
@@ -17527,12 +17637,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (!snapshot || demoOn()) return [];
     const products = new Map(snapshot.products.products.map(product => [product.product_id, product]));
     const purchases = new Map((snapshot.purchases?.records || []).map(record => [record.order_id, record]));
+    const dispatch = new Map((snapshot.dispatch?.records || []).map(record => [record.order_id, record]));
     return snapshot.orders.orders.filter(order => order.store_id === snapshot.store_id).map(order => {
       const product = products.get(order.product_id);
       return { ...order,
         productName: product?.name || order.variant_sku || order.product_sku || order.product_id,
         variantCount: product?.variant_count,
-        purchase: purchases.get(order.order_id)
+        purchase: purchases.get(order.order_id),
+        dispatch: dispatch.get(order.order_id)
       };
     });
   }
@@ -17603,18 +17715,83 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     row.innerHTML = '<div class="ord-rowtop"><div class="ord-c-cc"><span class="ord-cc">Joom</span></div>' +
       '<div class="ord-c-acct"><span class="ord-acct-name">GCS ONLINE</span></div>' +
       '<span class="ord-due smd-dim">' + esc(order.fulfillment_allowed ? joomLabel('要確認', 'Check in Joom') : '—') + '</span>' +
-      '<span class="ord-status">' + esc(order.status) + '</span><span class="ord-warehouse smd-dim">—</span>' +
+      '<span class="ord-status">' + esc(order.status) + '</span>' +
+      '<span class="ord-warehouse smd-dim">' + (order.dispatch?.packed ? esc(joomLabel('梱包済み', 'Packed')) : '—') +
+      (order.dispatch?.planned_on ? '<br>' + esc(order.dispatch.planned_on) : '') + '</span>' +
       '<div class="ord-date">' + esc(date) + '</div><div class="ord-no">' + esc(order.order_id) + '</div>' +
       '<div class="ord-buyer"></div><div class="ord-track"></div>' +
       '<div class="ord-links"><a href="https://merchant.joom.com/panel" target="_blank" rel="noopener noreferrer">' +
       esc(joomLabel('Joom管理', 'Joom Merchant Panel')) + ' ↗</a>' +
       (order.fulfillment_allowed || order.purchase ? '<br><button type="button" class="smd-btn ord-joom-buy">' +
         esc(order.purchase ? joomLabel('仕入れ記録', 'Purchase record') : joomLabel('仕入れを探す', 'Find a supplier')) + '</button>' : '') +
+      (order.fulfillment_allowed && state.orders.joom.snapshot?.dispatch?.error === false
+        ? '<br><button type="button" class="smd-btn ord-joom-dispatch">' + esc(joomLabel('発送予定', 'Dispatch plan')) + '</button>' : '') +
       '</div>' +
       '<div class="ord-item"><strong>' + esc(order.productName) + '</strong> ×' + esc(order.quantity) +
       (order.variant_sku ? '<div class="smd-dim">' + esc(order.variant_sku) + '</div>' : '') + '</div></div>';
     return row;
   }
+
+  const joomDispatchDialog = document.getElementById('ord-joom-dispatch');
+  const joomDispatchForm = joomDispatchDialog.querySelector('form');
+  const joomDispatchStatus = joomDispatchForm.querySelector('[role=status]');
+  let joomDispatchSelection;
+
+  function openJoomDispatch(storeId, orderId) {
+    const selected = getJoomWorkOrders().find(order => order.store_id === storeId && order.order_id === orderId);
+    if (!selected?.fulfillment_allowed || state.orders.joom.snapshot?.dispatch?.error !== false) return;
+    joomDispatchSelection = selected;
+    joomDispatchForm.querySelector('[data-dispatch-order]').textContent = selected.productName + ' · ' + orderId;
+    joomDispatchForm.elements.planned_on.value = selected.dispatch?.planned_on || '';
+    joomDispatchForm.elements.packed.checked = !!selected.dispatch?.packed;
+    joomDispatchStatus.textContent = '';
+    joomDispatchDialog.showModal();
+  }
+
+  const joomDispatchClose = joomDispatchForm.querySelector('[data-dispatch-close]');
+  joomDispatchClose.addEventListener('click', () => joomDispatchDialog.close());
+  joomDispatchDialog.addEventListener('cancel', event => { if (joomDispatchClose.disabled) event.preventDefault(); });
+  joomDispatchForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const order = joomDispatchSelection;
+    const button = joomDispatchForm.querySelector('[type=submit]');
+    if (!order || button.disabled || demoOn()) return;
+    button.disabled = joomDispatchClose.disabled = true;
+    joomDispatchStatus.textContent = joomLabel('保存中…', 'Saving…');
+    try {
+      const response = await fetch(JOOM_PORTAL + '/joom-dispatch', {
+        method: 'POST', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'dispatch' },
+        body: JSON.stringify({
+          order_id: order.order_id,
+          planned_on: joomDispatchForm.elements.planned_on.value,
+          packed: joomDispatchForm.elements.packed.checked,
+          revision: order.dispatch?.revision || 0
+        }),
+        signal: AbortSignal.timeout(15000)
+      });
+      if (response.status === 409) {
+        joomDispatchStatus.textContent = joomLabel('注文状態か発送予定が変わりました。Joomを更新して確認してください。',
+          'The order or dispatch plan changed. Refresh Joom to check it.');
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const saved = await response.json();
+      if (saved.order_id !== order.order_id || !Number.isInteger(saved.revision)) throw new Error();
+      const current = state.orders.joom.snapshot;
+      if (current?.store_id === order.store_id && Array.isArray(current.dispatch?.records) && !current.dispatch.error) {
+        current.dispatch.records = current.dispatch.records.filter(item => item.order_id !== order.order_id).concat(saved);
+      }
+      joomDispatchDialog.close();
+      if (state.page === 'orders') renderOrders();
+      toast(joomLabel('発送予定を保存しました', 'Dispatch plan saved'));
+    } catch (_) {
+      joomDispatchStatus.textContent = joomLabel('保存結果を確認できませんでした。更新して発送予定を確認してください。',
+        'Could not verify the save. Refresh to check the dispatch plan.');
+    } finally {
+      button.disabled = joomDispatchClose.disabled = false;
+    }
+  });
 
   function joomReadTime(data) {
     const stamp = data.last_success_at;
@@ -17698,6 +17875,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const button = event.target.closest('button[data-market]');
     if (!button) return;
     state.orders.market = button.dataset.market;
+    state.orders.joomDispatchFilter = null;
     state.orders.page = 1;
     if (state.orders.market !== 'shopee') loadJoomSnapshot();
     renderOrders();
@@ -17710,6 +17888,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   });
   /* ★2026-11-15 05-04 『💬 支払いのお願いを送る』は描き直しで差し替わるので、一覧の枠で受ける */
   document.getElementById('ord-list').addEventListener('click', e => {
+    const dispatch = e.target.closest('.ord-joom-dispatch');
+    if (dispatch) {
+      const row = dispatch.closest('.ord-joom');
+      openJoomDispatch(row.dataset.storeId, row.dataset.orderId);
+      return;
+    }
     const buy = e.target.closest('.ord-joom-buy');
     if (buy) {
       const row = buy.closest('.ord-joom');
@@ -34578,6 +34762,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '画面上の名称をGCS販売ポータルにしました。注文管理でShopeeとJoomを同じ一覧に表示できます。',
       '出品管理とアカウント設定からJoomの公開状態とAPI接続を確認できます。',
       'Joomの注文から仕入れ検索へ進み、発注番号と入荷状況を記録できます。',
+      'Joomの発送予定と梱包状況を発送スケジュールに表示します。',
       '注文管理からJoomの注文と商品の公開状態を確認できるようにしました。',
       '📄 <b>本店の定期転記で、原票・My Income・商品画像を1回で更新します</b>。Seller Centreの一括処理を確認できた店は、ポータルの定期更新で同じ入金・画像をもう一度転記しません。'
     ] },

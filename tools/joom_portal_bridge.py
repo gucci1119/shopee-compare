@@ -14,7 +14,7 @@ from time import monotonic, time
 from .joom_oauth import JoomOAuthError, refresh
 from .joom_order_sync import read_order_snapshot, sync_orders
 from .joom_orders import JoomReadError, read_products
-from .joom_purchase_records import PurchaseRecordConflict, read_purchases, save_purchase
+from .joom_order_work import JoomWorkConflict, read_dispatch_plans, read_purchases, save_dispatch_plan, save_purchase
 from .joom_windows_vault import read, save
 
 
@@ -22,7 +22,10 @@ HOST = "127.0.0.1"
 PORT = 8766
 ORIGIN = "https://gucci1119.github.io"
 SNAPSHOT_ROUTE = "/joom-snapshot"
-PURCHASE_ROUTE = "/joom-purchase"
+WRITE_ROUTES = {
+    "/joom-purchase": ("purchase", save_purchase),
+    "/joom-dispatch": ("dispatch", save_dispatch_plan),
+}
 REQUEST_LIMIT = 4096
 MIN_REFRESH_SECONDS = 30
 
@@ -93,7 +96,7 @@ class StoreSnapshot:
 
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
-        if self.path not in (SNAPSHOT_ROUTE, PURCHASE_ROUTE):
+        if self.path != SNAPSHOT_ROUTE and self.path not in WRITE_ROUTES:
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -141,19 +144,23 @@ class PortalHandler(BaseHTTPRequestHandler):
             return
         store = self.server.store
         snapshot = store.snapshot()
-        try:
-            purchases = {"records": read_purchases(store.database, store.store_id), "error": False}
-        except (OSError, sqlite3.Error):
-            purchases = {"records": [], "error": True}
-        self._json(200, {**snapshot, "purchases": purchases})
+        work = {}
+        for name, fetch in (("purchases", read_purchases), ("dispatch", read_dispatch_plans)):
+            try:
+                work[name] = {"records": fetch(store.database, store.store_id), "error": False}
+            except (OSError, sqlite3.Error):
+                work[name] = {"records": [], "error": True}
+        self._json(200, {**snapshot, **work})
 
     def do_POST(self):
         if not self._accept():
             return
-        if self.path != PURCHASE_ROUTE:
+        route = WRITE_ROUTES.get(self.path)
+        if route is None:
             self._json(405, {"error": "method"})
             return
-        if self.headers.get("X-GCS-Joom") != "purchase" or self.headers.get_content_type() != "application/json":
+        marker, save_record = route
+        if self.headers.get("X-GCS-Joom") != marker or self.headers.get_content_type() != "application/json":
             self._json(415, {"error": "request_type"})
             return
         try:
@@ -162,8 +169,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                 raise ValueError
             data = json.loads(self.rfile.read(length))
             store = self.server.store
-            result = save_purchase(store.database, store.store_id, data)
-        except PurchaseRecordConflict:
+            result = save_record(store.database, store.store_id, data)
+        except JoomWorkConflict:
             self._json(409, {"error": "conflict"})
         except LookupError:
             self._json(404, {"error": "order"})
