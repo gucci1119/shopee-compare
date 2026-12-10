@@ -1528,6 +1528,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       <span style="color:#00695c;font-size:11.5px">📦 <b>梱包したら、利益管理表の Shipping date に「出す日」を入れます</b>。日付が明日以降の間は「📦梱包済（まだ家にある）」、その日になると「🚚倉庫へ送った」に変わります。</span><br>
       <span style="color:#5a6b8c;font-size:11.5px">※「🔄更新」で最新の注文を取得。<b style="color:#d93025">発送期限が近い注文は赤く表示</b>されるので早めに。</span>
     </div>
+    <details id="ord-joom" class="tool-card" style="margin:8px 20px">
+      <summary>Joomの注文・商品</summary>
+      <div class="smd-toolbar">
+        <button type="button" class="smd-btn" id="ord-joom-refresh">Joomを更新</button>
+        <span id="ord-joom-status" class="smd-dim" role="status"></span>
+      </div>
+      <div id="ord-joom-results"></div>
+    </details>
     <div id="ship-check" style="margin:0 20px 8px"></div>
     <!-- ★2026-11-16 05（本人「直感的に」・並び＝タブ→絞り込み→結論の数字→表）：段階のタブと絞り込みを上の段に、操作のボタンを下の段に -->
     <div class="smd-toolbar" id="ord-tabsbar">
@@ -2054,7 +2062,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-001200';
+  const APP_BUILD = '20261211-022634';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6644,6 +6652,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   //  ・全文（1万語超）を訳すのは非現実的なので、頻出する画面用語から埋める。辞書に無い語は日本語のまま残る＝壊れない
   //  ・既定はOFF。ONの時だけ動く（走査コストを普段は一切払わない）
   const I18N = {
+    "Joomの注文・商品": "Joom orders and products",
+    "Joomを更新": "Refresh Joom",
+    "注文管理からJoomの注文と商品の公開状態を確認できるようにしました。": "Check Joom orders and product publication status from Order Management.",
     "売れた記録・いいね・途中の注文を確かめています…": "Checking sales, likes and open orders…",   /* ★12/10 05-07 値付けの見直し */
     "⚠ 途中の注文を確かめられませんでした＝消していません": "⚠ Could not check open orders — nothing deleted",
     "🗑 売れた記録があるので、自動では消しません（本人が画面で押した時だけ）": "🗑 Has sales — never deleted automatically (only when you press it yourself)",
@@ -17430,6 +17441,83 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     } catch (e) { toast('注文のDB保存に失敗しました（表示はライブのまま）: ' + ((e && e.message) || e), true); }   /* ★2026-10-24 #20：握りつぶすと「DB最終同期」が進まない理由が分からない */
     finally { if (btn) { btn.disabled = false; if (btn.dataset.orig) btn.innerHTML = btn.dataset.orig; } }
   }
+  const joomPanel = document.getElementById('ord-joom');
+  const joomRefresh = document.getElementById('ord-joom-refresh');
+  const joomStatus = document.getElementById('ord-joom-status');
+  const joomResults = document.getElementById('ord-joom-results');
+
+  function renderJoomSnapshot(snapshot) {
+    const label = (ja, en) => i18nOn() ? en : ja;
+    const orders = snapshot.orders;
+    const products = snapshot.products;
+    const productById = new Map(products.products.map(item => [item.product_id, item]));
+    const sections = [
+      {
+        title: label('注文', 'Orders'),
+        data: orders,
+        headings: [label('注文番号', 'Order ID'), label('商品', 'Product'), label('数量', 'Quantity'), label('状態', 'Status')],
+        rows: orders.orders.map(order => [
+          order.order_id, productById.get(order.product_id)?.name || order.variant_sku || order.product_sku,
+          order.quantity, order.status
+        ])
+      },
+      {
+        title: label('商品', 'Products'),
+        data: products,
+        headings: [label('商品名', 'Product name'), 'SKU', label('Joomの状態', 'Joom status'), label('販売', 'Availability')],
+        rows: products.products.map(item => [
+          item.name, item.product_sku, item.status,
+          item.purchasable ? label('販売中', 'On sale') : label('未公開', 'Offline')
+        ])
+      }
+    ];
+    const stateLabels = {
+      authorized: label('GCS ONLINE', 'GCS ONLINE'),
+      unconfigured: label('Joomの認証が必要です', 'Joom authorization is required'),
+      unavailable: label('Joomの認証情報を使用できません', 'Could not use Joom credentials')
+    };
+    joomStatus.textContent = stateLabels[snapshot.auth_status] || label('Joomの状態を確認できません', 'Could not check Joom status');
+    joomResults.innerHTML = sections.map(({ title, data, headings, rows }) => {
+      const last = data.last_success_at && new Date(data.last_success_at).toLocaleString(
+        i18nOn() ? 'en-GB' : 'ja-JP', { timeZone: 'Asia/Tokyo' }
+      );
+      const count = data.last_success_at ? label(rows.length + '件', rows.length + ' records') : '';
+      const updated = last ? label('最終取得 ', 'Last fetched ') + last + ' JST' : '';
+      const unavailable = data.error ? label('取得できませんでした', 'Refresh failed') : '';
+      const status = [count, updated, unavailable].filter(Boolean).join(' ・ ');
+      const table = rows.length ? '<div style="overflow:auto"><table><thead><tr>' +
+        headings.map(heading => '<th scope="col">' + esc(heading) + '</th>').join('') +
+        '</tr></thead><tbody>' + rows.map(row =>
+          '<tr>' + row.map(cell => '<td>' + esc(cell) + '</td>').join('') + '</tr>'
+        ).join('') + '</tbody></table></div>' : '';
+      return '<h4>' + esc(title) + '</h4><div class="smd-dim" style="margin-bottom:6px">' +
+        esc(status) + '</div>' + table;
+    }).join('');
+  }
+
+  async function loadJoomSnapshot() {
+    if (joomRefresh.disabled) return;
+    joomRefresh.disabled = true;
+    joomStatus.textContent = i18nOn() ? 'Fetching Joom data…' : 'Joomを取得しています…';
+    try {
+      const response = await fetch('http://127.0.0.1:8766/joom-snapshot', {
+        cache: 'no-store',
+        credentials: 'omit',
+        signal: AbortSignal.timeout(45000)
+      });
+      if (!response.ok) throw new Error();
+      renderJoomSnapshot(await response.json());
+    } catch (_) {
+      joomStatus.textContent = i18nOn()
+        ? 'Could not reach the Joom connection on the GCS Windows PC'
+        : 'GCS WindowsのJoom連携に接続できませんでした';
+    } finally {
+      joomRefresh.disabled = false;
+    }
+  }
+
+  joomPanel.addEventListener('toggle', () => { if (joomPanel.open) loadJoomSnapshot(); });
+  joomRefresh.addEventListener('click', loadJoomSnapshot);
   document.getElementById('ord-reload').addEventListener('click', () => { refreshOrders(); });
   /* ★2026-11-15 05-04 『💬 支払いのお願いを送る』は描き直しで差し替わるので、一覧の枠で受ける */
   document.getElementById('ord-list').addEventListener('click', e => {
@@ -34178,6 +34266,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      '注文管理からJoomの注文と商品の公開状態を確認できるようにしました。',
       '📄 <b>本店の定期転記で、原票・My Income・商品画像を1回で更新します</b>。Seller Centreの一括処理を確認できた店は、ポータルの定期更新で同じ入金・画像をもう一度転記しません。'
     ] },
     { date: '2026-12-10', items: [
