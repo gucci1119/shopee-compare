@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,7 +19,7 @@ else:
 SYNC_OVERLAP = timedelta(minutes=10)
 
 
-def sync_orders(database, store_id, access_token, *, opener=None):
+def sync_orders(database, store_id, access_token, *, opener=None, refresh_shipping_windows=False):
     """Fetch the complete result first, then commit it with the new cursor."""
     with closing(sqlite3.connect(database, timeout=15)) as connection:
         connection.executescript("""
@@ -40,7 +41,24 @@ def sync_orders(database, store_id, access_token, *, opener=None):
         ).fetchone()
         started = datetime.now(timezone.utc)
         updated_from = (datetime.fromisoformat(row[0]) - SYNC_OVERLAP).isoformat() if row else None
-        orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
+        # Remaining hours can change even when the order's update timestamp does not.
+        has_open_order = updated_from is not None and refresh_shipping_windows and connection.execute("""
+            SELECT 1 FROM joom_orders WHERE store_id = ?
+              AND json_extract(summary, '$.fulfillment_allowed') = 1
+              AND json_extract(summary, '$.status') IN ('approved', 'fulfilledOnline')
+            LIMIT 1
+        """, (store_id,)).fetchone()
+        if not has_open_order:
+            orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
+        else:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                unfulfilled = pool.submit(read_orders, store_id, access_token, opener=opener)
+                orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
+                try:
+                    orders.extend(unfulfilled.result())
+                except JoomReadError:
+                    # Keep the normal feed and the last observed hours if the additional read fails.
+                    pass
 
         # Normalise offsets before comparing timestamps as SQLite text.
         records = []
@@ -94,7 +112,7 @@ def sync_orders(database, store_id, access_token, *, opener=None):
                     last_success_at = excluded.last_success_at
                 WHERE excluded.cursor >= joom_order_sync.cursor
             """, (store_id, started.isoformat(timespec="microseconds"), finished))
-        return {"fetched": len(orders), "finished_at": finished}
+        return {"fetched": len({order["order_id"] for order in orders}), "finished_at": finished}
 
 
 def read_order_snapshot(database, store_id):

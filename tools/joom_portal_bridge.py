@@ -35,6 +35,7 @@ WRITE_ROUTES = {
 }
 REQUEST_LIMIT = 4096
 MIN_REFRESH_SECONDS = 30
+SHIPPING_WINDOW_REFRESH_SECONDS = 30 * 60
 
 
 class StoreSnapshot:
@@ -44,6 +45,7 @@ class StoreSnapshot:
         self.store_id = store_id
         self.lock = Lock()
         self.next_read = 0
+        self.next_shipping_window_read = 0
         self.last_orders = {"last_success_at": None, "orders": []}
         self.last_products = {"last_success_at": None, "products": []}
         self.result = None
@@ -118,7 +120,12 @@ class StoreSnapshot:
             order_error = product_error = not token
             if token:
                 try:
-                    sync_orders(self.database, self.store_id, token)
+                    now = monotonic()
+                    refresh_shipping_windows = now >= self.next_shipping_window_read
+                    if refresh_shipping_windows:
+                        self.next_shipping_window_read = now + SHIPPING_WINDOW_REFRESH_SECONDS
+                    sync_orders(self.database, self.store_id, token,
+                                refresh_shipping_windows=refresh_shipping_windows)
                 except (JoomReadError, OSError, sqlite3.Error):
                     order_error = True
                 try:
