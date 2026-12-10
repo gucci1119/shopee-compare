@@ -9,6 +9,8 @@ from datetime import date, datetime, timezone
 from .joom_orders import FULFILLABLE_ORDER_STATUSES
 
 
+_UNCHANGED = object()
+
 PURCHASE_TABLE = "joom_purchase_records"
 DISPATCH_TABLE = "joom_dispatch_plans"
 PURCHASE_SCHEMA = """
@@ -19,6 +21,7 @@ PURCHASE_SCHEMA = """
         reference TEXT NOT NULL,
         expected_on TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN ('ordered', 'received')),
+        cost_yen INTEGER CHECK (cost_yen IS NULL OR cost_yen >= 0),
         revision INTEGER NOT NULL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (store_id, order_id)
@@ -35,7 +38,7 @@ DISPATCH_SCHEMA = """
         PRIMARY KEY (store_id, order_id)
     )
 """
-PURCHASE_DETAILS = ("supplier", "reference", "expected_on", "status")
+PURCHASE_DETAILS = ("supplier", "reference", "expected_on", "status", "cost_yen")
 DISPATCH_DETAILS = ("planned_on", "packed")
 
 
@@ -53,8 +56,12 @@ def read_dispatch_plans(database, store_id):
 
 
 def save_purchase(database, store_id, data):
-    order_id, revision = _order_revision(data, PURCHASE_DETAILS)
-    supplier, reference, expected_on, status = (data[key] for key in PURCHASE_DETAILS)
+    order_id, revision = _order_revision(data, PURCHASE_DETAILS[:-1], optional=("cost_yen",))
+    supplier, reference, expected_on, status = (data[key] for key in PURCHASE_DETAILS[:-1])
+    cost_yen = data.get("cost_yen", _UNCHANGED)
+    if cost_yen is not _UNCHANGED and cost_yen is not None:
+        if type(cost_yen) is not int or not 0 <= cost_yen <= 999_999_999:
+            raise ValueError("Use a nonnegative purchase cost in whole yen")
     if not all(isinstance(value, str) for value in (supplier, reference, status)):
         raise ValueError("Invalid purchase value")
     supplier, reference = supplier.strip(), reference.strip()
@@ -65,7 +72,7 @@ def save_purchase(database, store_id, data):
     _validate_date(expected_on)
     return _save_record(
         database, store_id, order_id, revision, PURCHASE_TABLE, PURCHASE_SCHEMA, PURCHASE_DETAILS,
-        (supplier, reference, expected_on, status),
+        (supplier, reference, expected_on, status, cost_yen),
     )
 
 
@@ -86,10 +93,23 @@ def _record_fields(detail_fields):
     return ("order_id", *detail_fields, "revision", "updated_at")
 
 
+def _ensure_schema(connection, table, schema):
+    connection.execute(schema)
+    if table != PURCHASE_TABLE:
+        return
+    if any(column[1] == "cost_yen" for column in connection.execute(f"PRAGMA table_info({table})")):
+        return
+    # Recheck after taking the write lock because another request may have migrated the table.
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    if not any(column[1] == "cost_yen" for column in connection.execute(f"PRAGMA table_info({table})")):
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN cost_yen INTEGER CHECK (cost_yen IS NULL OR cost_yen >= 0)")
+
+
 def _read_records(database, store_id, table, schema, detail_fields):
     columns = ", ".join(_record_fields(detail_fields))
-    with closing(sqlite3.connect(database, timeout=10)) as connection:
-        connection.execute(schema)
+    with closing(sqlite3.connect(database, timeout=10)) as connection, connection:
+        _ensure_schema(connection, table, schema)
         connection.row_factory = sqlite3.Row
         return [dict(row) for row in connection.execute(
             f"SELECT {columns} FROM {table} WHERE store_id = ? ORDER BY order_id",
@@ -100,8 +120,8 @@ def _read_records(database, store_id, table, schema, detail_fields):
 def _save_record(database, store_id, order_id, revision, table, schema, detail_fields, details):
     fields = _record_fields(detail_fields)
     with closing(sqlite3.connect(database, timeout=10)) as connection, connection:
-        connection.execute(schema)
         connection.execute("BEGIN IMMEDIATE")
+        _ensure_schema(connection, table, schema)
         sale = connection.execute(
             "SELECT summary FROM joom_orders WHERE store_id = ? AND order_id = ?",
             (store_id, order_id),
@@ -112,6 +132,8 @@ def _save_record(database, store_id, order_id, revision, table, schema, detail_f
             f"SELECT {', '.join(fields[1:])} FROM {table} WHERE store_id = ? AND order_id = ?",
             (store_id, order_id),
         ).fetchone()
+        if table == PURCHASE_TABLE and details[-1] is _UNCHANGED:
+            details = (*details[:-1], previous[-3] if previous else None)
         if previous and previous[:-2] == details:
             return dict(zip(fields, (order_id, *previous)))
         actual_revision = previous[-2] if previous else 0
@@ -133,8 +155,9 @@ def _save_record(database, store_id, order_id, revision, table, schema, detail_f
     return dict(zip(fields, saved))
 
 
-def _order_revision(data, detail_fields):
-    if not isinstance(data, dict) or set(data) != set(_record_fields(detail_fields)[:-1]):
+def _order_revision(data, detail_fields, optional=()):
+    required = set(_record_fields(detail_fields)[:-1])
+    if not isinstance(data, dict) or not required <= data.keys() <= required.union(optional):
         raise ValueError("Unexpected order record fields")
     order_id, revision = data["order_id"], data["revision"]
     if not isinstance(order_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", order_id):
