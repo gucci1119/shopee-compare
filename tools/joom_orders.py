@@ -199,8 +199,29 @@ def _product_summary(item, store_id):
         "enabled": enabled,
         "purchasable": purchasable,
         "variant_count": len(variants),
+        "variants": [_product_variant_summary(variant) for variant in variants if isinstance(variant, dict)],
         "updated_at": item["updateTimestamp"],
     }
+
+
+def _product_variant_summary(variant):
+    currency = variant.get("currency")
+    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+        currency = None
+    result = {
+        "currency": currency,
+        "price": _money_amount(variant.get("price")),
+        "shipping_price": _money_amount(variant.get("shippingPrice")),
+    }
+    for name in ("sku", "colors", "size"):
+        value = variant.get(name)
+        result[name] = value if isinstance(value, str) else None
+    for source, name in (("inventory", "inventory"), ("effectiveStock", "effective_stock")):
+        value = variant.get(source)
+        result[name] = value if type(value) is int and 0 <= value < 2**53 else None
+    enabled = variant.get("enabled")
+    result["enabled"] = enabled if type(enabled) is bool else None
+    return result
 
 
 def _product_diagnostics(item, store_id):
@@ -245,6 +266,12 @@ def _shipment_summary(shipment):
     return {"tracking_number": number, "provider": provider[:120], "shipped_at": shipped_at or None}
 
 
+def _money_amount(value):
+    if isinstance(value, str) and len(value) <= 40 and re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+        return value
+    return None
+
+
 def _order_pricing(prices):
     fields = {
         "buyer_paid": "buyerGmv",
@@ -255,8 +282,8 @@ def _order_pricing(prices):
     }
     result = {}
     for name, source in fields.items():
-        value = prices.get(source)
-        if isinstance(value, str) and len(value) <= 40 and re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+        value = _money_amount(prices.get(source))
+        if value is not None:
             result[name] = value
     return result
 
