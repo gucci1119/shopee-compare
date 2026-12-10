@@ -2125,7 +2125,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-083120';
+  const APP_BUILD = '20261211-083634';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -17902,6 +17902,28 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     };
   }
 
+  function joomPurchaseStatusLabel(status) {
+    if (status === 'ordered') return joomLabel('発注済み・入荷待ち', 'Ordered · awaiting arrival');
+    if (status === 'received') return joomLabel('入荷済み', 'Received');
+    return joomLabel('発注記録なし', 'No purchase recorded');
+  }
+
+  function joomOrderPurchaseHtml(order) {
+    if (!order.fulfillment_allowed && !order.purchase) return '';
+    const available = state.orders.joom.snapshot?.purchases?.error === false;
+    if (!available) return '<div class="smd-dim">' +
+      esc(joomLabel('仕入れ状況を取得できませんでした', 'Could not read purchase status')) + '</div>';
+    const purchase = order.purchase;
+    const details = [
+      joomPurchaseStatusLabel(purchase?.status),
+      purchase?.status === 'ordered' && purchase.expected_on &&
+        joomLabel('到着予定 ', 'Expected arrival ') + purchase.expected_on,
+      Number.isSafeInteger(purchase?.cost_yen) &&
+        joomLabel('仕入れ原価 ', 'Purchase cost ') + '¥' + purchase.cost_yen.toLocaleString('ja-JP')
+    ].filter(Boolean);
+    return '<div class="smd-dim ord-joom-procurement">' + details.map(esc).join(' · ') + '</div>';
+  }
+
   function joomOrderRow(order) {
     const row = document.createElement('div');
     row.className = 'ord-row ord-joom';
@@ -17912,6 +17934,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const provider = order.shipment?.provider;
     const shippingOption = joomShippingOptionLabel(order);
     const shippingTime = joomShippingTimeLeft(order);
+    const packing = order.dispatch?.packed === true ? joomLabel('梱包済み', 'Packed')
+      : order.fulfillment_allowed && order.dispatch?.packed === false ? joomLabel('未梱包', 'Unpacked') : '—';
     const trackingCell = tracking
       ? '<div class="ord-track" title="' + esc([tracking, provider].filter(Boolean).join(' · ')) + '">' +
         esc(tracking) + (provider ? '<br><span class="smd-dim">' + esc(provider) + '</span>' : '') + '</div>'
@@ -17923,7 +17947,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       '<div class="ord-c-acct"><span class="ord-acct-name">GCS ONLINE</span></div>' +
       '<span class="ord-due smd-dim" title="' + esc(shippingTime.description) + '">' + esc(shippingTime.label) + '</span>' +
       '<span class="ord-status" title="' + esc(order.status || '') + '">' + esc(joomOrderStatusLabel(order.status)) + '</span>' +
-      '<span class="ord-warehouse smd-dim">' + (order.dispatch?.packed ? esc(joomLabel('梱包済み', 'Packed')) : '—') +
+      '<span class="ord-warehouse smd-dim">' + esc(packing) +
       (order.dispatch?.planned_on ? '<br>' + esc(order.dispatch.planned_on) : '') + '</span>' +
       '<div class="ord-date">' + esc(date) + '</div><div class="ord-no">' + esc(order.order_id) + '</div>' +
       '<div class="ord-buyer"></div>' + trackingCell +
@@ -17944,7 +17968,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       '<div class="ord-item"><strong>' + esc(order.productName) + '</strong> ×' + esc(order.quantity) +
       (order.variant_sku ? '<div class="smd-dim">' + esc(order.variant_sku) + '</div>' : '') +
       (shippingOption ? '<div class="smd-dim">' + esc(shippingOption) + '</div>' : '') +
-      joomOrderPricingHtml(order) + '</div></div>';
+      joomOrderPurchaseHtml(order) + joomOrderPricingHtml(order) + '</div></div>';
     return row;
   }
 
@@ -27708,11 +27732,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       empty + (orders.length && !recordAvailable ? '<div class="smd-dim">' + esc(scopedStatus) + '</div>' : '') +
       orders.map((order, index) => {
         const record = order.purchase;
-        const labels = {
-          ordered: joomLabel('発注済み・入荷待ち', 'Ordered · awaiting arrival'),
-          received: joomLabel('入荷済み', 'Received')
-        };
-        const status = record ? labels[record.status] : joomLabel('発注記録なし', 'No purchase recorded');
+        const status = recordAvailable ? joomPurchaseStatusLabel(record?.status) : scopedStatus;
         const form = recordAvailable ? '<form data-order-index="' + index + '" style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin:8px 0">' +
           '<label>' + esc(joomLabel('仕入先', 'Supplier')) + '<br><input name="supplier" required maxlength="80" value="' + esc(record?.supplier || '') + '"></label>' +
           '<label>' + esc(joomLabel('仕入先の注文番号', 'Supplier order reference')) + '<br><input name="reference" required maxlength="100" value="' + esc(record?.reference || '') + '"></label>' +
@@ -27720,8 +27740,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           '<br><input name="cost_yen" type="number" min="0" max="999999999" step="1" value="' + esc(String(record?.cost_yen ?? '')) + '"></label>' +
           '<label>' + esc(joomLabel('到着予定日', 'Expected arrival')) + '<br><input name="expected_on" type="date" value="' + esc(record?.expected_on || '') + '"></label>' +
           '<label>' + esc(joomLabel('仕入れ状況', 'Purchase status')) + '<br><select name="status">' +
-          '<option value="ordered">' + esc(labels.ordered) + '</option>' +
-          '<option value="received"' + (record?.status === 'received' ? ' selected' : '') + '>' + esc(labels.received) + '</option>' +
+          '<option value="ordered">' + esc(joomPurchaseStatusLabel('ordered')) + '</option>' +
+          '<option value="received"' + (record?.status === 'received' ? ' selected' : '') + '>' +
+          esc(joomPurchaseStatusLabel('received')) + '</option>' +
           '</select></label><button type="submit" class="smd-btn">' + esc(joomLabel('仕入れ記録を保存', 'Save purchase record')) +
           '</button><span class="smd-dim" role="status"></span></form>' : '';
         return '<details' + (focus ? ' open' : '') + ' style="margin-top:8px"><summary><strong>' + esc(order.productName) +
@@ -35251,6 +35272,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      'Joomの注文行に仕入れ状況、到着予定、原価、梱包の状態を表示します。',
       '注文管理でShopeeを表示中も、Joomの注文を定期取得します。',
       'Joomの出品一覧に、SKUごとの設定価格・送料・在庫数を表示します。',
       'Joomの仕入れ記録に、注文ごとの仕入れ原価を円で保存できます。',
