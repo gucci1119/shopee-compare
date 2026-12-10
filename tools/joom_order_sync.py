@@ -7,6 +7,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 if __package__:
     from .joom_orders import JoomReadError, read_orders
@@ -67,17 +68,40 @@ def sync_orders(database, store_id, access_token, *, opener=None):
         return {"fetched": len(orders), "finished_at": finished}
 
 
+def read_order_snapshot(database, store_id):
+    """Read the latest committed status and matching orders together."""
+    path = Path(database).resolve()
+    if not path.exists():
+        return {"last_success_at": None, "orders": []}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as connection:
+        connection.execute("BEGIN")
+        checkpoint = connection.execute(
+            "SELECT last_success_at FROM joom_order_sync WHERE store_id = ?", (store_id,)
+        ).fetchone()
+        if checkpoint is None:
+            return {"last_success_at": None, "orders": []}
+        records = connection.execute("""
+            SELECT summary FROM joom_orders WHERE store_id = ?
+            ORDER BY updated_at DESC, order_id
+        """, (store_id,))
+        return {"last_success_at": checkpoint[0], "orders": [json.loads(record[0]) for record in records]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--database", required=True)
     parser.add_argument("--store", required=True)
+    parser.add_argument("--read", action="store_true", help="Read only the last committed local snapshot")
     args = parser.parse_args()
     try:
-        result = sync_orders(args.database, args.store, os.environ.get("JOOM_ACCESS_TOKEN"))
+        if args.read:
+            result = read_order_snapshot(args.database, args.store)
+        else:
+            result = sync_orders(args.database, args.store, os.environ.get("JOOM_ACCESS_TOKEN"))
     except JoomReadError as exc:
         parser.exit(1, f"{exc}\n")
     except sqlite3.Error:
-        parser.exit(1, "Joom order database could not be updated.\n")
+        parser.exit(1, "Joom order database operation failed.\n")
     json.dump(result, sys.stdout)
     print()
 
