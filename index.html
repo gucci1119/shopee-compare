@@ -2124,7 +2124,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-043220';
+  const APP_BUILD = '20261211-045140';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6726,6 +6726,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "モール": "Marketplace",
     "国・モール": "Market",
     "画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
+    "手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。": "A manual profit sheet update uses the export order numbers to fill missing images for recent orders.",
     "Joomを更新": "Refresh Joom",
     "キャンセル・未払いを表示しても、利益明細と国別の金額集計には含めません。": "Cancelled and unpaid orders stay out of profit and country totals when displayed.",
     "Joomでオンライン発行済みの発送ラベルを注文一覧から取得できます。": "Download Joom labels already created through Online Shipping from the order list.",
@@ -34991,6 +34992,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      '手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。',
       'キャンセル・未払いを表示しても、利益明細と国別の金額集計には含めません。',
       '画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。',
       '出品管理とアカウント設定からJoomの公開状態とAPI接続を確認できます。',
@@ -69836,6 +69838,81 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       plan: { list: [ testSid ? { ym: '🧪テスト' } : plan.list[0] ] },
     };
   }
+  // Seller Centreの定期転記と同じ原票形式。DBに届いていない直近の注文だけを補う。
+  async function readRowReportOrderNumbers(b64, reportMonth) {
+    const maxBytes = 8 * 1024 * 1024;
+    if (b64.length > maxBytes * 1.4) throw new Error('原票サイズが上限を超えています');
+    const bytes = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+    const zip = new DataView(bytes.buffer);
+    const end = bytes.length - 22;
+    if (end < 0 || zip.getUint32(end, true) !== 0x06054b50 || zip.getUint32(end + 4, true) !== 0) {
+      throw new Error('原票のXLSX形式を確認できません');
+    }
+    const count = zip.getUint16(end + 10, true), central = zip.getUint32(end + 16, true);
+    if (count < 1 || count > 60 || central + zip.getUint32(end + 12, true) !== end) {
+      throw new Error('原票のワークシートを確認できません');
+    }
+    const decode = new TextDecoder();
+    const entries = {};
+    let sheetName = '';
+    let offset = central;
+    for (let i = 0; i < count; i++) {
+      if (offset + 46 > end || zip.getUint32(offset, true) !== 0x02014b50) throw new Error('原票を読めません');
+      const nameLength = zip.getUint16(offset + 28, true);
+      const nameEnd = offset + 46 + nameLength;
+      const next = nameEnd + zip.getUint16(offset + 30, true) + zip.getUint16(offset + 32, true);
+      if (next > end) throw new Error('原票を読めません');
+      const name = decode.decode(bytes.subarray(offset + 46, nameEnd));
+      const worksheet = /^xl\/worksheets\/sheet\d+\.xml$/.test(name);
+      if (worksheet || name === 'xl/sharedStrings.xml') {
+        if (entries[name] || (zip.getUint16(offset + 8, true) & 1)) throw new Error('原票を読めません');
+        if (worksheet) {
+          if (sheetName) throw new Error('原票に注文シートが複数あります');
+          sheetName = name;
+        }
+        entries[name] = { offset: zip.getUint32(offset + 42, true), length: zip.getUint32(offset + 20, true),
+          unpacked: zip.getUint32(offset + 24, true), method: zip.getUint16(offset + 10, true) };
+      }
+      offset = next;
+    }
+    if (offset !== end || !sheetName) throw new Error('原票の注文シートがありません');
+    const xml = async name => {
+      const entry = entries[name];
+      if (!entry) return '';
+      const start = entry.offset;
+      if (entry.unpacked > maxBytes || start + 30 > central || zip.getUint32(start, true) !== 0x04034b50
+          || zip.getUint16(start + 8, true) !== entry.method) throw new Error('原票を読めません');
+      const nameEnd = start + 30 + zip.getUint16(start + 26, true);
+      const data = nameEnd + zip.getUint16(start + 28, true);
+      if (data + entry.length > central || decode.decode(bytes.subarray(start + 30, nameEnd)) !== name) {
+        throw new Error('原票を読めません');
+      }
+      const payload = bytes.subarray(data, data + entry.length);
+      const content = entry.method === 0 ? payload : (entry.method === 8
+        ? new Uint8Array(await new Response(new Blob([payload]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()) : null);
+      if (!content || content.length !== entry.unpacked) throw new Error('原票を読めません');
+      return decode.decode(content);
+    };
+    const sheet = await xml(sheetName);
+    const shared = Array.from((await xml('xl/sharedStrings.xml')).matchAll(/<si(?:\s[^>]*)?>([\s\S]*?)<\/si>/g),
+      entry => Array.from(entry[1].matchAll(/<t(?:\s[^>]*)?>([^<]*)<\/t>/g), text => text[1]).join(''));
+    const cutoff = new Date(Date.now() + 9 * 3600e3 - 7 * 86400e3).toISOString().slice(2, 10).replace(/-/g, '');
+    const monthPrefix = reportMonth.slice(2);
+    const orderNumbers = new Set();
+    let matched = 0;
+    for (const cell of sheet.matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      if (!cell[2] || !/\br="A[1-9]\d*"/.test(cell[1])) continue;
+      const value = /<v>([^<]*)<\/v>/.exec(cell[2])?.[1];
+      const text = /\bt="s"/.test(cell[1]) ? shared[Number(value)] : value || /<t(?:\s[^>]*)?>([^<]+)<\/t>/.exec(cell[2])?.[1];
+      const sn = String(text || '').trim();
+      if (!/^\d{6}[A-Z0-9]{6,18}$/.test(sn) || !sn.startsWith(monthPrefix)) continue;
+      matched++;
+      if (sn.slice(0, 6) >= cutoff) orderNumbers.add(sn);
+    }
+    if (!matched && /<row\s[^>]*\br="(?:[2-9]|[1-9]\d+)"/.test(sheet)) throw new Error('原票の注文番号を確認できません');
+    return [...orderNumbers].sort().reverse();
+  }
+
   // 1か国ぶんを最後まで通す。rid が空なら、エクスポートの作成からやる。
   // 戻り値 { ok, rowsWritten, cleared, exportRows, exportCols, rid, msg }
   async function rowOne(cc, opt) {
@@ -69878,6 +69955,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }, r => r.sheet != null || r.exportCols != null, '明細' + cc.toUpperCase());
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || 'GAS応答エラー');
     resp.rid = rid;
+    if (opt.readImageOrders) {
+      try { resp.imageReport = { orderNumbers: await readRowReportOrderNumbers(b64, mr.ym) }; }
+      catch (error) { resp.imageReport = { error: String(error.message || error) }; }
+    }
     return resp;
   }
   // ---- 7か国まとめて ----
@@ -69929,7 +70010,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }));
     // ② 1国ずつ、出来上がりを待って取得し、GASへ書く
     let done = 0, fail = 0;
-    const failed = [];
+    const failed = [], imageReports = {};
     for (const cc of CCS) {
       if (rowBlocked[cc]) {
         if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, '止めました: 本店以外の店（' + rowBlocked[cc] + '）でログイン中')); } catch (_) {} }
@@ -69942,7 +70023,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const say = m => { rows[cc].msg = m; draw(); };
       try {
         await rowWaitReady(cc, rids[cc], say);
-        const r = await rowOne(cc, { rid: rids[cc], dryRun: dryRun, targetSid: tg.sid, say: say, mr: mr });
+        const r = await rowOne(cc, { rid: rids[cc], dryRun: dryRun, targetSid: tg.sid, say: say, mr: mr, readImageOrders: !dryRun && !testSid });
+        if (r.imageReport) {
+          const shopId = String(rowLive[cc.toUpperCase()]?.shop_id || '');
+          imageReports[cc] = { ...r.imageReport, shopId };
+        }
         rows[cc].ok = true;
         rows[cc].msg = dryRun
           ? ('下見OK：' + (r.exportRows != null ? r.exportRows : '?') + '行 / ' + (r.exportCols != null ? r.exportCols : '?') + '列（1行も書いていません）')
@@ -69963,7 +70048,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (!dryRun) { try { renderDepRuns(); } catch (_) {} }
     st.textContent = (dryRun ? '🔍 下見おわり' : '▶ 入れ替えおわり') + '：成功 ' + done + 'か国 / 失敗 ' + fail + 'か国'
       + (failed.length ? '（入らなかった国: ' + failed.join(' ') + '）' : '') + '　（書き込み先 ' + tg.label + '）';
-    return { done: done, fail: fail, failed: failed, confirmed: CCS.filter(cc => rows[cc].ok === true) };
+    return { done: done, fail: fail, failed: failed, confirmed: CCS.filter(cc => rows[cc].ok === true), imageReports };
   }
   // ★自動実行からも呼ぶので、ボタンの中に閉じ込めずに関数として出しておく。
   //   auto=true のときは確認ダイアログを出さない（誰も見ていないので、出すと止まってしまう）。
@@ -70000,7 +70085,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         return out;
       }
       ast.textContent = rowStatus + '\n⏳ 商品画像を更新中…';
-      const images = await imgRun({ countries: confirmed });
+      const images = await imgRun({ countries: confirmed, imageReports: out.imageReports });
       const stageLabel = { done: '更新済み', empty: '対象なし', partial: '一部未確認' };
       ast.textContent = rowStatus + '\nMy Income（F/G） ' + (stageLabel[payout] || '要確認')
         + ' ／ 商品画像（AC） ' + (stageLabel[images] || '要確認');
@@ -70131,7 +70216,67 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     throw new Error('注文データの読み込みがタイムアウトしました');
   }
 
-  async function imgRun({ countries, combined } = {}) {
+  async function fillImagesForRecentReportOrders(data, reports) {
+    const warnings = [], missing = [];
+    for (const [cc, report] of Object.entries(reports || {})) {
+      const market = cc.toUpperCase();
+      if (report.error) { warnings.push(market + ' ' + report.error); continue; }
+      const orderNumbers = report.orderNumbers.filter(sn => !data[cc]?.[sn]);
+      if (!orderNumbers.length) continue;
+      const account = famAcctOf(report.shopId);
+      if (famNoOfAcct(account) !== 1 || String(account.cc).toUpperCase() !== market) {
+        warnings.push(market + ' 本店を確認できず' + orderNumbers.length + '注文の画像を保留');
+        continue;
+      }
+      missing.push({ cc, market, shopId: report.shopId, orderNumbers });
+    }
+    if (!missing.length) return warnings;
+    const api = settings.openapiUrl;
+    try {
+      if (!gasUrlOk(api) || ufUrlBlocked(api)) throw new Error('注文画像APIの接続先を確認できません');
+      const url = api + (api.includes('?') ? '&' : '?');
+      const quota = await jsonp(url + 'action=uf_status', 20000, true);
+      const used = Number(quota?.used);
+      if (!quota?.ok || quota.used == null || !Number.isFinite(used) || used < 0 || used + missing.length * 3 >= 15000) {
+        throw new Error('注文画像APIの接続枠を確認できません');
+      }
+      for (const { cc, market, shopId, orderNumbers } of missing) {
+        try {
+          const wanted = new Set(orderNumbers.slice(0, 50));
+          const query = new URLSearchParams({ action: 'get_order_detail', shop_id: shopId, order_sn: [...wanted].join(',') });
+          const reply = await jsonp(url + query, 20000, true);
+          const orders = reply?.response?.order_list;
+          if (!reply?.ok || !Array.isArray(orders)) throw new Error('公式の注文明細を取得できません');
+          const byOrder = data[cc] || (data[cc] = {});
+          for (const order of orders) {
+            if (!wanted.has(order.order_sn) || byOrder[order.order_sn]) continue;
+            const images = (order.item_list || []).map(item => {
+              const source = item.image_url || item.image_info?.image_url || item.image_info?.image_url_list?.[0];
+              let id = '';
+              try {
+                const parsed = new URL(source);
+                if (parsed.protocol === 'https:' && (/\.shopee\.(sg|ph|vn|tw|co\.th|com\.(br|my))$/.test(parsed.hostname) || parsed.hostname.endsWith('.susercontent.com'))) {
+                  id = (parsed.pathname.split('/').pop() || '').replace(/\.\w+$/, '');
+                }
+              } catch (_) {}
+              return { name: item.item_name || '', variation: item.model_name || '', img: /^[A-Za-z0-9_-]+$/.test(id) ? IMG_CDN + id : '' };
+            });
+            if (!images.length || images.some(item => !item.name || !item.img)) continue;
+            byOrder[order.order_sn] = images;
+          }
+          const remaining = orderNumbers.filter(sn => !byOrder[sn]).length;
+          if (remaining) warnings.push(market + ' 元画像待ち' + remaining + '注文');
+        } catch (error) {
+          warnings.push(market + ' ' + String(error.message || error));
+        }
+      }
+    } catch (error) {
+      warnings.push(missing.map(item => item.market).join('・') + ' ' + String(error.message || error));
+    }
+    return warnings;
+  }
+
+  async function imgRun({ countries, combined, imageReports } = {}) {
     const btn = document.getElementById('img-run');
     const st = document.getElementById('img-status');
     if (demoOn()) { st.textContent = '🎭 デモ表示モードのままです。転記を中止しました（ダミーの商品名がAC列に焼き付くため）。🎭を戻してからやり直してください'; return; }
@@ -70215,6 +70360,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           orderCount++;
         });
       });
+      const imageReportWarnings = await fillImagesForRecentReportOrders(data, imageReports);
+      orderCount = Object.values(data).reduce((count, orders) => count + Object.keys(orders).length, 0);
+      if (!orderCount && imageReportWarnings.length) {
+        st.textContent = '⚠ 画像転記 一部未確認\n' + imageReportWarnings.join('\n');
+        try { depRunsSave(depRecordRow('画像', activeSheetPlan(), imageReportWarnings.join(' ／ '))); renderDepRuns(); } catch (_) {}
+        btn.disabled = false;
+        toolBusy = null;
+        return 'partial';
+      }
       if (!orderCount && countries && !imgSkipOrd && !imgOneLeft.length && !unknownShop) {
         st.textContent = '画像の更新対象はありません';
         btn.disabled = false;
@@ -70263,20 +70417,22 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       }
       writingMonth = '';
       const warnings = [...img2Warn, ...missingResults].join(' ／ ');
+      const reportWarnings = imageReportWarnings.join(' ／ ');
       const unmatched = Object.values(aggImg).some(row => row.nomatch);
-      const partial = warnings || (countries && (unknownShop || imgNoPic || imgAmbig.length || unmatched));
+      const partial = warnings || reportWarnings || (countries && (unknownShop || imgNoPic || imgAmbig.length || unmatched));
       const imgStatus = partial ? '⚠ 画像転記 一部未確認' : '✅ 画像転記 完了';
       st.textContent = `${imgStatus}（${orderCount}注文・${sheetPlanLabel(planImg)}）\n` + Object.keys(aggImg).map(cc =>
         `${cc.toUpperCase()}_p AC列: 記入=${aggImg[cc].wrote} / 既に画像あり=${aggImg[cc].skip || 0} / 未マッチ=${aggImg[cc].nomatch}`).join('\n');
       // 実行記録にも残す（自動実行の3つのうち画像だけ記録が無かった・2026-09-10）
       { const note = imageWriteNote() + (warnings ? ' ／ 画像転記 一部未確認 ' + warnings : '');
-        try { depRunsSave(depRecordRow('画像', planImg, note)); renderDepRuns(); } catch (_) {} }
+        try { depRunsSave(depRecordRow('画像', planImg, [note, reportWarnings].filter(Boolean).join(' ／ '))); renderDepRuns(); } catch (_) {} }
       // ★入らなかった理由を必ず出す。出さないと「たまに入らない」としか分からない（2026-09-10）。
       if (imgNoPic) st.textContent += `\n⚠ 画像を持っていない明細 ${imgNoPic}件は送っていません（壊れたURLを書かないため）`;
       if (imgSkipOrd) st.textContent += `\n⚠ 明細の画像が1枚も無い注文 ${imgSkipOrd}件は丸ごと送っていません`;
       if (imgOneLeft.length) st.textContent += `\n⚠ まとめ買いで画像のある明細が1つだけの注文 ${imgOneLeft.length}件は送っていません（送ると画像の無い明細の行にも同じ画像が入るため・手で入れてください）\n　 ${imgOneLeft.slice(0, 8).join('\n　 ')}${imgOneLeft.length > 8 ? '\n　 …ほか' + (imgOneLeft.length - 8) + '件' : ''}`;
       if (imgShop2) st.textContent += `\nℹ 2店舗目の注文 ${imgShop2}件が対象です`;
       if (warnings) st.textContent += `\n⚠ 結果を確認できなかった表 ${warnings}`;
+      if (reportWarnings) st.textContent += '\n⚠ 原票の注文画像 ' + reportWarnings;
       if (unknownShop) st.textContent += `\n⚠ 店舗を確認できない注文 ${unknownShop}件`;
       if (imgSub) st.textContent += `\nℹ 3店舗目など本店・2店舗目以外の注文 ${imgSub}件は利益管理表に表が無いので「未マッチ」に入っています`;
       if (imgAmbig.length) st.textContent += `\n⚠ まとめ買いで同じ明細が複数ある注文 ${imgAmbig.length}件は、どの行に入れるか決められません（手で確認してください）\n　 ${imgAmbig.slice(0, 8).join('\n　 ')}${imgAmbig.length > 8 ? '\n　 …ほか' + (imgAmbig.length - 8) + '件' : ''}`;
