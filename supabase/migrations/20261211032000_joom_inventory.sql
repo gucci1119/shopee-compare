@@ -87,9 +87,33 @@ begin
 end;
 $function$;
 
+create function public.read_joom_inventory(
+  p_store_id text,
+  p_order_id text,
+  p_variant_sku text
+)
+returns jsonb
+language sql
+stable
+security invoker
+set search_path = ''
+as $function$
+  select jsonb_build_object(
+    'assigned', coalesce((select jsonb_agg(item_id::text order by item_id)
+      from public.inventory where joom_store_id = p_store_id and joom_order_id = p_order_id), '[]'::jsonb),
+    'available', coalesce((select jsonb_agg(item_id::text order by item_id)
+      from (select item_id from public.inventory
+        where sku = p_variant_sku and btrim(p_variant_sku) <> '' and status = '在庫保管中'
+          and joom_order_id is null and coalesce(btrim(shopee_sn), '') = ''
+        order by item_id limit 64) as candidates), '[]'::jsonb)
+  );
+$function$;
+
 revoke all on function public.claim_joom_inventory(text, text, text, integer, text[])
   from public, anon, authenticated;
 grant execute on function public.claim_joom_inventory(text, text, text, integer, text[])
   to service_role;
+revoke all on function public.read_joom_inventory(text, text, text) from public, anon, authenticated;
+grant execute on function public.read_joom_inventory(text, text, text) to service_role;
 notify pgrst, 'reload schema';
 commit;

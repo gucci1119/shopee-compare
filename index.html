@@ -1610,6 +1610,20 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       <span class="ord-links"></span>
     </div>
     <div id="ord-list"></div>
+    <dialog id="ord-joom-inventory" class="tool-card" style="width:min(92vw,480px);max-height:80vh">
+      <form>
+        <h3>Joomの在庫割り当て</h3>
+        <p data-inventory-order></p>
+        <p data-inventory-assigned></p>
+        <fieldset hidden style="margin:8px 0">
+          <legend>在庫Noを選ぶ</legend>
+          <div data-inventory-choices style="display:grid;gap:4px;max-height:38vh;overflow:auto"></div>
+        </fieldset>
+        <div role="status" class="smd-dim" style="margin:8px 0"></div>
+        <button type="submit" class="smd-btn" disabled>在庫を割り当てる</button>
+        <button type="button" class="smd-btn" data-inventory-close>閉じる</button>
+      </form>
+    </dialog>
     <dialog id="ord-joom-dispatch" class="tool-card">
       <form>
         <h3>Joomの発送予定</h3>
@@ -2110,7 +2124,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-031604';
+  const APP_BUILD = '20261211-032415';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6702,6 +6716,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const I18N = {
     "Joomの商品・取得状況": "Joom products and sync status",
     "販売ポータル": "Sales Portal",
+    "Joomの在庫割り当て": "Allocate stock to a Joom order",
+    "在庫Noを選ぶ": "Select stock IDs",
+    "在庫を割り当てる": "Allocate stock",
+    "Joomの注文から同じSKUの在庫を割り当て、引当済みの在庫Noを確認できます。": "Allocate matching stock from a Joom order and check the assigned stock IDs.",
     "この在庫が見つかりません。在庫を読み直してください": "This stock item could not be found. Refresh the stock list.",
     "別の画面でこの在庫の紐付けが変わりました。閉じてから開き直してください": "This stock item was assigned elsewhere. Close and reopen the picker.",
     "注文から在庫を割り当てるとき、別の画面で先に変更された紐付けを保護します。": "Assigning stock from an order now protects links changed first in another window.",
@@ -17730,6 +17748,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       esc(joomLabel('Joom管理', 'Joom Merchant Panel')) + ' ↗</a>' +
       (order.fulfillment_allowed || order.purchase ? '<br><button type="button" class="smd-btn ord-joom-buy">' +
         esc(order.purchase ? joomLabel('仕入れ記録', 'Purchase record') : joomLabel('仕入れを探す', 'Find a supplier')) + '</button>' : '') +
+      (String(order.variant_sku || '').trim()
+        ? '<br><button type="button" class="smd-btn ord-joom-inventory">' +
+          esc(joomLabel('在庫割り当て', 'Stock allocation')) + '</button>' : '') +
       (order.fulfillment_allowed && state.orders.joom.snapshot?.dispatch?.error === false
         ? '<br><button type="button" class="smd-btn ord-joom-dispatch">' + esc(joomLabel('発送予定', 'Dispatch plan')) + '</button>' : '') +
       '</div>' +
@@ -17737,6 +17758,140 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       (order.variant_sku ? '<div class="smd-dim">' + esc(order.variant_sku) + '</div>' : '') + '</div></div>';
     return row;
   }
+
+  const joomInventoryDialog = document.getElementById('ord-joom-inventory');
+  const joomInventoryForm = joomInventoryDialog.querySelector('form');
+  const joomInventoryStatus = joomInventoryForm.querySelector('[role=status]');
+  const joomInventoryAssigned = joomInventoryForm.querySelector('[data-inventory-assigned]');
+  const joomInventoryFieldset = joomInventoryForm.querySelector('fieldset');
+  const joomInventoryChoices = joomInventoryForm.querySelector('[data-inventory-choices]');
+  const joomInventorySave = joomInventoryForm.querySelector('[type=submit]');
+  const joomInventoryClose = joomInventoryForm.querySelector('[data-inventory-close]');
+  let joomInventoryFormState;
+
+  function syncJoomInventorySelection() {
+    const selected = joomInventoryChoices.querySelectorAll('input:checked').length;
+    const remaining = joomInventoryFormState.remaining;
+    joomInventorySave.disabled = !selected || selected > remaining || joomInventoryFieldset.disabled;
+    joomInventoryChoices.querySelectorAll('input:not(:checked)').forEach(input => { input.disabled = selected >= remaining; });
+  }
+
+  function renderJoomInventory(formState, assigned, available) {
+    formState.remaining = formState.order.fulfillment_allowed ? Math.max(0, formState.order.quantity - assigned.length) : 0;
+    const count = assigned.length + '/' + formState.order.quantity;
+    joomInventoryAssigned.textContent = joomLabel('引当済み ', 'Allocated ') + count +
+      (assigned.length ? ' · ' + assigned.join(', ') : '');
+    joomInventoryChoices.replaceChildren(...(formState.remaining ? available : []).map(id => {
+      const label = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.value = id;
+      label.append(input, ' ' + id);
+      return label;
+    }));
+    joomInventoryFieldset.hidden = !formState.remaining || !available.length;
+    syncJoomInventorySelection();
+  }
+
+  async function readJoomInventory(formState) {
+    const choices = await sbRpc('read_joom_inventory', formState.keys,
+      { writeKey: true, signal: AbortSignal.timeout(12000) });
+    if (!Array.isArray(choices?.assigned) || !Array.isArray(choices?.available)) throw new Error();
+    if (joomInventoryFormState !== formState || !joomInventoryDialog.open) return;
+    renderJoomInventory(formState, choices.assigned, choices.available);
+    joomInventoryStatus.textContent = formState.remaining && !choices.available.length
+      ? joomLabel('同じSKUで割り当てられる在庫はありません。', 'No available stock matches this SKU.') : '';
+  }
+
+  async function openJoomInventory(storeId, orderId) {
+    if (joomInventoryDialog.open) return;
+    const order = getJoomWorkOrders().find(row => row.store_id === storeId && row.order_id === orderId);
+    if (!order || !String(order.variant_sku || '').trim() ||
+        !Number.isInteger(order.quantity) || order.quantity < 1) return;
+    const formState = {
+      order,
+      keys: { p_store_id: storeId, p_order_id: orderId, p_variant_sku: order.variant_sku },
+      remaining: 0
+    };
+    joomInventoryFormState = formState;
+    joomInventoryForm.querySelector('[data-inventory-order]').textContent =
+      order.productName + ' · ' + order.variant_sku + ' · ' + orderId;
+    joomInventoryChoices.replaceChildren();
+    joomInventoryAssigned.textContent = '';
+    joomInventoryFieldset.hidden = joomInventorySave.disabled = true;
+    joomInventoryStatus.textContent = joomLabel('在庫を照合しています…', 'Checking inventory…');
+    joomInventoryDialog.showModal();
+    try {
+      await readJoomInventory(formState);
+    } catch (error) {
+      if (joomInventoryFormState !== formState || !joomInventoryDialog.open) return;
+      if (/HTTP 404$/.test(error.message)) {
+        joomInventoryStatus.textContent = joomLabel('Joomの在庫割り当て用のデータベース設定が未適用です。',
+          'The database setup for Joom stock allocation has not been applied.');
+      } else if (!settings.sbSecret || /HTTP (401|403)$/.test(error.message)) {
+        joomInventoryStatus.textContent = joomLabel('在庫割り当てを表示する権限がありません。',
+          'This device does not have access to stock allocation.');
+      } else {
+        joomInventoryStatus.textContent = joomLabel('在庫を読み込めませんでした。', 'Could not read the stock list.');
+      }
+    }
+  }
+
+  joomInventoryClose.addEventListener('click', () => joomInventoryDialog.close());
+  joomInventoryDialog.addEventListener('cancel', event => { if (joomInventoryClose.disabled) event.preventDefault(); });
+  joomInventoryChoices.addEventListener('change', syncJoomInventorySelection);
+  joomInventoryForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const formState = joomInventoryFormState;
+    if (!formState || joomInventorySave.disabled || demoOn()) return;
+    const { order, keys } = formState;
+    const selected = [...joomInventoryChoices.querySelectorAll('input:checked')].map(input => input.value);
+    if (!selected.length || selected.length > formState.remaining) return;
+
+    joomInventorySave.disabled = joomInventoryClose.disabled = joomInventoryFieldset.disabled = true;
+    joomInventoryStatus.textContent = joomLabel('注文を確認して在庫を割り当てています…', 'Checking the order and allocating stock…');
+    try {
+      const response = await fetch(JOOM_PORTAL + '/joom-snapshot', {
+        cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(45000)
+      });
+      if (!response.ok) throw new Error();
+      const latest = await response.json();
+      const current = latest.orders?.orders?.find(row => row.store_id === order.store_id && row.order_id === order.order_id);
+      if (latest.store_id !== order.store_id || latest.orders?.error !== false || !current?.fulfillment_allowed ||
+          current.variant_sku !== order.variant_sku || current.quantity !== order.quantity) {
+        joomInventoryStatus.textContent = joomLabel('注文の状態・SKU・数量を確認できません。Joomを更新してください。',
+          'Could not confirm the order status, SKU or quantity. Refresh Joom.');
+        joomInventoryChoices.replaceChildren();
+        joomInventoryFieldset.hidden = true;
+        return;
+      }
+
+      const args = { ...keys, p_quantity: order.quantity, p_item_ids: selected };
+      demoWriteGuard('rpc', 'inventory', args);
+      const assigned = await sbRpc('claim_joom_inventory', args,
+        { writeKey: true, signal: AbortSignal.timeout(15000) });
+      if (!Array.isArray(assigned) || assigned.length > order.quantity || !selected.every(id => assigned.includes(id))) throw new Error();
+      stockInvalidate();
+      const rest = [...joomInventoryChoices.querySelectorAll('input')].map(input => input.value).filter(id => !assigned.includes(id));
+      renderJoomInventory(formState, assigned, rest);
+      joomInventoryStatus.textContent = joomLabel('在庫を割り当てました。', 'Stock allocated.');
+    } catch (_) {
+      try {
+        await readJoomInventory(formState);
+        joomInventoryStatus.textContent = joomLabel('最新の引当状況を表示しています。引当済みの在庫Noを確認してください。',
+          'The latest allocations are shown. Check the allocated stock IDs.');
+        stockInvalidate();
+      } catch (_) {
+        joomInventoryChoices.replaceChildren();
+        joomInventoryFieldset.hidden = true;
+        joomInventoryStatus.textContent = joomLabel('引当結果を確認できませんでした。開き直して引当済みの在庫Noを確認してください。',
+          'Could not verify the allocation. Reopen this dialog to check the allocated stock IDs.');
+      }
+    } finally {
+      joomInventoryClose.disabled = joomInventoryFieldset.disabled = false;
+      syncJoomInventorySelection();
+    }
+  });
 
   const joomDispatchDialog = document.getElementById('ord-joom-dispatch');
   const joomDispatchForm = joomDispatchDialog.querySelector('form');
@@ -17894,6 +18049,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   });
   /* ★2026-11-15 05-04 『💬 支払いのお願いを送る』は描き直しで差し替わるので、一覧の枠で受ける */
   document.getElementById('ord-list').addEventListener('click', e => {
+    const inventory = e.target.closest('.ord-joom-inventory');
+    if (inventory) {
+      const row = inventory.closest('.ord-joom');
+      openJoomInventory(row.dataset.storeId, row.dataset.orderId);
+      return;
+    }
     const dispatch = e.target.closest('.ord-joom-dispatch');
     if (dispatch) {
       const row = dispatch.closest('.ord-joom');
@@ -18591,10 +18752,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     return maskDemo(table, JSON.parse(text + decoder.decode()));
   }
   // Supabase RPC（Postgres関数）呼び出し。読取り集計をサーバー側で行い、巨大データをブラウザに落とさないため。listing_stats_delta 等で使用。
-  async function sbRpc(fn, args) {
-    const key = settings.sbKey || settings.sbSecret;
+  async function sbRpc(fn, args, options) {
+    const key = options?.writeKey ? settings.sbSecret : settings.sbKey || settings.sbSecret;
     if (!key) throw new Error('⚙️設定でSupabaseキーを入力してください');
-    const hit = (k) => fetch(`${SB_URL}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: k, Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' }, body: JSON.stringify(args || {}) });
+    const hit = (k) => fetch(`${SB_URL}/rest/v1/rpc/${fn}`, { method: 'POST', signal: options?.signal, headers: { apikey: k, Authorization: 'Bearer ' + k, 'Content-Type': 'application/json' }, body: JSON.stringify(args || {}) });
     let r = await hit(key);
     if (!r.ok && (r.status === 401 || r.status === 403) && settings.sbSecret && key !== settings.sbSecret) r = await hit(settings.sbSecret);
     if (!r.ok) throw new Error(`RPC ${fn} HTTP ${r.status}`);
@@ -34777,6 +34938,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '出品管理とアカウント設定からJoomの公開状態とAPI接続を確認できます。',
       'Joomの注文から仕入れ検索へ進み、発注番号と入荷状況を記録できます。',
       'Joomの発送予定と梱包状況を発送スケジュールに表示します。',
+      'Joomの注文から同じSKUの在庫を割り当て、引当済みの在庫Noを確認できます。',
       '注文から在庫を割り当てるとき、別の画面で先に変更された紐付けを保護します。',
       '注文管理からJoomの注文と商品の公開状態を確認できるようにしました。',
       '📄 <b>本店の定期転記で、原票・My Income・商品画像を1回で更新します</b>。Seller Centreの一括処理を確認できた店は、ポータルの定期更新で同じ入金・画像をもう一度転記しません。'
