@@ -2054,7 +2054,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-000400';
+  const APP_BUILD = '20261211-001200';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -34178,7 +34178,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
-      '📄 <b>SG本店の定期転記で、原票・My Income・商品画像を1回で更新します</b>。SG本店の定期処理はSeller Centre側で行い、ポータルの一括更新から同じ店への重複転記を外しました。'
+      '📄 <b>本店の定期転記で、原票・My Income・商品画像を1回で更新します</b>。Seller Centreの一括処理を確認できた店は、ポータルの定期更新で同じ入金・画像をもう一度転記しません。'
     ] },
     { date: '2026-12-10', items: [
       '📄 <b>「利益管理表を更新」の1回で、注文明細・My Income・商品画像を更新します</b>。明細が反映された本店について、続けて今月と先月の入金予定額（F/G）と商品画像（AC）を入れ、各処理の結果を表示します。',
@@ -68313,8 +68313,6 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   //   30秒おきの見張り＋タブに戻った瞬間の見張りで「時刻を過ぎていたら走る」に変え、予約時刻は localStorage にも残す。
   let depAutoRunning = false;
   let manualProfitUpdating = false;
-  // この本店はSeller Centreの原票更新が、同じ回の入金・画像も担当する。
-  const ROWSYNC_COMBINED_MAIN = new Set(['SG']);
   let depAutoRecheckN = 0;   /* ★2026-11-27 05 担当の確認が古い時に確かめ直した回数（depAutoCheck） */
   function depAutoStop() { if (depAutoT) { clearInterval(depAutoT); depAutoT = null; } depAutoNextLabel(0); try { localStorage.removeItem('smdDepAutoNext'); } catch (_) {} }
   function depAutoArm(at = Date.now() + DEP_AUTO_MS) {
@@ -68361,6 +68359,22 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
   document.addEventListener('visibilitychange', () => { if (!document.hidden) depAutoCheck(); });
   window.addEventListener('focus', depAutoCheck);
+  async function confirmedCombinedProfitStores() {
+    const markets = new Set();
+    try {
+      const [row] = await sbGetAll('app_kv', 'select=v&k=eq.rowsync_last');
+      const now = Date.now();
+      for (const region of REGIONS) {
+        const result = row?.v?.[region.cc.toLowerCase()];
+        const age = now - Date.parse(result?.at);
+        const receipt = result?.msg || '';
+        if (result?.ok && age >= 0 && age < 205 * 60000
+          && receipt.startsWith('定期 ') && receipt.includes('→F/G ✅')
+          && (receipt.includes('→AC ✅') || receipt.includes('画像：対象なし'))) markets.add(region.cc);
+      }
+    } catch (_) { /* Seller Centre側の実績を読めない場合は既存の定期処理で補う。 */ }
+    return markets;
+  }
   async function depAutoRun() {
     if (!depAutoOn()) return;
     // ★ほかの処理（DB同期など）が動いているだけなら、30分後に回さず終わるのを待つ（最長40分・30秒おき）。
@@ -68400,8 +68414,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     // F/G の処理結果を待つ。応答が途切れたときは向こうで書き込みが続くため、画像も次の回まで待つ。
     // 注文明細（{国}_row）は各国のSeller Centreタブが更新する。
-    const portfolioHasPayouts = REGIONS.some(r => state.enabled.has(r.cc) && !ROWSYNC_COMBINED_MAIN.has(r.cc));
-    if (portfolioHasPayouts && await depRun({ automatic: true }) === 'pending') {
+    const combined = await confirmedCombinedProfitStores();
+    const portfolioHasPayouts = REGIONS.some(r => state.enabled.has(r.cc) && !combined.has(r.cc));
+    if (portfolioHasPayouts && await depRun({ combined }) === 'pending') {
       depRunsSave(depRecordRow('自動', null, '画像は次回：入金転記の結果が未確認のため'));
       try { renderDepRuns(); } catch (_) {}
       depAutoArm();
@@ -68412,7 +68427,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     //   一生入らなかった。書き済みの行は GAS 側で飛ばす（既に画像あり）ので、広げても二重には書かない。
     const irEl = document.getElementById('img-range'); const irPrev = irEl ? irEl.value : null;
     if (irEl) irEl.value = 'l7';
-    try { await imgRun({ automatic: true }); }
+    try { await imgRun({ combined }); }
     finally { if (irEl && irPrev != null) irEl.value = irPrev; }
     try { renderDepRuns(); } catch (_) {}
     try { localStorage.setItem('smdDepAutoLast', String(Date.now())); } catch (_) {}
@@ -69177,7 +69192,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       });
       if (depAutoOn()) depAutoArm(depAutoInitialAt());
     } }
-  async function depRun({ countries, modeOverride, automatic } = {}) {
+  async function depRun({ countries, modeOverride, combined } = {}) {
     const btn = document.getElementById('dep-run');
     const st = document.getElementById('dep-status');
     if (btn.disabled) return 'pending';
@@ -69188,7 +69203,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     btn.disabled = true; toolBusy = 'dep';
     const mode = modeOverride || document.getElementById('dep-mode').value;
     const targets = REGIONS.filter(r => countries ? countries.includes(r.cc.toLowerCase())
-      : state.enabled.has(r.cc) && !(automatic && ROWSYNC_COMBINED_MAIN.has(r.cc)));
+      : state.enabled.has(r.cc) && !combined?.has(r.cc));
     const data = {};
     const lines = {};
     const paint = () => { st.textContent = targets.map(r => `${r.cc}: ${lines[r.cc] || '待機中'}`).join('\n'); };
@@ -69279,7 +69294,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     throw new Error('注文データの読み込みがタイムアウトしました');
   }
 
-  async function imgRun({ countries, automatic } = {}) {
+  async function imgRun({ countries, combined } = {}) {
     const btn = document.getElementById('img-run');
     const st = document.getElementById('img-status');
     if (demoOn()) { st.textContent = '🎭 デモ表示モードのままです。転記を中止しました（ダミーの商品名がAC列に焼き付くため）。🎭を戻してからやり直してください'; return; }
@@ -69334,7 +69349,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         else if (opt === 'l7') targetSet = new Set(dates.slice(0, 7));
         const cc = region.cc.toLowerCase();
         oc.rows.forEach(r => {
-          if (automatic && ROWSYNC_COMBINED_MAIN.has(region.cc) && (!r.shopId || famNoOfShop(r.shopId) !== 2)) return;
+          if (combined?.has(region.cc) && (!r.shopId || famNoOfShop(r.shopId) !== 2)) return;
           if (countries) {
             if (!monthPrefixes.has(r.sn.slice(0, 4))) return;
             if (!r.shopId || !famNoOfShop(r.shopId)) { unknownShop++; return; }
@@ -69389,7 +69404,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         ]).filter(([, orders]) => Object.keys(orders).length)) : dataMain;
         if (countries && !Object.keys(mainForMonth).length) continue;
         st.textContent = `画像: ${orderCount}注文 → GASへ送信中... (シート${i + 1}/${sidsImg.length})`;
-        if (!automatic || Object.values(mainForMonth).some(orders => Object.keys(orders).length)) {
+        if (!combined || Object.values(mainForMonth).some(orders => Object.keys(orders).length)) {
           const resp = await depPostChecked({ token: settings.depToken, action: 'images', data: mainForMonth, sheetId: sid }, r => r.action === 'images' && r.result != null, '画像');
           if (!resp.ok) throw new Error(resp.error || 'GAS応答エラー');
           addAgg(resp.result);
