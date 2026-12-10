@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -277,6 +277,10 @@ def _order_summary(item, store_id):
     shipping_type = item.get("allowedShippingTypes")
     if shipping_type not in ("offlineOnly", "offlineOrOnline", "onlineOnly"):
         shipping_type = None
+    hours_left = item.get("hoursToFulfill")
+    ship_window = None
+    if type(hours_left) is int and hours_left >= 0 and not warehouse_fulfillment:
+        ship_window = {"hours_left": hours_left, "observed_at": datetime.now(timezone.utc).isoformat()}
     return {
         "platform": "joom",
         "store_id": store_id,
@@ -299,6 +303,7 @@ def _order_summary(item, store_id):
         "shipping_price": prices["shippingPrice"],
         "pricing": _order_pricing(prices),
         "shipment": _shipment_summary(item.get("shipment")),
+        "ship_window": ship_window,
     }
 
 

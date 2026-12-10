@@ -65,6 +65,11 @@ def sync_orders(database, store_id, access_token, *, opener=None):
                             '$.shipping_options', json(COALESCE(
                                 json_extract(joom_orders.summary, '$.shipping_options'),
                                 json_extract(excluded.summary, '$.shipping_options'))),
+                            '$.ship_window', json(CASE WHEN
+                                json_extract(excluded.summary, '$.ship_window.observed_at') >
+                                COALESCE(json_extract(joom_orders.summary, '$.ship_window.observed_at'), '')
+                                THEN json_extract(excluded.summary, '$.ship_window')
+                                ELSE json_extract(joom_orders.summary, '$.ship_window') END),
                             '$.fulfillment_allowed', json(CASE
                                 WHEN json_extract(excluded.summary, '$.shipping_options.warehouse_fulfillment') = 1
                                 THEN 'false'
@@ -77,7 +82,9 @@ def sync_orders(database, store_id, access_token, *, opener=None):
                        OR (json_extract(joom_orders.summary, '$.pricing') IS NULL
                            AND json_type(excluded.summary, '$.pricing') = 'object')
                        OR (json_extract(joom_orders.summary, '$.shipping_options') IS NULL
-                           AND json_type(excluded.summary, '$.shipping_options') = 'object')))
+                           AND json_type(excluded.summary, '$.shipping_options') = 'object')
+                       OR json_extract(excluded.summary, '$.ship_window.observed_at') >
+                          COALESCE(json_extract(joom_orders.summary, '$.ship_window.observed_at'), '')))
             """, records)
             connection.execute("""
                 INSERT INTO joom_order_sync (store_id, cursor, last_success_at)
