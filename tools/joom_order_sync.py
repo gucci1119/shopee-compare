@@ -55,12 +55,20 @@ def sync_orders(database, store_id, access_token, *, opener=None):
                 ON CONFLICT (store_id, order_id) DO UPDATE SET
                     updated_at = excluded.updated_at,
                     summary = CASE WHEN excluded.updated_at = joom_orders.updated_at
-                        THEN json_set(joom_orders.summary, '$.shipment', json_extract(excluded.summary, '$.shipment'))
+                        THEN json_set(joom_orders.summary,
+                            '$.shipment', json(COALESCE(
+                                json_extract(joom_orders.summary, '$.shipment'),
+                                json_extract(excluded.summary, '$.shipment'))),
+                            '$.pricing', json(COALESCE(
+                                json_extract(joom_orders.summary, '$.pricing'),
+                                json_extract(excluded.summary, '$.pricing'))))
                         ELSE excluded.summary END
                 WHERE excluded.updated_at > joom_orders.updated_at
-                   OR (excluded.updated_at = joom_orders.updated_at
-                       AND json_type(joom_orders.summary, '$.shipment') IS NULL
-                       AND json_type(excluded.summary, '$.shipment') IS NOT NULL)
+                   OR (excluded.updated_at = joom_orders.updated_at AND (
+                       (json_extract(joom_orders.summary, '$.shipment') IS NULL
+                        AND json_type(excluded.summary, '$.shipment') = 'object')
+                       OR (json_extract(joom_orders.summary, '$.pricing') IS NULL
+                           AND json_type(excluded.summary, '$.pricing') = 'object')))
             """, records)
             connection.execute("""
                 INSERT INTO joom_order_sync (store_id, cursor, last_success_at)

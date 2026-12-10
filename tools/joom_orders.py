@@ -223,6 +223,22 @@ def _shipment_summary(shipment):
     return {"tracking_number": number, "provider": provider[:120], "shipped_at": shipped_at or None}
 
 
+def _order_pricing(prices):
+    fields = {
+        "buyer_paid": "buyerGmv",
+        "order_price": "orderPrice",
+        "commission": "commissionAmount",
+        "joom_shipping_cost": "actualJoomShippingPrice",
+        "refund": "refundAmount",
+    }
+    result = {}
+    for name, source in fields.items():
+        value = prices.get(source)
+        if isinstance(value, str) and len(value) <= 40 and re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+            result[name] = value
+    return result
+
+
 def _order_summary(item, store_id):
     if item["storeId"] != store_id:
         raise JoomReadError("Joom returned an order for another store.")
@@ -250,6 +266,7 @@ def _order_summary(item, store_id):
         "currency": item["currency"],
         "unit_price": prices["unitPrice"],
         "shipping_price": prices["shippingPrice"],
+        "pricing": _order_pricing(prices),
         "shipment": _shipment_summary(item.get("shipment")),
     }
 
