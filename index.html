@@ -2125,7 +2125,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-054600';
+  const APP_BUILD = '20261211-055300';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6728,6 +6728,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "国・モール": "Market",
     "画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
     "手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。": "A manual profit sheet update uses the export order numbers to fill missing images for recent orders.",
+    "新着のまとめ買いで画像が一部足りないときも、公式の注文明細から補います。": "Missing images in recent multi-item orders are filled from the official order details.",
     "Joomの注文に、購入者支払額・店舗売上・手数料などを通貨付きで表示します。": "Joom orders show buyer payment, order revenue, fees and other amounts with their currency.",
     "Joomで利用できる配送方法を、注文一覧と発送予定に表示します。": "Joom orders and dispatch plans show the available shipping options.",
     "Joomの出品一覧で、ブランド承認などのJoom公式診断を確認できます。": "View official Joom listing diagnostics, including brand authorization, in the product list.",
@@ -35071,6 +35072,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      '新着のまとめ買いで画像が一部足りないときも、公式の注文明細から補います。',
       'Joomで利用できる配送方法を、注文一覧と発送予定に表示します。',
       'Joomの注文に、購入者支払額・店舗売上・手数料などを通貨付きで表示します。',
       'Joomの出品一覧で、ブランド承認などのJoom公式診断を確認できます。',
@@ -70298,12 +70300,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     throw new Error('注文データの読み込みがタイムアウトしました');
   }
 
-  async function fillImagesForRecentReportOrders(data, reports) {
+  async function fillImagesForRecentReportOrders(data, reports, partial = {}) {
     const warnings = [], missing = [];
     for (const [cc, report] of Object.entries(reports || {})) {
       const market = cc.toUpperCase();
       if (report.error) { warnings.push(market + ' ' + report.error); continue; }
-      const orderNumbers = report.orderNumbers.filter(sn => !data[cc]?.[sn]);
+      const orderNumbers = report.orderNumbers.filter(sn => !data[cc]?.[sn] || partial[cc]?.[sn]);
       if (!orderNumbers.length) continue;
       const account = famAcctOf(report.shopId);
       if (famNoOfAcct(account) !== 1 || String(account.cc).toUpperCase() !== market) {
@@ -70330,8 +70332,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           const orders = reply?.response?.order_list;
           if (!reply?.ok || !Array.isArray(orders)) throw new Error('公式の注文明細を取得できません');
           const byOrder = data[cc] || (data[cc] = {});
+          const fetched = new Set();
           for (const order of orders) {
-            if (!wanted.has(order.order_sn) || byOrder[order.order_sn]) continue;
+            const sn = order.order_sn;
+            if (!wanted.has(sn) || fetched.has(sn)) continue;
             const images = (order.item_list || []).map(item => {
               const source = item.image_url || item.image_info?.image_url || item.image_info?.image_url_list?.[0];
               let id = '';
@@ -70343,10 +70347,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               } catch (_) {}
               return { name: item.item_name || '', variation: item.model_name || '', img: /^[A-Za-z0-9_-]+$/.test(id) ? IMG_CDN + id : '' };
             });
-            if (!images.length || images.some(item => !item.name || !item.img)) continue;
-            byOrder[order.order_sn] = images;
+            if (images.length < (partial[cc]?.[sn] || 1) || images.some(item => !item.name || !item.img)) continue;
+            byOrder[sn] = images;
+            fetched.add(sn);
           }
-          const remaining = orderNumbers.filter(sn => !byOrder[sn]).length;
+          const remaining = orderNumbers.length - fetched.size;
           if (remaining) warnings.push(market + ' 元画像待ち' + remaining + '注文');
         } catch (error) {
           warnings.push(market + ' ' + String(error.message || error));
@@ -70390,9 +70395,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         imgByCc = null;
         st.textContent = '⚠ 注文の読み直しに失敗したので、いま持っている一覧で続けます: ' + (e && e.message);
       }
-      const data = {};
+      const data = {}, partialImageCounts = {};
       let orderCount = 0, imgNoPic = 0, imgSkipOrd = 0, imgSub = 0, imgShop2 = 0, unknownShop = 0;
-      const imgAmbig = [], imgOneLeft = [];
+      const imgAmbig = [], imgOneLeft = [], incompleteImages = [];
       /* ★2026-10-24 レビュー#7：第二アカウントの注文は本店の表（{国}_p）に無い＝未マッチに入る。件数を出して「書けなかった」と区別する */
       if (!state.accounts) await loadAccounts().catch(() => {});
       /* ★2026-11-16 05（本人「第3アカウントのやつが抜けてる」）：前は登録簿の status が sub（2店舗目）だけを数えていた＝第3の注文が抜けていた → 系統（SHOP_FAMS）が本店以外の店を数える */
@@ -70426,6 +70431,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           //      （同じ商品を2点買った時など）→ 送るが、あとで件数を出して目で直せるようにする
           const items = (r.items || []);
           const use = items.filter(it => it && it.image);
+          if (imageReports?.[cc] && use.length < items.length) {
+            (partialImageCounts[cc] ||= {})[r.sn] = items.length;
+            incompleteImages.push({ cc, sn: r.sn, name: r.cc + ' ' + r.sn, total: items.length, cached: use.length });
+          }
           imgNoPic += items.length - use.length;
           const seen = {};
           use.forEach(it => { const k = String(it.name || '') + '|' + String(it.variation || ''); seen[k] = (seen[k] || 0) + 1; });
@@ -70442,7 +70451,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           orderCount++;
         });
       });
-      const imageReportWarnings = await fillImagesForRecentReportOrders(data, imageReports);
+      const imageReportWarnings = await fillImagesForRecentReportOrders(data, imageReports, partialImageCounts);
+      for (const { cc, sn, name, total, cached } of incompleteImages) {
+        if ((data[cc]?.[sn]?.length || 0) < total) continue;
+        imgNoPic -= total - cached;
+        if (!cached) imgSkipOrd--;
+        const oneLeftIndex = imgOneLeft.indexOf(name);
+        if (oneLeftIndex >= 0) imgOneLeft.splice(oneLeftIndex, 1);
+      }
       orderCount = Object.values(data).reduce((count, orders) => count + Object.keys(orders).length, 0);
       if (!orderCount && imageReportWarnings.length) {
         st.textContent = '⚠ 画像転記 一部未確認\n' + imageReportWarnings.join('\n');
