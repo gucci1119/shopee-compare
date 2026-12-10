@@ -137,6 +137,24 @@ def _parse_time(value):
     return date
 
 
+def _shipment_summary(shipment):
+    if not isinstance(shipment, dict):
+        return None
+    number = shipment.get("trackingNumber")
+    provider = shipment.get("provider")
+    number = number.strip() if isinstance(number, str) else ""
+    provider = provider.strip() if isinstance(provider, str) else ""
+    if not number or len(number) > 120:
+        return None
+    shipped_at = shipment.get("shippedTimestamp")
+    if shipped_at:
+        try:
+            _parse_time(shipped_at)
+        except (JoomReadError, ValueError, TypeError):
+            shipped_at = None
+    return {"tracking_number": number, "provider": provider[:120], "shipped_at": shipped_at or None}
+
+
 def _order_summary(item, store_id):
     if item["storeId"] != store_id:
         raise JoomReadError("Joom returned an order for another store.")
@@ -164,6 +182,7 @@ def _order_summary(item, store_id):
         "currency": item["currency"],
         "unit_price": prices["unitPrice"],
         "shipping_price": prices["shippingPrice"],
+        "shipment": _shipment_summary(item.get("shipment")),
     }
 
 
