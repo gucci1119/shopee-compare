@@ -2125,7 +2125,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-070951';
+  const APP_BUILD = '20261211-071632';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -5700,7 +5700,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     perCountry: new Map(),
     snapMeta: null,
     loadSeq: 0,
-    orders: { started: false, perCountry: new Map(), market: "all", joom: { snapshot: null, phase: "idle", requestedAt: 0 }, filter: 'all', search: '' }, // cc → {status,msg,rows}
+    orders: { started: false, perCountry: new Map(), market: "all", joom: { snapshot: null, phase: "idle", requestedAt: 0, permission: null }, filter: 'all', search: '' }, // cc → {status,msg,rows}
     acct: (function () { try { const v = localStorage.getItem('smdAcct') || 'all'; return v === 'fam:manekineko_japan' ? 'fam:maneki_neko_japan' : v; } catch (_) { return 'all'; } })(),   /* ★11/13 中43：前に TW の manekineko_japan（系統）を選んで保存していた人も第3の系統へ（FAM_ALIAS と同じ読み替え・ここは FAM_ALIAS より前なので字で書く） */ // 対象アカウント: 'all' | shop_id | 'none'(未判別)
     rawRead: false,         // 同期中の内部読取はアカウント絞り込みを外す
     accounts: null,         // 登録簿キャッシュ（shop_id → {label,cc,status}）
@@ -6728,6 +6728,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "国・モール": "Market",
     "画面とブラウザのタブの名称をGCS 販売ポータルにそろえました。注文管理でShopeeとJoomを同じ一覧に表示できます。": "The portal is now called GCS Sales Portal. View Shopee and Joom orders together in Order Management.",
     "手動の利益管理表更新でも、新着注文の商品画像を原票の注文番号から補います。": "A manual profit sheet update uses the export order numbers to fill missing images for recent orders.",
+    "Joomの接続許可が必要なとき、ポータルにChromeでの許可方法を表示します。": "The portal explains how to allow the Joom connection in Chrome when permission is needed.",
     "Joomの注文と登録済みの商品を、共通ポータルの一覧から直接開けます。": "Open existing Joom orders and products directly from the shared portal lists.",
     "注文一覧を表示し直したとき、支払い案内の状態を台帳から読み直します。": "Opening the order list again refreshes payment reminder statuses from the ledger.",
     "本店の利益管理表を手動更新するとき、接続先が登録済みの本店と一致することを確認します。": "Manual profit updates verify that the connected shop matches the registered main shop.",
@@ -17672,6 +17673,18 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     finally { if (btn) { btn.disabled = false; if (btn.dataset.orig) btn.innerHTML = btn.dataset.orig; } }
   }
   const JOOM_PORTAL = 'http://127.0.0.1:8766';
+  const JOOM_NETWORK_OPTIONS = (() => {
+    try {
+      new Request(JOOM_PORTAL, { targetAddressSpace: 'loopback' });
+      return { targetAddressSpace: 'loopback' };
+    } catch (_) {
+      return {}; // Chrome versions before the split can still use the literal loopback address.
+    }
+  })();
+
+  function joomPortalFetch(path, options) {
+    return fetch(JOOM_PORTAL + path, { ...JOOM_NETWORK_OPTIONS, ...options });
+  }
   const joomPanel = document.getElementById('ord-joom');
   const joomRefreshButtons = [...document.querySelectorAll('[data-joom-refresh]')];
   const joomStatusFields = [...document.querySelectorAll('[data-joom-status]')];
@@ -17680,6 +17693,19 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const paintJoomStatus = text => joomStatusFields.forEach(field => { field.textContent = text; });
 
   function joomLabel(ja, en) { return i18nOn() ? en : ja; }
+
+  async function joomLoopbackPermission() {
+    try { return (await navigator.permissions.query({ name: 'loopback-network' })).state; }
+    catch (_) { return null; }
+  }
+
+  function joomPermissionText(permission) {
+    return permission === 'denied'
+      ? joomLabel('Chromeのサイト設定で「ループバック ネットワーク」を許可してから、「Joomを更新」を押してください。',
+        'Allow Loopback network in Chrome site settings, then click Refresh Joom.')
+      : joomLabel('「Joomを更新」を押して、このPCのJoom連携への接続を許可してください。',
+        'Click Refresh Joom and allow access to the Joom connection on this PC.');
+  }
 
   function joomMerchantEntry(section, id) {
     if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) return '';
@@ -17743,6 +17769,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (connection.phase === 'loading' && !connection.snapshot) return joomLabel('Joomを取得しています…', 'Fetching Joom…');
     const orders = connection.snapshot && connection.snapshot.orders;
     const prefix = orders && orders.last_success_at ? joomLabel(count + '件', count === 1 ? '1 order' : count + ' orders') : '';
+    if (connection.phase === 'permission') {
+      return [prefix, joomPermissionText(connection.permission)].filter(Boolean).join(' · ');
+    }
     if (connection.phase === 'error' || (orders && orders.error)) {
       return [prefix, joomLabel('最新の注文を取得できませんでした', 'Could not refresh orders')].filter(Boolean).join(' · ');
     }
@@ -17782,7 +17811,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     joomLabelDownloads.add(orderId);
     button.disabled = true;
     try {
-      const response = await fetch(JOOM_PORTAL + '/joom-label', {
+      const response = await joomPortalFetch('/joom-label', {
         method: 'POST', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(45000),
         headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'shipping-label' },
         body: JSON.stringify({ store_id: storeId, order_id: orderId })
@@ -17978,7 +18007,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     joomInventoryStatus.textContent = joomLabel('注文を確認して在庫を割り当てています…', 'Checking the order and allocating stock…');
     let claimStarted = false;
     try {
-      const response = await fetch(JOOM_PORTAL + '/joom-stock-check', {
+      const response = await joomPortalFetch('/joom-stock-check', {
         method: 'POST', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(25000),
         headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'stock-check' },
         body: JSON.stringify({ store_id: order.store_id, order_id: order.order_id })
@@ -18057,7 +18086,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     button.disabled = joomDispatchClose.disabled = true;
     joomDispatchStatus.textContent = joomLabel('保存中…', 'Saving…');
     try {
-      const response = await fetch(JOOM_PORTAL + '/joom-dispatch', {
+      const response = await joomPortalFetch('/joom-dispatch', {
         method: 'POST', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'dispatch' },
         body: JSON.stringify({
@@ -18165,10 +18194,23 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       return;
     }
     if (connection.phase === 'loading' || (!force && Date.now() - connection.requestedAt < 60000)) return;
-    if (!force && !/Windows/i.test(navigator.userAgent)) {
-      paintJoomStatus(joomLabel('GCS Windowsで取得できます', 'Available on the GCS Windows PC'));
-      return;
+    if (!force) {
+      if (!/Windows/i.test(navigator.userAgent)) {
+        paintJoomStatus(joomLabel('GCS Windowsで取得できます', 'Available on the GCS Windows PC'));
+        return;
+      }
+      const permission = await joomLoopbackPermission();
+      if (demoOn() || connection.phase === 'loading' || Date.now() - connection.requestedAt < 60000) return;
+      if (permission === 'prompt' || permission === 'denied') {
+        connection.permission = permission;
+        connection.phase = 'permission';
+        paintJoomStatus(joomPermissionText(permission));
+        if (state.page === 'orders') renderOrders();
+        if (state.page === 'buy') renderJoomBuy();
+        return;
+      }
     }
+    connection.permission = null;
     connection.phase = 'loading';
     connection.requestedAt = Date.now();
     joomRefreshButtons.forEach(button => { button.disabled = true; });
@@ -18176,7 +18218,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (state.page === 'orders') renderOrders();
     if (state.page === 'buy') renderJoomBuy();
     try {
-      const response = await fetch(JOOM_PORTAL + '/joom-snapshot', {
+      const response = await joomPortalFetch('/joom-snapshot', {
         cache: 'no-store',
         credentials: 'omit',
         signal: AbortSignal.timeout(45000)
@@ -18185,12 +18227,11 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const snapshot = await response.json();
       if (!Array.isArray(snapshot.orders?.orders) || !Array.isArray(snapshot.products?.products)) throw new Error();
       connection.snapshot = snapshot;
-      connection.phase = 'ready';
       if (!demoOn()) renderJoomSnapshot(snapshot);
       if (snapshot.auth_status === 'authorized' && snapshot.products.products.length) {
         let diagnostics = { error: true };
         try {
-          const response = await fetch(JOOM_PORTAL + '/joom-diagnostics', {
+          const response = await joomPortalFetch('/joom-diagnostics', {
             cache: 'no-store',
             credentials: 'omit',
             signal: AbortSignal.timeout(25000)
@@ -18204,10 +18245,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         }
         if (!demoOn() && connection.snapshot === snapshot) renderJoomSnapshot(snapshot, diagnostics);
       }
+      connection.phase = 'ready';
     } catch (_) {
-      connection.phase = 'error';
-      if (!demoOn()) paintJoomStatus(joomLabel('GCS WindowsのJoom連携に接続できませんでした',
-        'Could not reach the Joom connection on the GCS Windows PC'));
+      connection.permission = await joomLoopbackPermission();
+      const permissionNeeded = connection.permission === 'prompt' || connection.permission === 'denied';
+      connection.phase = permissionNeeded ? 'permission' : 'error';
+      if (!demoOn()) paintJoomStatus(permissionNeeded ? joomPermissionText(connection.permission)
+        : joomLabel('GCS WindowsのJoom連携に接続できませんでした',
+          'Could not reach the Joom connection on the GCS Windows PC'));
     } finally {
       joomRefreshButtons.forEach(button => { button.disabled = false; });
       if (state.page === 'orders') renderOrders();
@@ -27629,7 +27674,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         button.disabled = true;
         message.textContent = joomLabel('保存中…', 'Saving…');
         try {
-          const response = await fetch(JOOM_PORTAL + '/joom-purchase', {
+          const response = await joomPortalFetch('/joom-purchase', {
             method: 'POST', credentials: 'omit',
             headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'purchase' },
             body: JSON.stringify({ ...data, order_id: order.order_id, revision: order.purchase?.revision || 0 }),
@@ -35123,6 +35168,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-11', items: [
+      'Joomの接続許可が必要なとき、ポータルにChromeでの許可方法を表示します。',
       'Joomの注文と登録済みの商品を、共通ポータルの一覧から直接開けます。',
       '注文一覧を表示し直したとき、支払い案内の状態を台帳から読み直します。',
       '本店の利益管理表を手動更新するとき、接続先が登録済みの本店と一致することを確認します。',
