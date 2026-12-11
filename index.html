@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-085815';
+  const APP_BUILD = '20261211-092820';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -13910,6 +13910,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   function pcQuoteApiReply(p) {
     const tell = (obj) => { try { const op = window.opener; const to = pcChatOrigin(p.get('o')); if (to && op && !op.closed) op.postMessage({ smdQuoteResult: obj }, to); } catch (_) {} };   /* ★2026-10-24 価格計算レビュー3：'*' をやめる */
     const t0 = Date.now(), reqId = p.get('rid') || '';
+    const nativeWhatsApp = p.get('o') === 'https://wa-sr.local';
+    let quoteFxPending = nativeWhatsApp && pcRateIsDefault();
+    if (quoteFxPending) applyFxRates().finally(() => { quoteFxPending = false; });
     /* ★2026-11-06 03-12（SR 6.19.101・spec 20.1）：req_find を呼べるように、読むだけの鍵 rq（WRITE_TOKEN から作る24字・req_find にだけ効く）と GAS の URL を返事に入れる。
        渡す先は tell と同じ（開いた元が webchat・WhatsApp の時だけ）。書き込みの鍵（WRITE_TOKEN）は渡さない */
     let rqV = ''; try { if (window.__smdReqKey) window.__smdReqKey().then(v => { rqV = /^[0-9a-f]{24}$/.test(String(v || '')) ? String(v) : ''; }).catch(() => {}); } catch (_) {}
@@ -13924,7 +13927,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       /* ★2026-10-24 本人「計算が合わない」（BR 仕入 ¥3,250・300g・粗利 3,500 → 350 BRL・粗利 ¥3,518）：仕入額つきの小窓は約0.6秒で返しており、
          為替（app_kv.fx_daily）を読む前のコードの既定レート（BR 28円）で計算していた＝28円で逆算するとぴったり合う。→ 読み終えるまで待ち（最長15秒）、読み終えた後に計算し直す */
       const fxDone = !!FXD._doneAt;
-      if (!fxDone && Date.now() - t0 < 15000) { setTimeout(tick, 500); return; }
+      if ((quoteFxPending || !fxDone) && Date.now() - t0 < (nativeWhatsApp ? 22000 : 15000)) { setTimeout(tick, 500); return; }
+      if (nativeWhatsApp && pcRateIsDefault()) {
+        tell({ ok: false, rid: reqId, err: '日次為替を取得できませんでした' + (FXD.err ? '（' + FXD.err.slice(0, 100) + '）' : '') });
+        setTimeout(() => { try { window.close(); } catch (_) {} }, 400);
+        return;
+      }
       if (fxDone && (window._pcRunAt || 0) < FXD._doneAt) { try { priceCalcRun(); } catch (_) {} }
       const L = pcQuote.last, rows = window._pcRows || [], cx = window._pcCtx || {};
       /* ★2026-10-24 試験で直した：仕入れ検索の経路では、検索が終わって候補を選び、その仕入額で計算し直すまで待つ（前に入っていた仕入額で先に返していた＝deal:null） */
@@ -34237,11 +34245,27 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     '<div style="background:#fff3f0;border:1px solid #ffc4b3;color:#b5341a;border-radius:8px;padding:8px 12px;margin:0 0 10px;font-size:12.5px">'
     + '⚠️ <b>日次の為替レートを読めていません。</b>いま出ている円の金額は、コードに書いてある古い既定値（2024年末）で換算しています。'
     + '<br>💱ページを開いて取り込むか、時間を置いて画面を更新してください。</div>';
-  async function applyFxRates() {
+  let fxRatesPending;
+  function applyFxRates() {
+    if (!fxRatesPending) fxRatesPending = readFxRates().finally(() => { fxRatesPending = null; });
+    return fxRatesPending;
+  }
+  async function readFxRates() {
     try {
       /* ★2026-11-07 事業本部（SR の小窓で「⛔ 為替を読めていない」で 🛒 が止まった）：読めない・空の時は 2.5秒あけて2回まで読み直す。読めなかった理由は FXD.err に残して帯に出す */
       let kv = null, why = '';
-      for (let t = 0; t < 3; t++) { if (t) await new Promise(z => setTimeout(z, 2500)); try { kv = await sbGetAll('app_kv', 'select=v&k=eq.fx_daily'); why = (kv && kv[0] && kv[0].v && kv[0].v.days) ? '' : '為替の表（fx_daily）が空でした'; } catch (eF) { kv = null; why = '為替の表を読めませんでした（' + String((eF && eF.message) || eF).slice(0, 80) + '）'; } if (!why) break; }
+      for (let t = 0; t < 3; t++) {
+        if (t) await new Promise(resolve => setTimeout(resolve, 1500));
+        try {
+          kv = await sbGet('app_kv', 'select=v&k=eq.fx_daily&limit=1', { signal: AbortSignal.timeout(4000), maxBytes: 512 * 1024 });
+          const days = kv?.[0]?.v?.days;
+          why = days && Object.keys(days).length ? '' : '為替の表（fx_daily）が空でした';
+        } catch (eF) {
+          kv = null;
+          why = '為替の表を読めませんでした（' + String(eF?.message || eF).slice(0, 80) + '）';
+        }
+        if (!why) break;
+      }
       FXD.err = why;
       const v = kv && kv[0] && kv[0].v;
       if (v && v.days) {
@@ -34257,7 +34281,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       }
     } catch (e) { /* 未取得ならコード既定値のまま */ }
     try {   // 手動で上書きした固定レートがあれば、そちらを優先（従来どおり）
-      const rows = await sbGetAll('fx_rates', 'select=*');
+      const rows = await sbGet('fx_rates', 'select=cc,rate_jpy', { signal: AbortSignal.timeout(3500) });
       rows.forEach(r => { const rg = REGIONS.find(x => x.cc === r.cc); if (rg && r.rate_jpy != null) { rg.rateJpy = Number(r.rate_jpy); if (FXD.dayCc) FXD.dayCc[r.cc] = null; } });   /* 手で決めた固定レート＝日付なし */
     } catch (e) { /* 未設定ならコード既定値のまま */ }
     FXD._doneAt = Date.now();   /* ★2026-10-24 価格計算の見積もりの小窓は、これが付くまで返事をしない（前は起動直後の既定レート BR 28円で返していた） */
