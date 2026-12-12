@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261212-172429';
+  const APP_BUILD = '20261212-180500';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -5722,7 +5722,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   };
   const SHOPEE_PORTAL_PAGES = new Set([
     'dash', 'todo', 'mreply', 'returns', 'customers', 'outreach', 'traffic',
-    'pricecalc', 'messages', 'rank', 'tools', 'finance', 'profit', 'prank'
+    'pricecalc', 'messages', 'rank', 'tools', 'finance'
   ]);
   function storedPortalMarketplace() {
     try {
@@ -15119,6 +15119,18 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       });
     }
   }
+  function isShopeePortalPage(page) {
+    return SHOPEE_PORTAL_PAGES.has(page) || FIN_GROUP.includes(page);
+  }
+  function setPortalMarketplace(mode, remember = false) {
+    state.marketplaceMode = mode;
+    document.documentElement.dataset.portalMarketplace = mode;
+    document.getElementById('portal-marketplace').value = mode;
+    if (remember) { try { localStorage.setItem('smdPortalMarketplace', mode); } catch (_) {} }
+    state.orders.market = mode;
+    state.orders.joomDispatchFilter = null;
+    state.orders.page = 1;
+  }
   function setupPortalMarketplace() {
     const select = document.getElementById('portal-marketplace');
     document.documentElement.dataset.portalMarketplace = state.marketplaceMode;
@@ -15126,19 +15138,17 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       .map(([value, label]) => new Option(i18nOn() ? label.en : label.ja, value)));
     select.value = state.marketplaceMode;
     document.querySelectorAll('#smd-nav button[data-p]').forEach(button => {
-      button.classList.toggle('portal-shopee-only', SHOPEE_PORTAL_PAGES.has(button.dataset.p));
+      button.classList.toggle('portal-shopee-only', isShopeePortalPage(button.dataset.p));
     });
     select.addEventListener('change', () => {
       const mode = select.value;
       if (!Object.hasOwn(PORTAL_MARKETPLACES, mode) || mode === state.marketplaceMode) return;
-      state.marketplaceMode = mode;
-      document.documentElement.dataset.portalMarketplace = mode;
-      try { localStorage.setItem('smdPortalMarketplace', mode); } catch (_) {}
-      state.orders.market = mode;
-      state.orders.joomDispatchFilter = null;
-      state.orders.page = 1;
-      const page = mode === 'joom' && SHOPEE_PORTAL_PAGES.has(state.page) ? 'orders' : state.page;
-      showPage(page);
+      setPortalMarketplace(mode, true);
+      const fragmentPage = /^#([a-z]+)(?:[?&/]|$)/.exec(location.hash)?.[1];
+      if (mode === 'joom' && isShopeePortalPage(fragmentPage)) {
+        history.replaceState(history.state, '', location.pathname + location.search);
+      }
+      showPage(state.page);
     });
   }
 
@@ -15146,6 +15156,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     // 旧「⚠️アラート」「✅タスク管理」は「🎯やること」ページのサブタブに統合（既存の showPage('alerts'/'tasks') 呼び出しは互換）
     if (p === 'alerts') { todoState.tab = 'alerts'; p = 'todo'; }
     else if (p === 'tasks') { todoState.tab = 'tasks'; p = 'todo'; }
+    if (state.marketplaceMode === 'joom' && isShopeePortalPage(p)) p = 'orders';
     state.page = p;
     if (p !== 'todo') { try { todoAlertsDrop_(); } catch (_) {} }   /* ★2026-11-03 見ていない⚠️自動検知の中身を捨てる（次に開けば描き直す） */
     try { if (window.__hideImgZoom) window.__hideImgZoom(); } catch (_) {}   /* ★2026-10-21 ページ切替で画像の拡大を必ず消す */
@@ -35420,6 +35431,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-12', items: [
+      'Joomに切り替えたとき、Shopeeの損益・経費・計画などの画面からJoomの注文管理へ移ります。古いリンクを開いた場合も同じです。',
       '利益管理表の手動更新は、明細・入金・画像を同じ実行番号で操作ログに記録します。',
       '商品画像の更新対象が0件のときは「対象なし」として記録します。',
       'Claude Consoleの実費CSVは、有効な日付と金額を読み込めたときに保存時刻を更新します。',
@@ -71698,10 +71710,17 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     /* ★11/7 03 営業部：URL の #画面の名前（#outreach・#returns・#traffic など・左メニューの data-p と同じ名前）で、その画面を開く（前に開いていた画面より先）。#pricecalc?… も同じ（見積もりは今までどおり fromChat が続きを動かす） */
     const hashPage = () => { const m = /^#([a-z]+)(?:[?&/]|$)/.exec(String(location.hash || '')); return (m && PAGES.indexOf(m[1]) >= 0) ? m[1] : ''; };
     setupPortalMarketplace();
-    { const hp = hashPage(); if (hp) start = hp;
-      else if (state.marketplaceMode === 'joom' && SHOPEE_PORTAL_PAGES.has(start)) start = 'orders'; }
-    window.addEventListener('hashchange', () => { const hp = hashPage(); if (hp) showPage(hp); });
-    showPage(start);            // 再読み込み時は前回のページを復元（無ければダッシュボード）
+    function pageFromHash() {
+      const page = hashPage();
+      // チャットから届いた見積リンクは、このタブだけShopeeの画面として開く。
+      // 保存済みのモール選択と、見積りの送信元・書き込みの検証はそのまま使う。
+      if (page === 'pricecalc' && location.hash.startsWith('#pricecalc?') && state.marketplaceMode === 'joom') {
+        setPortalMarketplace('shopee');
+      }
+      return page;
+    }
+    window.addEventListener('hashchange', () => { const hp = pageFromHash(); if (hp) showPage(hp); });
+    showPage(pageFromHash() || start);            // 再読み込み時は前回のページを復元（無ければダッシュボード）
     setupImageZoom();           // 画像ホバー拡大を全ページで有効化
     setModeBadge();
     initAcctBar().catch(() => {}); // 対象アカウントのセレクタを用意
