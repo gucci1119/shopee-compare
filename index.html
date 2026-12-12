@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261212-153628';
+  const APP_BUILD = '20261212-163011';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -35390,6 +35390,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-12', items: [
+      '利益管理表の手動更新は、明細・入金・画像を同じ実行番号で操作ログに記録します。',
       '商品画像の更新対象が0件のときは「対象なし」として記録します。',
       'Claude Consoleの実費CSVは、有効な日付と金額を読み込めたときに保存時刻を更新します。',
     ] },
@@ -69535,8 +69536,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     + '　 5分ほど待ってからスプレッドシートを開いて、入っているか目で見てください。\n'
     + '　 入っていなければ、そのあとでもう一度実行してください（すぐ押し直すと二重に書かれます）。';
   // 実行の記録（いつ・どこへ・どうなったか）。activity_log は Supabase へ直接書くので GASの枠は使わない。
-  function depRecordRow(kind, plan, note) {
-    return { at: new Date().toISOString(), kind: kind, sheets: (plan && plan.list || []).map(x => x.ym).join('＋'), note: String(note || '').slice(0, 300) };
+  function depRecordRow(kind, plan, note, manualRun) {
+    const runSuffix = manualRun ? ' ／ ' + manualRun : '';
+    return { at: new Date().toISOString(), kind: kind, sheets: (plan && plan.list || []).map(x => x.ym).join('＋'), note: String(note || '').slice(0, 300 - runSuffix.length) + runSuffix };
   }
   // 記録はISO(UTC)で持つ。表示は日本時間にする（UTCのまま出していて1時間前に見えていた）
   const jstStamp_ = (iso) => { const d = new Date(iso); if (isNaN(d)) return String(iso || ''); const t = new Date(d.getTime() + 9 * 3600 * 1000); return (t.getUTCMonth() + 1) + '/' + String(t.getUTCDate()).padStart(2, '0') + ' ' + String(t.getUTCHours()).padStart(2, '0') + ':' + String(t.getUTCMinutes()).padStart(2, '0'); };
@@ -70396,7 +70398,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   // ★エクスポートの作成は7か国いっぺんに投げる（制限は同じ国の中だけ・本人指定 2026-09-10）。
   //   そのあとの「取得→GASへ書き込み」は1国ずつ順番にやる。GAS側が LockService で
   //   1本ずつしか動かないので、同時に投げても待たされるだけで得がないため。
-  async function rowRunAll(dryRun, st, listEl, ccListIn) {
+  async function rowRunAll(dryRun, st, listEl, ccListIn, manualRun) {
     const pre = rowPreflight();
     if (pre) { st.textContent = pre; return { done: 0, fail: 0, failed: [], skipped: pre }; }
     const testSid = String(((document.getElementById('rowall-test-sid') || {}).value) || '').trim();
@@ -70447,11 +70449,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const failed = [], imageReports = {};
     for (const cc of CCS) {
       if (!sourceShops[cc]) {
-        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, rows[cc].msg)); } catch (_) {} }
+        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, rows[cc].msg, manualRun)); } catch (_) {} }
         failed.push(cc.toUpperCase()); fail++; continue;
       }
       if (!rids[cc]) {
-        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, 'エクスポートを作れませんでした')); } catch (_) {} }
+        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, 'エクスポートを作れませんでした', manualRun)); } catch (_) {} }
         failed.push(cc.toUpperCase()); fail++; continue;
       }
       const say = m => { rows[cc].msg = m; draw(); };
@@ -70463,14 +70465,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         rows[cc].msg = dryRun
           ? ('下見OK：' + (r.exportRows != null ? r.exportRows : '?') + '行 / ' + (r.exportCols != null ? r.exportCols : '?') + '列（1行も書いていません）')
           : ('入れ替え完了：' + (r.rowsWritten != null ? r.rowsWritten : '?') + '行（古い行を' + (r.cleared != null ? r.cleared : 0) + '行消しました）');
-        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, (r.rowsWritten || 0) + '行')); } catch (_) {} }
+        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, (r.rowsWritten || 0) + '行', manualRun)); } catch (_) {} }
         done++;
       } catch (e) {
         rows[cc].ok = false;
         rows[cc].msg = '❌ ' + ((e && e.message) || e);
         // ★失敗した国も必ず記録に残す。画面に赤で出すだけだと、
         //   自動実行（誰も見ていない）で落ちた国が無かったことになる（Codex指摘 2026-09-10）。
-        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, '失敗: ' + ((e && e.message) || e))); } catch (_) {} }
+        if (!dryRun) { try { depRunsSave(depRecordRow('明細' + cc.toUpperCase(), tg.plan, '失敗: ' + ((e && e.message) || e), manualRun)); } catch (_) {} }
         failed.push(cc.toUpperCase());
         fail++;
       }
@@ -70504,19 +70506,20 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (!dry && auto) { toolBusy = null; if (ad) ad.disabled = false; if (ar) ar.disabled = false; return { done: 0, fail: 0, failed: [], skipped: '明細はセラーセンターのタブが3時間おきに自動で転記（ポータルからは呼ばない）' }; }
     manualProfitUpdating = !dry && !tsidNow;
     try {
-      out = (await rowRunAll(dry, ast, alist, selCc ? [selCc] : null)) || out;
+      const manualRun = manualProfitUpdating ? `手動一括 ${selCc ? selCc.toUpperCase() : '全本店'} ${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}` : '';
+      out = (await rowRunAll(dry, ast, alist, selCc ? [selCc] : null, manualRun)) || out;
       const confirmed = out.confirmed || [];
       if (!manualProfitUpdating || !confirmed.length) return out;
       toolBusy = null;
       const rowStatus = ast.textContent;
       ast.textContent = rowStatus + '\n⏳ My Income を取得中…';
-      const payout = await depRun({ countries: confirmed, modeOverride: 'both' });
+      const payout = await depRun({ countries: confirmed, modeOverride: 'both', manualRun });
       if (payout === 'pending') {
         ast.textContent = rowStatus + '\n⚠ 入金結果を確認できませんでした。画像の更新は保留中です。';
         return out;
       }
       ast.textContent = rowStatus + '\n⏳ 商品画像を更新中…';
-      const images = await imgRun({ countries: confirmed, imageReports: out.imageReports });
+      const images = await imgRun({ countries: confirmed, imageReports: out.imageReports, manualRun });
       const stageLabel = { done: '更新済み', empty: '対象なし', partial: '一部未確認' };
       ast.textContent = rowStatus + '\nMy Income（F/G） ' + (stageLabel[payout] || '要確認')
         + ' ／ 商品画像（AC） ' + (stageLabel[images] || '要確認');
@@ -70545,7 +70548,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       });
       if (depAutoOn()) depAutoArm(depAutoInitialAt());
     } }
-  async function depRun({ countries, modeOverride, combined } = {}) {
+  async function depRun({ countries, modeOverride, combined, manualRun } = {}) {
     const btn = document.getElementById('dep-run');
     const st = document.getElementById('dep-status');
     if (btn.disabled) return 'pending';
@@ -70616,18 +70619,18 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const allSheetsNg = failedSheets.length && failedSheets.length === sids.length;
       if (failedSheets.length) st.textContent += `\n⚠ 書けなかったシート：${failedSheets.join('・')}（上の❌の行）→ そのシートだけもう一度実行してください`;
       depRunsSave(depRecordRow('入金F/G', plan, (failed.length ? ('一部だけ 成功=' + okCc.join('/') + ' 失敗=' + failed.join('/')) : (allSheetsNg ? '失敗' : failedSheets.length ? '一部だけ' : '完了'))
-        + (failedSheets.length ? ' 書けなかったシート=' + failedSheets.join('/') : '')));
+        + (failedSheets.length ? ' 書けなかったシート=' + failedSheets.join('/') : ''), manualRun));
       outcome = failed.length || failedSheets.length ? 'partial' : 'done';
     } catch (e) {
       if (isTimeoutErr(e)) {
         st.textContent += depTimeoutMsg();
-        depRunsSave(depRecordRow('入金F/G', typeof plan !== 'undefined' ? plan : null, '待ち時間切れ（結果は未確認）'));
+        depRunsSave(depRecordRow('入金F/G', typeof plan !== 'undefined' ? plan : null, '待ち時間切れ（結果は未確認）', manualRun));
         toolBusy = null;
         setTimeout(() => { const b2 = document.getElementById('dep-run'); if (b2) b2.disabled = false; }, DEP_COOLDOWN_MS);
         return 'pending';   // ボタンは5分間無効のまま
       }
       st.textContent += `\n❌ ${e.message}`;
-      depRunsSave(depRecordRow('入金F/G', typeof plan !== 'undefined' ? plan : null, '失敗: ' + ((e && e.message) || e)));
+      depRunsSave(depRecordRow('入金F/G', typeof plan !== 'undefined' ? plan : null, '失敗: ' + ((e && e.message) || e), manualRun));
     }
     btn.disabled = false; toolBusy = null;
     return outcome;
@@ -70710,7 +70713,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     return warnings;
   }
 
-  async function imgRun({ countries, combined, imageReports } = {}) {
+  async function imgRun({ countries, combined, imageReports, manualRun } = {}) {
     const btn = document.getElementById('img-run');
     const st = document.getElementById('img-status');
     if (demoOn()) { st.textContent = '🎭 デモ表示モードのままです。転記を中止しました（ダミーの商品名がAC列に焼き付くため）。🎭を戻してからやり直してください'; return; }
@@ -70809,7 +70812,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       orderCount = Object.values(data).reduce((count, orders) => count + Object.keys(orders).length, 0);
       if (!orderCount && imageReportWarnings.length) {
         st.textContent = '⚠ 画像転記 一部未確認\n' + imageReportWarnings.join('\n');
-        try { depRunsSave(depRecordRow('画像', activeSheetPlan(), imageReportWarnings.join(' ／ '))); renderDepRuns(); } catch (_) {}
+        try { depRunsSave(depRecordRow('画像', activeSheetPlan(), imageReportWarnings.join(' ／ '), manualRun)); renderDepRuns(); } catch (_) {}
         btn.disabled = false;
         toolBusy = null;
         return 'partial';
@@ -70817,7 +70820,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!orderCount && imgByCc && !imgSkipOrd && !imgOneLeft.length && !unknownShop) {
         const note = '画像の更新対象はありません';
         st.textContent = note;
-        try { depRunsSave(depRecordRow('画像', activeSheetPlan(), note)); renderDepRuns(); } catch (_) {}
+        try { depRunsSave(depRecordRow('画像', activeSheetPlan(), note, manualRun)); renderDepRuns(); } catch (_) {}
         btn.disabled = false;
         toolBusy = null;
         return 'empty';
@@ -70874,7 +70877,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         `${cc.toUpperCase()}_p AC列: 記入=${aggImg[cc].wrote} / 既に画像あり=${aggImg[cc].skip || 0} / 未マッチ=${aggImg[cc].nomatch}`).join('\n');
       // 実行記録にも残す（自動実行の3つのうち画像だけ記録が無かった・2026-09-10）
       { const note = imageWriteNote() + (warnings ? ' ／ 画像転記 一部未確認 ' + warnings : '');
-        try { depRunsSave(depRecordRow('画像', planImg, [note, reportWarnings].filter(Boolean).join(' ／ '))); renderDepRuns(); } catch (_) {} }
+        try { depRunsSave(depRecordRow('画像', planImg, [note, reportWarnings].filter(Boolean).join(' ／ '), manualRun)); renderDepRuns(); } catch (_) {} }
       // ★入らなかった理由を必ず出す。出さないと「たまに入らない」としか分からない（2026-09-10）。
       if (imgNoPic) st.textContent += `\n⚠ 画像を持っていない明細 ${imgNoPic}件は送っていません（壊れたURLを書かないため）`;
       if (imgSkipOrd) st.textContent += `\n⚠ 明細の画像が1枚も無い注文 ${imgSkipOrd}件は丸ごと送っていません`;
@@ -70891,7 +70894,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const failure = writingMonth ? writingMonth + (isTimeoutErr(e) ? ' 画像の結果を確認できず' : ' 本店の画像転記に失敗') : '画像転記に失敗';
       const summary = [failure, Object.keys(aggImg).length ? imageWriteNote() : '', ...img2Warn, ...missingResults].filter(Boolean);
       st.textContent = '⚠ ' + summary.join('\n') + '\n' + reason;
-      try { depRunsSave(depRecordRow('画像', planImg, summary.join(' ／ ') + ' ／ ' + reason)); renderDepRuns(); } catch (_) {}
+      try { depRunsSave(depRecordRow('画像', planImg, summary.join(' ／ ') + ' ／ ' + reason, manualRun)); renderDepRuns(); } catch (_) {}
     }
     btn.disabled = false; toolBusy = null;
     return outcome;
