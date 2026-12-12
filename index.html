@@ -216,7 +216,7 @@
   .smd-seg { display: inline-flex; border: 1px solid #ddd; border-radius: 6px; overflow: hidden; }
   .smd-seg button { border: none; background: #fff; padding: 6px 12px; font-size: 13px; cursor: pointer; color: #555; }
   #list-grp, #list-tab { max-width: 100%; flex-wrap: wrap; }
-  .smd-toolbar select, .smd-toolbar input[type=text] { padding: 6px 8px; font-size: 13px; border: 1px solid #ddd; border-radius: 6px; }
+  .smd-toolbar select, .smd-toolbar input:is([type=text], [type=search]) { padding: 6px 8px; font-size: 13px; border: 1px solid #ddd; border-radius: 6px; }
   .smd-toolbar .smd-btn { padding: 6px 12px; font-size: 13px; border: 1px solid #ddd; border-radius: 6px; background: #fff; cursor: pointer; }
   /* ===== ボタンの色は【役割】で決める（2026-08-28）=====
      これまで同じ役目のボタンが赤・青・緑・紫でバラバラに塗られていて、色から意味が読めなかった。
@@ -820,7 +820,7 @@
   :root[data-theme="dark"] #smd-gridstatus, :root[data-theme="dark"] #ord-summary, :root[data-theme="dark"] #smd-total { color: #aeb6bf; }
   :root[data-theme="dark"] #smd-mode { background: #21262c; color: #aeb6bf; }
   :root[data-theme="dark"] input, :root[data-theme="dark"] select, :root[data-theme="dark"] textarea,
-  :root[data-theme="dark"] .smd-toolbar input[type=text], :root[data-theme="dark"] .smd-toolbar select,
+  :root[data-theme="dark"] .smd-toolbar input:is([type=text], [type=search]), :root[data-theme="dark"] .smd-toolbar select,
   :root[data-theme="dark"] .smd-toolbar .smd-btn, :root[data-theme="dark"] .tool-row select, :root[data-theme="dark"] .li,
   :root[data-theme="dark"] .smd-btn, :root[data-theme="dark"] .smd-seg button, :root[data-theme="dark"] #smd-modal input[type=text],
   :root[data-theme="dark"] #smd-modal button { background: #22272e; color: #dfe4ea; border-color: #3a4048; }
@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-023000';
+  const APP_BUILD = '20261213-051200';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -17798,6 +17798,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const joomRefreshButtons = [...document.querySelectorAll('[data-joom-refresh]')];
   const joomStatusFields = [...document.querySelectorAll('[data-joom-status]')];
   const joomProductFields = [...document.querySelectorAll('[data-joom-products]')];
+  const joomProductViews = new WeakMap();
+  const JOOM_PRODUCT_PAGE_SIZE = 50;
   const joomHealth = document.querySelector('[data-joom-health]');
   const paintJoomStatus = text => joomStatusFields.forEach(field => { field.textContent = text; });
 
@@ -18350,21 +18352,33 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     ).join('') + '</ul>';
   }
 
-  function renderJoomSnapshot(snapshot, diagnostics) {
-    const { orders, products } = snapshot;
-    const stateLabels = {
-      authorized: 'GCS ONLINE',
-      unconfigured: joomLabel('Joomの認証が必要です', 'Joom authorization is required'),
-      unavailable: joomLabel('Joomの認証情報を使用できません', 'Could not use Joom credentials')
-    };
-    paintJoomStatus(stateLabels[snapshot.auth_status] || joomLabel('Joomの状態を確認できません', 'Could not check Joom status'));
+  function renderJoomProductPage(view) {
+    const { table, search, previous, next, count, products, diagnostics, expanded } = view;
+    const normalize = value => String(value || '').normalize('NFKC').toLowerCase();
+    const query = normalize(search.value).trim();
+    const matching = query ? products.filter(item =>
+      normalize(item.name).includes(query) || normalize(item.product_sku).includes(query) ||
+      (Array.isArray(item.variants) && item.variants.some(variant => normalize(variant.sku).includes(query)))
+    ) : products;
+    const pages = Math.max(1, Math.ceil(matching.length / JOOM_PRODUCT_PAGE_SIZE));
+    view.page = Math.min(Math.max(view.page, 1), pages);
+    const first = (view.page - 1) * JOOM_PRODUCT_PAGE_SIZE;
+    const shown = matching.slice(first, first + JOOM_PRODUCT_PAGE_SIZE);
+    count.textContent = matching.length ? `${(first + 1).toLocaleString()}–${(first + shown.length).toLocaleString()} / ${matching.length.toLocaleString()}`
+      : joomLabel('該当する商品はありません', 'No matching products');
+    count.hidden = !products.length;
+    previous.disabled = view.page === 1;
+    next.disabled = view.page === pages;
+    previous.hidden = next.hidden = pages === 1;
+
+    for (const details of table.querySelectorAll('[data-joom-variant-product]')) {
+      if (details.open) expanded.add(details.dataset.joomVariantProduct);
+      else expanded.delete(details.dataset.joomVariantProduct);
+    }
     const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('販売', 'Availability'), joomLabel('Joomの診断', 'Joom diagnostics')];
-    const status = joomReadStatus(products, products.products.length);
-    joomHealth.innerHTML = '<div>' + esc(joomLabel('注文 ', 'Orders ') + joomReadStatus(orders, orders.orders.length)) +
-      '</div><div>' + esc(joomLabel('商品 ', 'Products ') + status) + '</div>';
-    const table = products.products.length ? '<div style="overflow:auto"><table><thead><tr>' +
+    table.innerHTML = shown.length ? '<div style="overflow:auto"><table><thead><tr>' +
       headings.map(heading => '<th scope="col">' + esc(heading) + '</th>').join('') +
-      '</tr></thead><tbody>' + products.products.map(item => {
+      '</tr></thead><tbody>' + shown.map(item => {
         const editUrl = joomMerchantEntry('products', item.product_id);
         const productLink = editUrl ? '<br><a href="' + esc(editUrl) + '" target="_blank" rel="noopener noreferrer">' +
           esc(joomLabel('Joomで編集', 'Edit in Joom')) + ' ↗</a>' : '';
@@ -18373,17 +18387,59 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             item.status, item.purchasable ? joomLabel('販売中', 'On sale') : joomLabel('未公開', 'Offline')
           ].map(cell => '<td>' + esc(cell) + '</td>').join('') + '<td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '';
+    for (const details of table.querySelectorAll('[data-joom-variant-product]')) {
+      details.open = expanded.has(details.dataset.joomVariantProduct);
+    }
+  }
+
+  function renderJoomSnapshot(snapshot, diagnostics) {
+    const { orders, products } = snapshot;
+    const stateLabels = {
+      authorized: 'GCS ONLINE',
+      unconfigured: joomLabel('Joomの認証が必要です', 'Joom authorization is required'),
+      unavailable: joomLabel('Joomの認証情報を使用できません', 'Could not use Joom credentials')
+    };
+    paintJoomStatus(stateLabels[snapshot.auth_status] || joomLabel('Joomの状態を確認できません', 'Could not check Joom status'));
+    const status = joomReadStatus(products, products.products.length);
+    joomHealth.innerHTML = '<div>' + esc(joomLabel('注文 ', 'Orders ') + joomReadStatus(orders, orders.orders.length)) +
+      '</div><div>' + esc(joomLabel('商品 ', 'Products ') + status) + '</div>';
     const diagnosticTime = diagnostics && joomReadTime(diagnostics);
     const diagnosticStatus = diagnostics?.error ? joomLabel('Joomの診断を取得できませんでした', 'Could not refresh Joom diagnostics')
       : diagnosticTime && joomLabel('診断取得 ', 'Diagnostics fetched ') + diagnosticTime;
-    const output = '<div class="smd-dim" style="margin-bottom:6px">' + esc([status, diagnosticStatus].filter(Boolean).join(' ・ ')) + '</div>' + table;
     joomProductFields.forEach(field => {
-      const opened = new Set([...field.querySelectorAll('[data-joom-variant-product][open]')]
-        .map(details => details.dataset.joomVariantProduct));
-      field.innerHTML = output;
-      for (const details of field.querySelectorAll('[data-joom-variant-product]')) {
-        details.open = opened.has(details.dataset.joomVariantProduct);
+      let view = joomProductViews.get(field);
+      if (!view) {
+        field.innerHTML = '<div class="smd-dim" data-summary></div><div class="smd-toolbar" data-controls>' +
+          '<input type="search" data-search><button type="button" class="smd-btn" data-previous></button>' +
+          '<button type="button" class="smd-btn" data-next></button><span class="smd-dim" role="status" data-count></span></div>' +
+          '<div data-table></div>';
+        view = {
+          summary: field.querySelector('[data-summary]'), controls: field.querySelector('[data-controls]'),
+          table: field.querySelector('[data-table]'), search: field.querySelector('[data-search]'),
+          previous: field.querySelector('[data-previous]'), next: field.querySelector('[data-next]'),
+          count: field.querySelector('[data-count]'), page: 1, expanded: new Set()
+        };
+        joomProductViews.set(field, view);
+        const applySearch = () => {
+          view.page = 1;
+          renderJoomProductPage(view);
+        };
+        view.search.addEventListener('input', event => {
+          if (!event.isComposing) applySearch();
+        });
+        view.search.addEventListener('compositionend', applySearch);
+        view.previous.addEventListener('click', () => { view.page--; renderJoomProductPage(view); });
+        view.next.addEventListener('click', () => { view.page++; renderJoomProductPage(view); });
       }
+      view.products = products.products;
+      view.diagnostics = diagnostics;
+      view.summary.textContent = [status, diagnosticStatus].filter(Boolean).join(' ・ ');
+      view.controls.style.display = view.products.length ? '' : 'none';
+      view.search.placeholder = joomLabel('商品名・SKUで検索', 'Search products or SKUs');
+      view.search.setAttribute('aria-label', view.search.placeholder);
+      view.previous.textContent = joomLabel('前のページ', 'Previous page');
+      view.next.textContent = joomLabel('次のページ', 'Next page');
+      renderJoomProductPage(view);
     });
   }
 
@@ -18400,7 +18456,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const connection = state.orders.joom;
     if (demoOn()) {
       paintJoomStatus(joomLabel('デモ表示中', 'Demo mode'));
-      joomProductFields.forEach(field => { field.textContent = ''; });
+      joomProductFields.forEach(field => { field.textContent = ''; joomProductViews.delete(field); });
       joomHealth.textContent = '';
       return;
     }
@@ -35440,10 +35496,12 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-13', items: [
+      'Joomの商品一覧は1ページ50件表示。商品名、商品SKU、バリエーションSKUで検索できます。',
       '定期転記は為替の結果も記録します。為替だけが未完了の時は、同じ回に済んだ入金と画像の転記を繰り返しません。',
       '値付けの見直しで、移し先のカタログがあっても単品を選べます。元の明細が在庫0なら、単品を在庫0・非公開で作成します。',
       'VNは上限価格でも粗利が0円以下の商品に「在庫0で残す」を表示します。操作してもカタログや受注済みの注文は残ります。',
     ], itemsEn: [
+      'The Joom catalog shows 50 products per page and supports searching by product name, product SKU, or variant SKU.',
       'Scheduled transfers record the exchange rate result as well. A pending exchange rate leaves the completed payout and image steps recorded.',
       'Repricing offers standalone listings even when matching catalogs exist. A zero-stock variation becomes a new unlisted zero-stock item.',
       'VN items with no profit at the price cap can be kept at zero stock. The listing and its existing orders are retained.',
