@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.0
+// @version      1.1.1
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページとSeller Centerの商品編集ページを同じ商品で往復する。
@@ -13,13 +13,13 @@
 // @match        https://shopee.vn/*
 // @match        https://shopee.co.th/*
 // @match        https://shopee.tw/*
-// @match        https://seller.shopee.ph/portal/product/*
-// @match        https://seller.shopee.sg/portal/product/*
-// @match        https://seller.shopee.com.my/portal/product/*
-// @match        https://seller.shopee.com.br/portal/product/*
-// @match        https://banhang.shopee.vn/portal/product/*
-// @match        https://seller.shopee.co.th/portal/product/*
-// @match        https://seller.shopee.tw/portal/product/*
+// @match        https://seller.shopee.ph/portal/product*
+// @match        https://seller.shopee.sg/portal/product*
+// @match        https://seller.shopee.com.my/portal/product*
+// @match        https://seller.shopee.com.br/portal/product*
+// @match        https://banhang.shopee.vn/portal/product*
+// @match        https://seller.shopee.co.th/portal/product*
+// @match        https://seller.shopee.tw/portal/product*
 // @grant        none
 // @run-at       document-idle
 // ==/UserScript==
