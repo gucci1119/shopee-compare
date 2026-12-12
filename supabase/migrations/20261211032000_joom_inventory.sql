@@ -17,6 +17,48 @@ alter table public.inventory
       sku is not distinct from joom_variant_sku)
   ) not valid;
 
+-- The tracking job reads waiting units before fetching carrier results. A unit
+-- may be received and sold on Joom before that job submits its bulk update.
+create function public.preserve_joom_sale_on_tracking_update()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $function$
+declare
+  tracking_fields constant text[] := array[
+    'status', 'edited_at', 'delivery_synced_at', 'delivery_status',
+    'delivery_place', 'delivery_eta', 'delivery_history'
+  ];
+begin
+  -- Automatic receipt sets both timestamps to the same value. Keep other
+  -- inventory edits subject to the one-market-order constraint below the trigger.
+  if new.delivery_synced_at is not null and new.edited_at = new.delivery_synced_at and
+     new.edited_at is distinct from old.edited_at and
+     to_jsonb(new) - tracking_fields = to_jsonb(old) - tracking_fields then
+    new.status := old.status;
+    new.edited_at := old.edited_at;
+
+    if new.delivery_synced_at < old.delivery_synced_at then
+      new.delivery_synced_at := old.delivery_synced_at;
+      new.delivery_status := old.delivery_status;
+      new.delivery_place := old.delivery_place;
+      new.delivery_eta := old.delivery_eta;
+      new.delivery_history := old.delivery_history;
+    end if;
+  end if;
+  return new;
+end;
+$function$;
+
+revoke all on function public.preserve_joom_sale_on_tracking_update() from public, anon, authenticated;
+
+create trigger preserve_joom_sale_on_tracking_update
+  before update of status on public.inventory
+  for each row
+  when (old.joom_order_id is not null and new.status = '在庫保管中')
+  execute function public.preserve_joom_sale_on_tracking_update();
+
 create function public.claim_joom_inventory(
   p_store_id text,
   p_order_id text,
