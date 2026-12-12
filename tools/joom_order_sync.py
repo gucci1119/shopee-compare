@@ -80,9 +80,15 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                             '$.pricing', json(COALESCE(
                                 json_extract(joom_orders.summary, '$.pricing'),
                                 json_extract(excluded.summary, '$.pricing'))),
-                            '$.shipping_options', json(COALESCE(
-                                json_extract(joom_orders.summary, '$.shipping_options'),
-                                json_extract(excluded.summary, '$.shipping_options'))),
+                            '$.shipping_options', json(CASE
+                                WHEN json_extract(excluded.summary, '$.shipping_options.warehouse_fulfillment') = 1
+                                THEN json_set(COALESCE(
+                                    json_extract(joom_orders.summary, '$.shipping_options'),
+                                    json_extract(excluded.summary, '$.shipping_options')),
+                                    '$.warehouse_fulfillment', json('true'))
+                                ELSE COALESCE(
+                                    json_extract(joom_orders.summary, '$.shipping_options'),
+                                    json_extract(excluded.summary, '$.shipping_options')) END),
                             '$.refund_price', COALESCE(
                                 json_extract(excluded.summary, '$.refund_price'),
                                 json_extract(joom_orders.summary, '$.refund_price')),
@@ -93,6 +99,7 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                                 ELSE json_extract(joom_orders.summary, '$.ship_window') END),
                             '$.fulfillment_allowed', json(CASE
                                 WHEN json_extract(excluded.summary, '$.shipping_options.warehouse_fulfillment') = 1
+                                  OR json_extract(joom_orders.summary, '$.shipping_options.warehouse_fulfillment') = 1
                                 THEN 'false'
                                 ELSE COALESCE(joom_orders.summary -> '$.fulfillment_allowed', 'false') END))
                         ELSE excluded.summary END
@@ -104,6 +111,9 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                            AND json_type(excluded.summary, '$.pricing') = 'object')
                        OR (json_extract(joom_orders.summary, '$.shipping_options') IS NULL
                            AND json_type(excluded.summary, '$.shipping_options') = 'object')
+                       OR (json_extract(excluded.summary, '$.shipping_options.warehouse_fulfillment') = 1
+                           AND (json_extract(joom_orders.summary, '$.shipping_options.warehouse_fulfillment') IS NOT 1
+                                OR json_extract(joom_orders.summary, '$.fulfillment_allowed') = 1))
                        OR (json_extract(excluded.summary, '$.refund_price') IS NOT NULL AND
                            json_extract(excluded.summary, '$.refund_price') IS NOT json_extract(joom_orders.summary, '$.refund_price'))
                        OR json_extract(excluded.summary, '$.ship_window.observed_at') >
