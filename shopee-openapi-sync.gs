@@ -8,7 +8,7 @@
 var HOST = 'https://partner.shopeemobile.com';
 /* ★2026-09-25 配備の版ズレ検知。3台（本体/2台目/3台目）の /exec が返す src をポータルが並べ、そろっていなければ警告する。
    このファイルを変えたら必ず上げる（chk.sh が HEAD と同じなら NG にする）。トリガーも /exec も【配備した版】で動くため、保存だけでは反映されない */
-var SRC_VER = '20261123-2015'
+var SRC_VER = '20261213-0214'
 var SHMSG_STEP_MIN = 30;   /* 発送のお知らせの見張り：SR が1回3件を取りに行く間隔（分）。SR の『3件ちょうどなら5分後に次』が入ったら 5 に */
 /* ★2026-11-07 01 商品部の調べ：出品を写した時に、写した元の出品番号が親SKUに残っている物がある（437件・BR Red Dead の親SKU が PH の GBC の出品番号 等）。出品は書き換えない（sold・いいね）。
    親SKUで品を束ねる所では「数字だけ・9〜12桁」の親SKUを品の印にしない（ポータルの pskuItemIdLike・pskuMark と同じ） */
@@ -8337,8 +8337,12 @@ function isReqCatalog_(name) { return /request\s*page|solicitar/i.test(String(na
 function isReqModel_(catName, sku) { return isReqCatalog_(catName) || /^REQ_/i.test(String(sku || '').trim()); }
 /* ★2026-11-04 名前にも SKU にも印が無いリクエスト品（BR Pokéwalker Case back）＝ポータルの「📮 リクエスト品」で付ける印 app_kv req_items {keys: {国|item_id: …}} */
 function isReqItem_(reqV, cc, iid) { return !!(reqV && reqV.keys && reqV.keys[String(cc) + '|' + String(iid)]); }
+function stockZeroPinned_(listingMeta, itemId, modelId) {
+  var meta = ((listingMeta || {}).items || {})[String(itemId)];
+  return !!(meta && (meta.keep0 || (modelId && (meta.keep0m || {})[String(modelId)])));
+}
 function stockRestoreRun_() {
-  var rows = sbSelect_('app_kv', 'select=k,v&k=in.(stock_restore_cfg,stock_restore_rules,stock_restore_state,stock_restore_manual,req_items)');   /* 読めなければ投げる＝何も書かない */
+  var rows = sbSelect_('app_kv', 'select=k,v&k=in.(stock_restore_cfg,stock_restore_rules,stock_restore_state,stock_restore_manual,req_items,listing_meta)');   /* 読めなければ投げる＝何も書かない */
   var by = {}; (rows || []).forEach(function (r) { by[r.k] = r.v; });
   var cfg = by.stock_restore_cfg || {}; if (cfg.on === false) return { skipped: 'off' };   /* ★2026-09-28 本人「毎日売れた商品を目で判定」→ 決めていない商品は戻さず確認待ちに並べる＝既定 ON でも勝手には戻らない */   /* 最初は OFF：商品ごとの決め（様子見・数）を本人が見てから ON（高いたまごっち・年に数回しか仕入れられないゲームがある） */
   var qty = Math.max(1, parseInt(cfg.qty, 10) || 1), days = Math.max(1, Math.min(14, parseInt(cfg.days, 10) || 3));
@@ -8386,6 +8390,7 @@ function stockRestoreRun_() {
     var stock = Number(m.stock);
     if (stock > 0) { out.still++; done[c.k] = { at: nowIso, r: 'still' }; return; }
     var mid = Number(m.model_id) || 0;
+    if (stockZeroPinned_(by.listing_meta, c.item_id, mid)) { out.skip++; mark('stock_zero_pinned'); return; }
     var wk = srRuleKey_(li.name || c.name, mid ? m.name : '', m.sku || '');
     var rule = rules[wk] || null;
     var auto = rule && (rule.m === 'auto' || parseInt(rule.q, 10) > 0);
@@ -8478,7 +8483,7 @@ function cancelGuardApply_(o, g, nowIso) {
 }
 /* 引き戻しに要る決め（自動で戻す数・リクエスト品・手で戻した記録）を1回だけ読む。読めない時は何もしない */
 function cancelGuardCtx_() {
-  var srBy = {}; try { (sbSelect_('app_kv', 'select=k,v&k=in.(stock_restore_cfg,stock_restore_rules,req_items,stock_restore_manual)') || []).forEach(function (r) { srBy[r.k] = r.v; }); } catch (eSr) { return { err: '自動で戻す決めが読めない' }; }
+  var srBy = {}; try { (sbSelect_('app_kv', 'select=k,v&k=in.(stock_restore_cfg,stock_restore_rules,req_items,stock_restore_manual,listing_meta)') || []).forEach(function (r) { srBy[r.k] = r.v; }); } catch (eSr) { return { err: '自動で戻す決めが読めない' }; }
   /* ★2026-11-13 全体レビュー 高1：11/7 の15分見張り（b6708ce）で `return r.m === 'auto' ? srQ : 0` が `return 0` になっていた（記録に意図は無い）。
      「自動で戻す」に決め、数（q）を決めていない商品が発送前にキャンセルされると 0 まで引き、自動復活（発送待ち以降の注文しか見ない）が戻さず在庫0のまま止まる＝10/22 09:5x に本人の OK で直した型。10/22 の形に戻す */
   var srRules = srBy.stock_restore_rules || {}, srQ = Math.max(1, parseInt((srBy.stock_restore_cfg || {}).qty, 10) || 1);
@@ -8513,8 +8518,9 @@ function cancelGuardOrder_(o, ctx, nowIso) {
         if (now <= 0) { res.push(iid + '#' + x.mid + ' もう0（引き戻し済み）'); return; }
         if (!hasV && real < x.q) { res.push(iid + '#' + x.mid + ' 今 ' + real + '＜キャンセルの数 ' + x.q + '＝手で変えた跡・触らない'); skip.push({ at: nowIso, cc: o.cc, sn: String(o.sn), r: '手で変えた跡があるので引き戻していません：' + (x.cn || iid).slice(0, 40) + (mname ? '／' + mname.slice(0, 30) : '') + '（今の在庫 ' + now + '・キャンセルの数 ' + x.q + '）' }); return; }
         if (o.cancelAt && manAt && manAt >= String(o.cancelAt)) { res.push(iid + '#' + x.mid + ' キャンセルの後に手で戻した記録＝触らない'); skip.push({ at: nowIso, cc: o.cc, sn: String(o.sn), r: '手で変えた跡があるので引き戻していません：' + (x.cn || iid).slice(0, 40) + (mname ? '／' + mname.slice(0, 30) : '') + '（キャンセルの後にポータルで手で戻した記録 ' + manAt.slice(0, 16) + '）' }); return; }
-        var nv = Math.max(0, now - x.q);
-        if (keep > 0) nv = Math.min(now, Math.max(nv, keep));   /* 自動で戻す決めの数は残す */
+        var pinned = stockZeroPinned_(ctx.srBy.listing_meta, iid, x.mid);
+        var nv = pinned ? 0 : Math.max(0, now - x.q);
+        if (!pinned && keep > 0) nv = Math.min(now, Math.max(nv, keep));   /* 自動で戻す決めの数は残す */
         if (ctx.vstock) ctx.vstock[vk0] = nv;   /* ★高1：次の注文はこの後の数から引く（単品も） */
         if (nv !== now) { list.push({ model_id: x.mid, stock: nv }); pend.push({ at: nowIso, cc: o.cc, sn: String(o.sn), item_id: iid, model_id: x.mid, name: (x.cn || '').slice(0, 80), vn: (mname || x.vn || '').slice(0, 60), before: now, after: nv }); }
         res.push(iid + '#' + x.mid + ' ' + now + '→' + nv);
