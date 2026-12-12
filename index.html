@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261211-093812';
+  const APP_BUILD = '20261212-104220';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -3159,25 +3159,45 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     paintActual();
     if (afile) afile.addEventListener('change', async () => {
       const files = [...(afile.files || [])]; if (!files.length) return;
+      afile.disabled = true;
       try {
-        const cur = ((await sbGet('app_kv', 'select=v&k=eq.ai_actual')) || [])[0]; const v = (cur && cur.v) || {}; v.days = v.days || {}; v.files = v.files || [];
-        let added = 0, usdSum = 0;
+        const importedDays = {}, importedFiles = [], rejectedFiles = [];
         for (const f of files) {
-          const text = await f.text(); const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
-          const head = lines.shift().split(','); const ix = n => head.indexOf(n);
-          const iD = ix('usage_date_utc'), iM = ix('model'), iT = ix('token_type'), iC = ix('cost_usd');
-          if (iD < 0 || iM < 0 || iC < 0) { alert(f.name + '：Console のコスト CSV ではないようです（usage_date_utc / model / cost_usd の列が無い）'); continue; }
+          const rows = plCsvRows((await f.text()).replace(/^\uFEFF/, ''));
+          const head = (rows.shift() || []).map(cell => cell.trim());
+          const iD = head.indexOf('usage_date_utc'), iM = head.indexOf('model');
+          const iT = head.indexOf('token_type'), iC = head.indexOf('cost_usd');
+          if (!rows.length || iD < 0 || iM < 0 || iC < 0) { rejectedFiles.push(f.name); continue; }
           const fresh = {};
-          lines.forEach(l => { const c = l.split(','); const d = c[iD], m = c[iM], t = iT >= 0 ? (c[iT] || 'cost') : 'cost', u = Number(c[iC]) || 0; if (!/^\d{4}-\d{2}-\d{2}$/.test(d || '') || !m) return; const o = fresh[d] = fresh[d] || {}; const mm = o[m] = o[m] || {}; mm[t] = Math.round(((mm[t] || 0) + u) * 10000) / 10000; usdSum += u; });
-          Object.keys(fresh).forEach(d => { v.days[d] = fresh[d]; added++; });   /* CSV は日ごとの累計＝同じ日はまるごと置き換え */
-          v.files.push(f.name); if (v.files.length > 30) v.files = v.files.slice(-30);
+          const valid = rows.every(c => {
+            const day = (c[iD] || '').trim(), model = (c[iM] || '').trim();
+            const type = (c[iT] || '').trim() || 'cost', cost = (c[iC] || '').trim();
+            const amount = Number(cost), date = new Date(day + 'T00:00:00Z');
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(+date) ||
+                date.toISOString().slice(0, 10) !== day || !model || !cost || !Number.isFinite(amount)) return false;
+            const models = fresh[day] ||= Object.create(null);
+            const costs = models[model] ||= Object.create(null);
+            costs[type] = Math.round(((costs[type] || 0) + amount) * 10000) / 10000;
+            return true;
+          });
+          if (!valid) { rejectedFiles.push(f.name); continue; }
+          Object.assign(importedDays, fresh); // Console reports contain full daily totals.
+          importedFiles.push(f.name);
         }
+        if (rejectedFiles.length) alert(i18nText('取込対象外のCSV') + '\n' + rejectedFiles.join('\n'));
+        if (!importedFiles.length) return;
+        const cur = ((await sbGet('app_kv', 'select=v&k=eq.ai_actual')) || [])[0];
+        const v = (cur && cur.v) || {};
+        v.days = { ...(v.days || {}), ...importedDays };
+        v.files = [...(v.files || []), ...importedFiles].slice(-30);
         v.src = 'console_csv'; v.at = new Date().toISOString();
-        await sbUpsert('app_kv', [{ k: 'ai_actual', v, updated_at: new Date().toISOString() }]);
-        toast('🧾 Console の実績を読みました：' + added + '日ぶん・$' + usdSum.toFixed(2));
+        await sbUpsert('app_kv', [{ k: 'ai_actual', v, updated_at: v.at }]);
+        const usdSum = Object.values(importedDays).flatMap(models => Object.values(models))
+          .flatMap(costs => Object.values(costs)).reduce((sum, cost) => sum + cost, 0);
+        toast(i18nText('🧾 Console の実績を読みました') + ' ' + Object.keys(importedDays).length + ' ' + i18nText('日分') + ' · $' + usdSum.toFixed(2));
         paintActual();
       } catch (e) { alert('読めませんでした：' + String((e && e.message) || e)); }
-      afile.value = '';
+      finally { afile.value = ''; afile.disabled = false; }
     });
     const clr = wrap.querySelector('#ai-cost-clear');
     if (clr) clr.addEventListener('click', () => {
@@ -6740,6 +6760,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   //  ・全文（1万語超）を訳すのは非現実的なので、頻出する画面用語から埋める。辞書に無い語は日本語のまま残る＝壊れない
   //  ・既定はOFF。ONの時だけ動く（走査コストを普段は一切払わない）
   const I18N = {
+    '取込対象外のCSV': 'CSV files skipped',
+    '🧾 Console の実績を読みました': '🧾 Imported Console costs',
+    '日分': 'days',
+    'Claude Consoleの実費CSVは、有効な日付と金額を読み込めたときに保存時刻を更新します。': 'The Claude Console CSV import updates the last saved time when it imports valid cost data.',
     "Joomの商品・取得状況": "Joom products and sync status",
     "販売ポータル": "Sales Portal",
     "Joomの在庫割り当て": "Allocate stock to a Joom order",
@@ -35362,6 +35386,9 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-12', items: [
+      'Claude Consoleの実費CSVは、有効な日付と金額を読み込めたときに保存時刻を更新します。',
+    ] },
     { date: '2026-12-11', items: [
       '上部のモール切替から、すべて・Shopee・Joomを選べます。注文・仕入れ・出品・アカウントに反映します。',
       'Joomの注文行に仕入れ状況、到着予定、原価、梱包の状態を表示します。',
