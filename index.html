@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261212-163011';
+  const APP_BUILD = '20261212-172429';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6107,7 +6107,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const _stkKeyCache = new WeakMap(); let _stkQ = { q: null, k: '', ws: [] };
   function stkRowMatch(r, q) {   /* q は kwNorm 済みの字。今までの「そのまま含む」に、送り状の番号・仕入れ先の URL と番号・ゆれの鍵を足した */
     if (!q) return true;
-    const raw = kwNorm([r.item_id, r.sku, r.name, r.name_supplier, r.supplier, r.seller, r.bin, r.shopee_sn, r.tracking_no, r.supplier_url, r.supplier_order].map(x => x || '').join(' '));
+    const joomOrder = demoOn() ? '' : stockJoomOrderId(r);
+    const raw = kwNorm([r.item_id, r.sku, r.name, r.name_supplier, r.supplier, r.seller, r.bin, r.shopee_sn, joomOrder, r.tracking_no, r.supplier_url, r.supplier_order].map(x => x || '').join(' '));
     if (raw.includes(q)) return true;
     const qd = q.replace(/[\s\-ー－‐]/g, '');
     if (/^\d{8,}$/.test(qd) && [r.tracking_no, r.shopee_sn, r.supplier_order].some(x => String(x || '').replace(/\D/g, '').indexOf(qd) >= 0)) return true;   /* 送り状のバーコード（ハイフン・空白の違いを見ない） */
@@ -20371,13 +20372,28 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (m) return 'https://static.mercdn.net/item/detail/orig/photos/' + m[1] + '_1.jpg';
     return null;
   }
+  function stockJoomOrderId(row) {
+    return String(row?.joom_order_id || '').trim();
+  }
+  function stockJoomOrderLink(orderId) {
+    if (demoOn()) return 'Joom';
+    const label = 'Joom ' + esc(orderId);
+    const url = joomMerchantEntry('orders', orderId);
+    return url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+  }
   async function stockSave(itemId, patch) {
     if (!settings.sbSecret) { alert('このPCは書き込みキー未設定です（⚙️設定）'); return false; }
+    const cur = (stock.rows || []).find(r => r.item_id === itemId);
+    if (stockJoomOrderId(cur) && (patch.shopee_sn ||
+        ('status' in patch && patch.status !== cur.status) ||
+        ('sku' in patch && patch.sku !== cur.sku))) {
+      toast(joomLabel('Joom注文に割り当て済みの在庫です。', 'This stock is allocated to a Joom order.'));
+      return false;
+    }
     try {
       // ★Shopee注文SNを手で入れた＝その在庫は売れている。状態が「在庫保管中/入庫待ち」のままだと
       //   在庫数と資産が過大に出るので、同時に「販売済み」へ寄せる（🔗仕入れ自動マッチと同じ扱いに揃える）。
       if (patch.shopee_sn != null && String(patch.shopee_sn).trim()) {
-        const cur = (stock.rows || []).find(r => r.item_id === itemId);
         if (cur && (cur.status === '在庫保管中' || cur.status === '入庫待ち') && patch.status == null) {
           patch = Object.assign({}, patch, { status: '販売済み' });
           toast('🔗 注文に紐付けたので状態を「販売済み」にしました');
@@ -20428,6 +20444,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   async function stockPickOrder(itemId) {
     const row = (stock.rows || []).find(r => r.item_id === itemId);
     if (!row) return;
+    if (stockJoomOrderId(row)) {
+      toast(joomLabel('Joom注文に割り当て済みの在庫です。', 'This stock is allocated to a Joom order.'));
+      return;
+    }
     const wrap = document.createElement('div');
     wrap.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:9999;display:flex;align-items:center;justify-content:center';
     wrap.innerHTML = `<div class="tool-card" style="margin:0;max-width:760px;width:92%;max-height:82vh;overflow:auto;position:relative">
@@ -20503,18 +20523,23 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const q = kwNorm(wrap.querySelector('#ip-q').value).trim();
       const freeOnly = wrap.querySelector('#ip-free').checked;
       const list = inv.filter(r => {
-        if (freeOnly && r.shopee_sn) return false;
+        if (freeOnly && (r.shopee_sn || stockJoomOrderId(r))) return false;
         if (!q) return true;
         return kwNorm((r.name_supplier || '') + ' ' + (r.name || '') + ' ' + (r.sku || '') + ' ' + (r.item_id || '') + ' ' + (r.supplier || '')).includes(q);
       }).slice(0, 200);
       wrap.querySelector('#ip-list').innerHTML = list.length
         ? `<table class="pf-table"><tr><th>ItemID</th><th>商品名</th><th>仕入元</th><th style="text-align:right">仕入額</th><th>状態</th><th></th></tr>` +
-          list.map(r => `<tr><td style="font-size:10.5px;word-break:break-all">${esc(r.item_id)}</td>` +
+          list.map(r => {
+            const joomOrder = stockJoomOrderId(r);
+            const link = joomOrder ? stockJoomOrderLink(joomOrder) :
+              r.shopee_sn && `既に ${esc(r.shopee_sn)} に紐付き`;
+            const action = joomOrder ? '' : `<button class="smd-btn ip-pick" data-id="${esc(r.item_id)}" style="font-size:11px;padding:2px 8px">${r.shopee_sn && r.shopee_sn !== sn ? '付け替え' : '割り当て'}</button>`;
+            return `<tr><td style="font-size:10.5px;word-break:break-all">${esc(r.item_id)}</td>` +
             `<td style="font-size:11px">${nm(nmText(r), '300px')}</td>` +
             `<td style="font-size:11px">${esc(r.supplier || '')}</td>` +
             `<td style="text-align:right;font-size:11px">${r.price != null ? fmtJpy(r.price) : '<span class="smd-dim">未入力</span>'}</td>` +
-            `<td style="font-size:11px">${esc(r.status || '')}${r.shopee_sn ? `<br><span style="color:#e8710a;font-size:10px">既に ${esc(r.shopee_sn)} に紐付き</span>` : ''}</td>` +
-            `<td><button class="smd-btn ip-pick" data-id="${esc(r.item_id)}" style="font-size:11px;padding:2px 8px">${r.shopee_sn && r.shopee_sn !== sn ? '付け替え' : '割り当て'}</button></td></tr>`).join('') + `</table>`
+            `<td style="font-size:11px">${esc(r.status || '')}${link ? `<br><span style="color:#e8710a;font-size:10px">${link}</span>` : ''}</td><td>${action}</td></tr>`;
+          }).join('') + `</table>`
         : '<div class="smd-dim" style="font-size:12px;padding:8px 2px">該当する在庫がありません（絞り込みを緩めるか、チェックを外してください）</div>';
       wrap.querySelectorAll('.ip-pick').forEach(b => b.addEventListener('click', async () => {
         b.disabled = true;
@@ -20522,6 +20547,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         try {
           const it = inv.find(x => String(x.item_id) === b.dataset.id);
           if (!it) throw new Error('この在庫が見つかりません。在庫を読み直してください');
+          if (stockJoomOrderId(it)) throw new Error(joomLabel('Joom注文に割り当て済みの在庫です。', 'This stock is allocated to a Joom order.'));
           // 表示時の紐付けと一致する行だけ更新する。空文字とNULLは台帳に両方ある。
           const expected = it.shopee_sn == null ? 'is.null' : 'eq.' + encodeURIComponent(it.shopee_sn);
           const rows = await sbPatch('inventory', 'item_id=eq.' + encodeURIComponent(b.dataset.id) + '&shopee_sn=' + expected,
@@ -21993,7 +22019,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     // ★仕分けが必要＝注文に紐付いていないのに「販売済み」／紐付いているのに「在庫保管中」。
     //   帳簿と実物の在り処が食い違っている可能性がある分。押すと下の一覧がその条件で絞られる。
     const needFixOf = (r) => {
-      const linked = !!String(r.shopee_sn || '').trim(), st = String(r.status || '');
+      const linked = !!(String(r.shopee_sn || '').trim() || stockJoomOrderId(r)), st = String(r.status || '');
       return (st === '販売済み' && !linked) || (st === '在庫保管中' && linked);
     };
     const needFix = all.filter(needFixOf);
@@ -22058,7 +22084,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         purchased_at: r => invPurDate(r) || '',
         created_at: r => r.created_at || '',
         name: r => String(r.name_supplier || r.name || ''),
-        shopee_sn: r => String(r.shopee_sn || ''),
+        shopee_sn: r => demoOn() ? String(r.shopee_sn || '') : stockJoomOrderId(r) || String(r.shopee_sn || ''),
         sku: r => String(r.sku || ''),
         supplier: r => String(r.supplier || ''),
         seller: r => String(r.seller || r.supplier_seller || ''),
@@ -22285,7 +22311,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           S('item_id', 'ItemID', '', 'stkfix-3') + '<th class="stkfix stkfix-4">QR</th>' +
           S('purchased_at', '仕入日時', '', 'stkfix-5') + S('created_at', '追加日時', '', 'stkfix-6') +
           S('name', '商品名', '', 'stkfix-7') + S('hw', 'ハード', '商品名から自動判定。セルで手直しできます') + S('cat', 'カテゴリ', '商品名から自動判定。セルで手直しできます') +
-          S('shopee_sn', 'Shopee注文') + S('sku', 'SKU') + S('supplier', '仕入元') +
+          S('shopee_sn', joomLabel('注文番号', 'Order ID')) + S('sku', 'SKU') + S('supplier', '仕入元') +
           S('seller', 'セラー名') + S('price', '仕入額') + S('condition', 'コンディション') + S('status', '状態') +
           S('tak', '棚卸', '現物を数えた結果。✓あり／✗なし。状態(在庫保管中/販売済み)とは別の記録です') +
           S('buy_status', '仕入状況') + S('delivery', '配送', '仕入元→自宅の配送状況（メルカリはuserscript連携）') +
@@ -22294,12 +22320,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       shown.map(r => {
         const img = stockImg(r);
         const di = `data-id="${esc(r.item_id)}"`;
+        const joomOrder = stockJoomOrderId(r);
+        const joomLocked = joomOrder ? ' disabled' : '';
         return '<tr>' +
         `<td class="stkfix stkfix-1"><input type="checkbox" class="stk-sel" ${di}${stock.sel.has(r.item_id) ? ' checked' : ''}></td>` +
         `<td class="stkfix stkfix-2">${itemPhHtml(img, 34)}</td>` +   /* ★2026-11-07 写真が無い時も灰色の箱（行の高さを崩さない）・拡大（zimg） */
         `<td class="stkfix stkfix-3" style="font-size:11px;white-space:nowrap">${(() => { const o = stkOrigin(r); return o === 'auto' ? '<span title="Gmailから自動登録" style="background:#e7f5ea;color:#1a7f37;font-size:10.5px;padding:1px 4px;border-radius:4px;margin-right:3px">自動</span>' : o === 'sheet' ? '<span title="スプシ(InventoryItem)由来" style="background:#eeeeee;color:#777;font-size:10.5px;padding:1px 4px;border-radius:4px;margin-right:3px">シート</span>' : ''; })()}` +
           `<input class="li stk-itemid" ${di} value="${esc(r.item_id || '')}" title="ItemID（編集可。印刷済みQRラベルがある場合は貼り替えが必要）" style="width:150px;font-size:10.5px;padding:2px 4px;color:#7a6ba7">` +
-          `<button class="stk-split" ${di} title="まとめ仕入れを枝番で分割（仕入額を均等割り）" style="border:none;background:none;cursor:pointer;font-size:12px;padding:0 3px;vertical-align:middle">✂</button></td>` +
+          `<button class="stk-split" ${di}${joomLocked} title="まとめ仕入れを枝番で分割（仕入額を均等割り）" style="border:none;background:none;cursor:pointer;font-size:12px;padding:0 3px;vertical-align:middle">✂</button></td>` +
         `<td class="stkfix stkfix-4"><img class="stk-qr" src="https://api.qrserver.com/v1/create-qr-code/?size=54x54&margin=0&data=${encodeURIComponent(r.item_id || '')}" data-id="${esc(r.item_id || '')}" title="クリックで拡大（スキャン/印刷用）" style="width:40px;height:40px;cursor:zoom-in" loading="lazy"></td>` +
         `<td class="stkfix stkfix-5" style="font-size:11px;white-space:nowrap;min-width:96px" title="仕入日時（日本時間。メール登録分は時刻あり／シート由来は日付のみ）">${r.purchase_ts ? esc(jstDateTime(r.purchase_ts)) : esc(gvizDate(r.purchase_date) || '')}</td>` +
         `<td class="stkfix stkfix-6" style="font-size:11px;white-space:nowrap;min-width:96px;color:#9a8fb5" title="ポータル追加日時（日本時間）">${esc(jstDateTime(r.created_at))}</td>` +
@@ -22310,9 +22338,11 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         `<td style="white-space:nowrap"><select class="li stk-cat" ${di} title="カテゴリ。空欄は商品名から自動判定。選ぶと手動で固定されます" style="padding:3px;font-size:11px;width:88px;${invCatManual(r) ? '' : 'color:#8a8f98'}">` +
           `<option value=""${invCatManual(r) ? '' : ' selected'}>${invCatAuto(invName(r)) ? '自動: ' + invCatAuto(invName(r)) : '自動: —'}</option>` +
           CAT_LIST.map(h => `<option${invCatManual(r) && invCat(r) === h ? ' selected' : ''}>${h}</option>`).join('') + `</select></td>` +
-        `<td style="white-space:nowrap"><input class="li stk-sn" ${di} value="${esc(r.shopee_sn || '')}" placeholder="Shopee注文SN" title="この在庫を当てるShopee注文SN（入力で利益ページに転記＝紐付け）" style="width:calc(100% - 26px);min-width:110px;font-size:11px;padding:2px 4px">` +
-          `<button class="stk-ordpick" ${di} title="注文を一覧から選んで割り当てる（SNを手打ちしなくてよい）" style="border:1px solid #cdd3db;background:#fff;border-radius:6px;cursor:pointer;font-size:11px;padding:1px 4px;margin-left:2px">🔎</button></td>` +
-        `<td><input class="li stk-sku" ${di} value="${esc(r.sku || '')}" placeholder="—" title="SKU（編集可）" style="width:100%;min-width:90px;font-size:11px;padding:2px 4px"></td>` +
+        `<td style="white-space:nowrap">` +
+          (joomOrder ? stockJoomOrderLink(joomOrder) :
+            `<input class="li stk-sn" ${di} value="${esc(r.shopee_sn || '')}" placeholder="Shopee注文SN" title="この在庫を当てるShopee注文SN（入力で利益ページに転記＝紐付け）" style="width:calc(100% - 26px);min-width:110px;font-size:11px;padding:2px 4px">` +
+            `<button class="stk-ordpick" ${di} title="注文を一覧から選んで割り当てる（SNを手打ちしなくてよい）" style="border:1px solid #cdd3db;background:#fff;border-radius:6px;cursor:pointer;font-size:11px;padding:1px 4px;margin-left:2px">🔎</button>`) + '</td>' +
+        `<td><input class="li stk-sku" ${di}${joomLocked} value="${esc(r.sku || '')}" placeholder="—" title="SKU" style="width:100%;min-width:90px;font-size:11px;padding:2px 4px"></td>` +
         `<td style="white-space:nowrap"><select class="li stk-sup" ${di} style="padding:3px;font-size:11px;width:104px">` +
           `<option value="" ${!r.supplier ? 'selected' : ''}></option>` +
           SUPPLIERS.map(s => `<option ${s === r.supplier ? 'selected' : ''}>${s}</option>`).join('') +
@@ -22326,7 +22356,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           CONDITIONS.map(c => `<option ${c === r.condition ? 'selected' : ''}>${c}</option>`).join('') +
           (r.condition && !CONDITIONS.includes(r.condition) ? `<option selected>${esc(r.condition)}</option>` : '') +
           `</select></td>` +
-        `<td><select class="li stk-st" ${di} style="padding:3px;font-size:11px;width:100px">${STOCK_STATUS.map(s => `<option ${s === r.status ? 'selected' : ''}>${s}</option>`).join('')}${STOCK_STATUS.includes(r.status) ? '' : `<option selected>${esc(r.status || '')}</option>`}</select></td>` +
+        `<td><select class="li stk-st" ${di}${joomLocked} style="padding:3px;font-size:11px;width:100px">${STOCK_STATUS.map(s => `<option ${s === r.status ? 'selected' : ''}>${s}</option>`).join('')}${STOCK_STATUS.includes(r.status) ? '' : `<option selected>${esc(r.status || '')}</option>`}</select></td>` +
         `<td style="white-space:nowrap">${(() => { const t = takOf(r.item_id);
             const b = (k, l, col) => `<button class="stk-tak" ${di} data-k="${k}" title="${k === 'ok' ? '現物を確認した' : '探したが無かった'}" style="border:1px solid ${t === k ? col : '#cdd3db'};background:${t === k ? col : '#fff'};color:${t === k ? '#fff' : col};border-radius:6px;cursor:pointer;font-size:11px;padding:1px 7px;font-weight:${t === k ? '700' : '400'}">${l}</button>`;
             return b('ok', '✓あり', '#1a7f37') + ' ' + b('ng', '✗なし', '#d93025'); })()}</td>` +
@@ -40501,6 +40531,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     if (!settings.sbSecret) { alert('このPCは書き込みキー未設定です（⚙️設定）'); return; }
     const r = stock.rows.find(x => x.item_id === id);
     if (!r) return;
+    if (stockJoomOrderId(r)) {
+      toast(joomLabel('Joom注文に割り当て済みの在庫は分割できません。', 'Stock allocated to a Joom order cannot be split.'));
+      return;
+    }
     const total = r.price || 0;
     // ★在庫の `name` は【ほぼ空】。実体は `name_supplier`（記録済みの地雷）。
     //   ここだけ name_supplier を見ておらず、**商品名でなく ITM-… のIDを見せて**いた。
