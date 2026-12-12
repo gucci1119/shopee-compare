@@ -14,10 +14,16 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 API_ORIGIN = "https://api-merchant.joom.com"
 PAGE_LIMIT = 1000
 RESPONSE_LIMIT = 10 * 1024 * 1024
+PRODUCT_PAGE_SIZE = 250
+STANDARD_PRODUCT_PAGE_SIZE = 100
 FULFILLABLE_ORDER_STATUSES = ("approved", "fulfilledOnline")
 
 
 class JoomReadError(Exception):
+    pass
+
+
+class JoomPageTooLarge(JoomReadError):
     pass
 
 
@@ -56,13 +62,13 @@ def read_products(store_id, access_token, *, updated_from=None, opener=None):
     if not store_id or not access_token:
         raise JoomReadError("Joom store ID and access token are required.")
     path = "/api/v3/products/multi"
-    url = API_ORIGIN + path
+    params = {}
     if updated_from is not None:
         _parse_time(updated_from)
-        url += "?" + urlencode({"updatedFrom": updated_from})
+        params["updatedFrom"] = updated_from
 
     products = {}
-    for product in _iter_items(url, path, access_token, opener, "product", lambda item: _product_summary(item, store_id)):
+    for product in _read_product_pages(path, params, access_token, opener, "product", lambda item: _product_summary(item, store_id)):
         product_id = product["product_id"]
         previous = products.get(product_id)
         if previous is None or _parse_time(product["updated_at"]) >= _parse_time(previous["updated_at"]):
@@ -75,11 +81,21 @@ def read_product_diagnostics(store_id, access_token, *, opener=None):
     if not store_id or not access_token:
         raise JoomReadError("Joom store ID and access token are required.")
     path = "/api/v3/products/diagnoses/multi"
-    url = API_ORIGIN + path + "?" + urlencode({"locale": "en-US", "limit": 100})
-    return dict(_iter_items(
-        url, path, access_token, opener, "product diagnostics",
+    return dict(_read_product_pages(
+        path, {"locale": "en-US"}, access_token, opener, "product diagnostics",
         lambda item: _product_diagnostics(item, store_id),
     ))
+
+
+def _read_product_pages(path, params, access_token, opener, resource, transform):
+    def read_at_limit(limit):
+        url = API_ORIGIN + path + "?" + urlencode({**params, "limit": limit})
+        return list(_iter_items(url, path, access_token, opener, resource, transform))
+
+    try:
+        return read_at_limit(PRODUCT_PAGE_SIZE)
+    except JoomPageTooLarge:
+        return read_at_limit(STANDARD_PRODUCT_PAGE_SIZE)
 
 
 def _fetch_order_resource(path, order_id, access_token, opener, mime):
@@ -160,7 +176,7 @@ def _iter_items(url, path, access_token, opener, resource, transform):
             with opener.open(request, timeout=20) as response:
                 content = response.read(RESPONSE_LIMIT + 1)
             if len(content) > RESPONSE_LIMIT:
-                raise JoomReadError(f"Joom {resource} page exceeds the response size limit.")
+                raise JoomPageTooLarge(f"Joom {resource} page exceeds the response size limit.")
             page = json.loads(content)
             if page.get("error"):
                 raise JoomReadError(f"Joom rejected the {resource} request.")

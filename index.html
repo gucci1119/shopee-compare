@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-051200';
+  const APP_BUILD = '20261213-054300';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -17800,6 +17800,17 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const joomProductFields = [...document.querySelectorAll('[data-joom-products]')];
   const joomProductViews = new WeakMap();
   const JOOM_PRODUCT_PAGE_SIZE = 50;
+  const JOOM_PRODUCT_STATES = {
+    '': ['すべての状態', 'All statuses'],
+    rejected: ['差し戻し', 'Rejected'],
+    pending: ['審査中', 'Under review'],
+    active: ['有効', 'Active'],
+    warning: ['警告あり', 'Warning'],
+    disabledByJoom: ['Joomが停止', 'Disabled by Joom'],
+    disabledByMerchant: ['販売者が停止', 'Disabled by merchant'],
+    locked: ['ロック中', 'Locked'],
+    archived: ['アーカイブ済み', 'Archived']
+  };
   const joomHealth = document.querySelector('[data-joom-health]');
   const paintJoomStatus = text => joomStatusFields.forEach(field => { field.textContent = text; });
 
@@ -18353,12 +18364,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
 
   function renderJoomProductPage(view) {
-    const { table, search, previous, next, count, products, diagnostics, expanded } = view;
+    const { table, search, stateFilter, previous, next, count, products, diagnostics, expanded } = view;
     const normalize = value => String(value || '').normalize('NFKC').toLowerCase();
     const query = normalize(search.value).trim();
-    const matching = query ? products.filter(item =>
-      normalize(item.name).includes(query) || normalize(item.product_sku).includes(query) ||
-      (Array.isArray(item.variants) && item.variants.some(variant => normalize(variant.sku).includes(query)))
+    const selectedState = stateFilter.value;
+    const matching = query || selectedState ? products.filter(item =>
+      (!selectedState || item.status === selectedState) &&
+      (!query || normalize(item.name).includes(query) || normalize(item.product_sku).includes(query) ||
+        (Array.isArray(item.variants) && item.variants.some(variant => normalize(variant.sku).includes(query))))
     ) : products;
     const pages = Math.max(1, Math.ceil(matching.length / JOOM_PRODUCT_PAGE_SIZE));
     view.page = Math.min(Math.max(view.page, 1), pages);
@@ -18375,7 +18388,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if (details.open) expanded.add(details.dataset.joomVariantProduct);
       else expanded.delete(details.dataset.joomVariantProduct);
     }
-    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('販売', 'Availability'), joomLabel('Joomの診断', 'Joom diagnostics')];
+    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('購入可否', 'Availability'), joomLabel('Joomの診断', 'Joom diagnostics')];
     table.innerHTML = shown.length ? '<div style="overflow:auto"><table><thead><tr>' +
       headings.map(heading => '<th scope="col">' + esc(heading) + '</th>').join('') +
       '</tr></thead><tbody>' + shown.map(item => {
@@ -18384,7 +18397,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           esc(joomLabel('Joomで編集', 'Edit in Joom')) + ' ↗</a>' : '';
         return '<tr><td>' + esc(item.name) + productLink + '</td><td>' + esc(item.product_sku) +
           renderJoomProductVariants(item) + '</td>' + [
-            item.status, item.purchasable ? joomLabel('販売中', 'On sale') : joomLabel('未公開', 'Offline')
+            Object.hasOwn(JOOM_PRODUCT_STATES, item.status) && item.status ? joomLabel(...JOOM_PRODUCT_STATES[item.status]) : (item.status || '—'),
+            item.purchasable ? joomLabel('購入可', 'Available') : joomLabel('購入不可', 'Unavailable')
           ].map(cell => '<td>' + esc(cell) + '</td>').join('') + '<td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '';
     for (const details of table.querySelectorAll('[data-joom-variant-product]')) {
@@ -18406,28 +18420,34 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const diagnosticTime = diagnostics && joomReadTime(diagnostics);
     const diagnosticStatus = diagnostics?.error ? joomLabel('Joomの診断を取得できませんでした', 'Could not refresh Joom diagnostics')
       : diagnosticTime && joomLabel('診断取得 ', 'Diagnostics fetched ') + diagnosticTime;
+    const stateCounts = new Map();
+    for (const item of products.products) stateCounts.set(item.status, (stateCounts.get(item.status) || 0) + 1);
     joomProductFields.forEach(field => {
       let view = joomProductViews.get(field);
       if (!view) {
         field.innerHTML = '<div class="smd-dim" data-summary></div><div class="smd-toolbar" data-controls>' +
-          '<input type="search" data-search><button type="button" class="smd-btn" data-previous></button>' +
+          '<input type="search" data-search><select data-product-state></select>' +
+          '<button type="button" class="smd-btn" data-previous></button>' +
           '<button type="button" class="smd-btn" data-next></button><span class="smd-dim" role="status" data-count></span></div>' +
           '<div data-table></div>';
         view = {
           summary: field.querySelector('[data-summary]'), controls: field.querySelector('[data-controls]'),
           table: field.querySelector('[data-table]'), search: field.querySelector('[data-search]'),
+          stateFilter: field.querySelector('[data-product-state]'),
           previous: field.querySelector('[data-previous]'), next: field.querySelector('[data-next]'),
           count: field.querySelector('[data-count]'), page: 1, expanded: new Set()
         };
         joomProductViews.set(field, view);
-        const applySearch = () => {
+        view.stateFilter.replaceChildren(...Object.keys(JOOM_PRODUCT_STATES).map(status => new Option('', status)));
+        const applyFilters = () => {
           view.page = 1;
           renderJoomProductPage(view);
         };
         view.search.addEventListener('input', event => {
-          if (!event.isComposing) applySearch();
+          if (!event.isComposing) applyFilters();
         });
-        view.search.addEventListener('compositionend', applySearch);
+        view.search.addEventListener('compositionend', applyFilters);
+        view.stateFilter.addEventListener('change', applyFilters);
         view.previous.addEventListener('click', () => { view.page--; renderJoomProductPage(view); });
         view.next.addEventListener('click', () => { view.page++; renderJoomProductPage(view); });
       }
@@ -18437,6 +18457,11 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       view.controls.style.display = view.products.length ? '' : 'none';
       view.search.placeholder = joomLabel('商品名・SKUで検索', 'Search products or SKUs');
       view.search.setAttribute('aria-label', view.search.placeholder);
+      view.stateFilter.setAttribute('aria-label', joomLabel('Joomの状態で絞り込む', 'Filter by Joom status'));
+      for (const option of view.stateFilter.options) {
+        const total = option.value ? stateCounts.get(option.value) || 0 : view.products.length;
+        option.textContent = joomLabel(...JOOM_PRODUCT_STATES[option.value]) + ' (' + total.toLocaleString() + ')';
+      }
       view.previous.textContent = joomLabel('前のページ', 'Previous page');
       view.next.textContent = joomLabel('次のページ', 'Next page');
       renderJoomProductPage(view);
@@ -35496,11 +35521,13 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-13', items: [
+      'Joomの商品一覧で差し戻し・審査中などの状態ごとに絞り込めます。各状態の件数と購入可否を表示します。',
       'Joomの商品一覧は1ページ50件表示。商品名、商品SKU、バリエーションSKUで検索できます。',
       '定期転記は為替の結果も記録します。為替だけが未完了の時は、同じ回に済んだ入金と画像の転記を繰り返しません。',
       '値付けの見直しで、移し先のカタログがあっても単品を選べます。元の明細が在庫0なら、単品を在庫0・非公開で作成します。',
       'VNは上限価格でも粗利が0円以下の商品に「在庫0で残す」を表示します。操作してもカタログや受注済みの注文は残ります。',
     ], itemsEn: [
+      'Filter Joom products by review status to see rejected or pending products, and check availability separately.',
       'The Joom catalog shows 50 products per page and supports searching by product name, product SKU, or variant SKU.',
       'Scheduled transfers record the exchange rate result as well. A pending exchange rate leaves the completed payout and image steps recorded.',
       'Repricing offers standalone listings even when matching catalogs exist. A zero-stock variation becomes a new unlisted zero-stock item.',
