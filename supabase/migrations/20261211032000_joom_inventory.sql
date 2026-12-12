@@ -59,6 +59,27 @@ create trigger preserve_joom_sale_on_tracking_update
   when (old.joom_order_id is not null and new.status = '在庫保管中')
   execute function public.preserve_joom_sale_on_tracking_update();
 
+-- A stock split can run from a browser snapshot older than the Joom allocation.
+create function public.prevent_delete_of_allocated_joom_stock()
+returns trigger
+language plpgsql
+security invoker
+set search_path = ''
+as $function$
+begin
+  raise exception 'Inventory is allocated to a Joom order'
+    using errcode = '23514';
+end;
+$function$;
+
+revoke all on function public.prevent_delete_of_allocated_joom_stock() from public, anon, authenticated;
+
+create trigger prevent_delete_of_allocated_joom_stock
+  before delete on public.inventory
+  for each row
+  when (old.joom_order_id is not null)
+  execute function public.prevent_delete_of_allocated_joom_stock();
+
 create function public.claim_joom_inventory(
   p_store_id text,
   p_order_id text,
