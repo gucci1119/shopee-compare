@@ -43,7 +43,8 @@ class StoreSnapshot:
         self.vault = directory / "credentials.dpapi"
         self.database = directory / "orders.sqlite3"
         self.store_id = store_id
-        self.lock = Lock()
+        self.credentials_lock = Lock()
+        self.snapshot_lock = Lock()
         self.next_read = 0
         self.next_shipping_window_read = 0
         self.last_orders = {"last_success_at": None, "orders": []}
@@ -69,7 +70,7 @@ class StoreSnapshot:
         if data["store_id"] != self.store_id:
             raise JoomLabelUnavailable("Order belongs to another store.")
         order_id = data["order_id"]
-        with self.lock:
+        with self.credentials_lock:
             access_token = self._access_token()
         return read_shipping_label(self.store_id, order_id, access_token)
 
@@ -78,7 +79,7 @@ class StoreSnapshot:
             raise ValueError("Invalid stock check request")
         if data["store_id"] != self.store_id:
             raise LookupError("Order belongs to another store.")
-        with self.lock:
+        with self.credentials_lock:
             access_token = self._access_token()
         return read_order_for_allocation(self.store_id, data["order_id"], access_token)
 
@@ -87,7 +88,7 @@ class StoreSnapshot:
             if monotonic() < self.next_diagnostics_read:
                 return self.last_diagnostics
             try:
-                with self.lock:
+                with self.credentials_lock:
                     access_token = self._access_token()
                 findings = read_product_diagnostics(self.store_id, access_token)
             except (JoomOAuthError, JoomReadError, OSError, ValueError, KeyError, TypeError):
@@ -103,12 +104,13 @@ class StoreSnapshot:
             return self.last_diagnostics
 
     def snapshot(self):
-        with self.lock:
+        with self.snapshot_lock:
             if self.result is not None and monotonic() < self.next_read:
                 return self.result
 
             try:
-                token = self._access_token()
+                with self.credentials_lock:
+                    token = self._access_token()
                 auth_status = "authorized"
             except FileNotFoundError:
                 token = None
