@@ -28,9 +28,10 @@ as $function$
 declare
   tracking_fields constant text[] := array[
     'status', 'edited_at', 'delivery_synced_at', 'delivery_status',
-    'delivery_place', 'delivery_eta', 'delivery_history'
+    'delivery_place', 'delivery_eta', 'delivery_history', 'row_updated_at'
   ];
 begin
+  -- The existing inventory timestamp trigger also sets row_updated_at.
   -- Automatic receipt sets both timestamps to the same value. Keep other
   -- inventory edits subject to the one-market-order constraint below the trigger.
   if new.delivery_synced_at is not null and new.edited_at = new.delivery_synced_at and
