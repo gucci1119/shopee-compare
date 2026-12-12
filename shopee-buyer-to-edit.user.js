@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.1
+// @version      1.1.2
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページとSeller Centerの商品編集ページを同じ商品で往復する。
@@ -31,7 +31,7 @@
    - 1.0.1（11/13 00 事業本部）：第3店舗（TW・SG・MY・PH・TH。BR・VN には無い）の店番号を足した＝shop3/publish_product.py の S3・ledger.jsonl の shop_id と同じ。 */
 (function () {
     'use strict';
-    const VER = '1.1.1';
+    const VER = '1.1.2';
     /* 国ごとの Seller Center（ポータルの REGIONS と同じ。VN は banhang） */
     const SC_HOST = {
         'shopee.ph': 'seller.shopee.ph', 'shopee.sg': 'seller.shopee.sg', 'shopee.com.my': 'seller.shopee.com.my',
@@ -116,7 +116,45 @@
         button.style.marginLeft = '';
         document.body.appendChild(button);
     }
-    /* Shopee は画面を作り直しても URL だけ変わることがある＝1.5秒ごとに見直す（読むだけ・軽い） */
-    setInterval(() => { try { place(); } catch (_) {} }, 1500);
-    try { place(); } catch (_) {}
+    const anchorSelector = sellerSite ? '.eds-breadcrumb, h1' : 'h1';
+    const changedSelector = `${anchorSelector}, #${BTN_ID}`;
+    let queued = false;
+    function schedulePlacement() {
+        if (queued) return;
+        queued = true;
+        queueMicrotask(() => {
+            queued = false;
+            try { place(); } catch (error) {
+                console.warn('[Shopee 商品ページリンク]', error);
+            }
+        });
+    }
+
+    // 同一タブの商品移動と、あとから追加・差し替えられるヘッダーに追従する。
+    if (window.navigation && 'oncurrententrychange' in window.navigation) {
+        window.navigation.addEventListener('currententrychange', schedulePlacement);
+    } else {
+        setInterval(schedulePlacement, 1500);
+    }
+    const observer = new MutationObserver(records => {
+        const ids = readIds();
+        if (!ids || !OWN_SHOPS[buyerSite].includes(ids.shop)) return;
+        for (const record of records) {
+            const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+            if (element?.closest(anchorSelector)) {
+                schedulePlacement();
+                return;
+            }
+            for (const node of [...record.addedNodes, ...record.removedNodes]) {
+                if (node.nodeType === Node.ELEMENT_NODE && (node.matches(changedSelector) || node.querySelector(changedSelector))) {
+                    schedulePlacement();
+                    return;
+                }
+            }
+        }
+    });
+    observer.observe(document.documentElement, {
+        subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['href'],
+    });
+    schedulePlacement();
 })();
