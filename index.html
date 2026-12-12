@@ -2132,7 +2132,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261212-104220';
+  const APP_BUILD = '20261212-153628';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -11093,6 +11093,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "3店舗目など本店・2店舗目以外の注文": "Orders from shops other than the main and second shop (e.g. third shop)",   /* ★2026-11-27 05 */
     "タイトルの保存を確認できませんでした": "Could not verify that the title was saved",
     "画像転記 一部未確認": "Image transfer partially unverified",
+    "画像の更新対象はありません": "There are no product images to update",
+    "対象の注文データを確認できませんでした": "Could not verify the orders for this update",
     "2店舗目の表に書けなかった分": "Could not write to the second-shop sheet",   /* ★2026-11-27 05 */
     "2店舗目の送信に失敗": "Sending second-shop images failed",   /* ★2026-11-27 05 */
     "件は利益管理表に表が無いので「未マッチ」に入っています": " have no sheet in the profit table, so they are counted as unmatched",   /* ★2026-11-27 05 */
@@ -12162,6 +12164,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     [/^選択した (\d+)件を「在庫保管中」に一括受取します。$/, 'Receive the $1 selected item(s) into "In stock" in one go.'],
     // 到着済＋到着済見込み ${targets.length}件をまとめて「在庫保管中」にします。
     [/^到着済＋到着済見込み (\d+)件をまとめて「在庫保管中」にします。$/, 'Move the $1 arrived and likely-arrived item(s) to "In stock" in one go.'],
+    [/^画像がない注文 (\d+)件は転記していません$/, 'Skipped $1 order(s) without product images'],
     // -------------------------------------------------- 無在庫の紐付け実行（公式API）
     // ${link.cc}… のShopee出品を公式APIで【${label}】にします。よろしいですか？  ← label は 在庫0 / 取り下げ の2値
     [/^(.+) のShopee出品を公式APIで【在庫0】にします。よろしいですか？$/, 'Set the Shopee listing for $1 to stock 0 via the official API. Continue?'],
@@ -35387,6 +35390,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-12', items: [
+      '商品画像の更新対象が0件のときは「対象なし」として記録します。',
       'Claude Consoleの実費CSVは、有効な日付と金額を読み込めたときに保存時刻を更新します。',
     ] },
     { date: '2026-12-11', items: [
@@ -70810,14 +70814,18 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         toolBusy = null;
         return 'partial';
       }
-      if (!orderCount && countries && !imgSkipOrd && !imgOneLeft.length && !unknownShop) {
-        st.textContent = '画像の更新対象はありません';
+      if (!orderCount && imgByCc && !imgSkipOrd && !imgOneLeft.length && !unknownShop) {
+        const note = '画像の更新対象はありません';
+        st.textContent = note;
+        try { depRunsSave(depRecordRow('画像', activeSheetPlan(), note)); renderDepRuns(); } catch (_) {}
         btn.disabled = false;
         toolBusy = null;
         return 'empty';
       }
       if (!orderCount && unknownShop) throw new Error('店舗を確認できない注文 ' + unknownShop + '件の画像を保留しています');
-      if (!orderCount) throw new Error(imgOneLeft.length ? ('対象0件（まとめ買いで画像のある明細が1つだけの注文 ' + imgOneLeft.length + '件は送っていません: ' + imgOneLeft.slice(0, 8).join(' ') + '）') : '対象0件（選んだ日付に注文がありません）');
+      if (!orderCount && imgOneLeft.length) throw new Error('対象0件（まとめ買いで画像のある明細が1つだけの注文 ' + imgOneLeft.length + '件は送っていません: ' + imgOneLeft.slice(0, 8).join(' ') + '）');
+      if (!orderCount && imgSkipOrd) throw new Error('画像がない注文 ' + imgSkipOrd + '件は転記していません');
+      if (!orderCount) throw new Error('対象の注文データを確認できませんでした');
       planImg = activeSheetPlan();
       if (planImg.missingCur) throw new Error('今月（' + planImg.cur + '）のシートIDが未登録です。⚙️設定の「YYYY-MM: ID」に追加してください。\n※このまま実行すると先月のシートに書いてしまうので止めました。');
       const sidsImg = planImg.list.map(x => x.id);
