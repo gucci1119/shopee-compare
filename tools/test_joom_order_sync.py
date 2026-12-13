@@ -51,5 +51,41 @@ class WarehouseDispatchTest(unittest.TestCase):
             self.assertTrue(sync(later_seller_order)["fulfillment_allowed"])
 
 
+class OpenOrderReconciliationTest(unittest.TestCase):
+    def test_periodic_read_finds_first_order_missing_from_incremental_feed(self):
+        store = "store-test"
+        late_orders = []
+        order = {
+            "store_id": store,
+            "order_id": "first-order",
+            "updated_at": "2026-12-12T18:00:00+00:00",
+            "status": "approved",
+            "fulfillment_allowed": True,
+        }
+
+        def read_orders(_store, _token, *, updated_from=None, opener=None):
+            return list(late_orders) if updated_from is None else []
+
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "orders.sqlite"
+            with patch.object(joom_order_sync, "read_orders", side_effect=read_orders) as fetch:
+                joom_order_sync.sync_orders(database, store, "test-only", refresh_shipping_windows=True)
+                fetch.assert_called_once()
+                self.assertIsNone(fetch.call_args.kwargs["updated_from"])
+
+                late_orders.append(order)
+                fetch.reset_mock()
+                joom_order_sync.sync_orders(database, store, "test-only")
+                fetch.assert_called_once()
+                self.assertIsNotNone(fetch.call_args.kwargs["updated_from"])
+                self.assertEqual(joom_order_sync.read_order_snapshot(database, store)["orders"], [])
+
+                fetch.reset_mock()
+                result = joom_order_sync.sync_orders(database, store, "test-only", refresh_shipping_windows=True)
+                self.assertEqual(result["fetched"], 1)
+                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(joom_order_sync.read_order_snapshot(database, store)["orders"], [order])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -41,14 +41,10 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
         ).fetchone()
         started = datetime.now(timezone.utc)
         updated_from = (datetime.fromisoformat(row[0]) - SYNC_OVERLAP).isoformat() if row else None
-        # Remaining hours can change even when the order's update timestamp does not.
-        has_open_order = updated_from is not None and refresh_shipping_windows and connection.execute("""
-            SELECT 1 FROM joom_orders WHERE store_id = ?
-              AND json_extract(summary, '$.fulfillment_allowed') = 1
-              AND json_extract(summary, '$.status') IN ('approved', 'fulfilledOnline')
-            LIMIT 1
-        """, (store_id,)).fetchone()
-        if not has_open_order:
+        # Reconcile unfulfilled orders periodically, even with an empty local store.
+        # A first order can be absent from the incremental feed, and remaining hours
+        # can also change without an update to the order timestamp.
+        if updated_from is None or not refresh_shipping_windows:
             orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
         else:
             with ThreadPoolExecutor(max_workers=1) as pool:
