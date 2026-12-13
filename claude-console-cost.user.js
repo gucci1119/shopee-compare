@@ -2,7 +2,7 @@
 // @name         Claude Console Cost → Shopee OS
 // @name:ja      【Claude Console】💴 コスト（本当の請求）を取り込む（→ポータル・自動）
 // @namespace    https://gucci1119.github.io/shopee-compare/
-// @version      0.2.8
+// @version      0.2.9
 // @updateURL    https://gucci1119.github.io/shopee-compare/claude-console-cost.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/claude-console-cost.user.js
 // @description  platform.claude.com のコスト画面で「エクスポート」を自動で押し、CSV の中身（ダウンロードはしない）を日×モデル×種別の USD にして Shopee OS（GAS ai_actual_ingest）へ送る。6時間ごとに自動で読み直し、未取込の前月分も保存を確認する。
@@ -16,7 +16,7 @@
   const smdIk_ = () => { try { return localStorage.getItem('smd_ingest_key') || ''; } catch (_) { return ''; } };
   /* 鍵を入れるリンク（Drive の「取り込みの鍵を入れる.html」）から来た時は、URL の #smd_ik=… をこのサイトの localStorage に置いて、URL から消す */
   try { const _m = String(location.hash || '').match(/smd_ik=([A-Za-z0-9_-]{24,80})/); if (_m) { localStorage.setItem('smd_ingest_key', _m[1]); history.replaceState(null, '', location.pathname + location.search); } } catch (_) {}
-  const VER = '0.2.8';
+  const VER = '0.2.9';
   const GAS = 'https://script.google.com/macros/s/AKfycbwbCbQpW0ZrsnWQ4WMX5FXDinIEd8DkVwikbFSjxbkss2NFl72dhZoiLJt-mqUEBLG7yA/exec';
   const log = (...a) => { try { console.log('[console-cost]', ...a); } catch (_) {} };
   function badge(t) { try { let b = document.getElementById('cc-badge'); if (!b) { b = document.createElement('div'); b.id = 'cc-badge'; b.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#111;color:#fff;font:11px/1.4 -apple-system,sans-serif;padding:4px 9px;border-radius:8px;opacity:.85;max-width:60vw'; (document.body || document.documentElement).appendChild(b); } b.textContent = t; } catch (_) {} }
@@ -82,10 +82,47 @@
   const oclick = HTMLAnchorElement.prototype.click;
   HTMLAnchorElement.prototype.click = function () { try { const h = String(this.href || ''); if (this.download != null && this.download !== '' && h.startsWith('blob:') && blobs.has(h)) { const b = blobs.get(h); b.text().then(t => handleCsv(this.download, t)).catch(() => {}); return; } } catch (_) {} return oclick.apply(this, arguments); };
   function parseCsv(text) {
-    const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim()); if (lines.length < 2) return [];
-    const head = lines.shift().split(','); const ix = n => head.indexOf(n); const iD = ix('usage_date_utc'), iM = ix('model'), iT = ix('token_type'), iC = ix('cost_usd');
+    const input = String(text || '').replace(/^\uFEFF/, '');
+    const table = [];
+    const field = /"((?:[^"]|"")*)"|([^",\r\n]*)/y;
+    let offset = 0;
+    while (offset < input.length) {
+      const row = [];
+      for (;;) {
+        field.lastIndex = offset;
+        const cell = field.exec(input);
+        if (!cell) return [];
+        row.push(cell[1] === undefined ? cell[2] : cell[1].replace(/""/g, '"'));
+        offset = field.lastIndex;
+        if (input[offset] !== ',') break;
+        offset++;
+      }
+      if (offset < input.length && input[offset] !== '\r' && input[offset] !== '\n') return [];
+      if (row.some(cell => cell.trim())) table.push(row);
+      offset += input.startsWith('\r\n', offset) ? 2 : 1;
+    }
+    if (table.length < 2) return [];
+    const head = table.shift();
+    if (new Set(head).size !== head.length) return [];
+    const iD = head.indexOf('usage_date_utc');
+    const iM = head.indexOf('model');
+    const iT = head.indexOf('token_type');
+    const iC = head.indexOf('cost_usd');
     if (iD < 0 || iM < 0 || iC < 0) return [];
-    return lines.map(l => { const c = l.split(','); return { d: c[iD], model: c[iM], type: iT >= 0 ? (c[iT] || 'cost') : 'cost', usd: Number(c[iC]) || 0 }; }).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.d || ''));
+    const rows = [];
+    for (const row of table) {
+      if (row.length !== head.length) return [];
+      const date = row[iD];
+      const amount = row[iC].trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+          !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount)) return [];
+      const dateMs = Date.parse(date + 'T00:00:00.000Z');
+      const usd = Number(amount);
+      if (!Number.isFinite(dateMs) || new Date(dateMs).toISOString().slice(0, 10) !== date ||
+          !Number.isFinite(usd)) return [];
+      rows.push({ d: date, model: row[iM], type: iT >= 0 ? (row[iT] || 'cost') : 'cost', usd });
+    }
+    return rows;
   }
   let automaticExportRequested = false;
   function recordAutomaticExport(status) {
@@ -98,7 +135,7 @@
     const rows = parseCsv(text);
     if (!rows.length) {
       if (wasAutomatic) recordAutomaticExport('csv_invalid');
-      badge('⚠ CSV の形が違います（' + String(name) + '）');
+      badge('⚠ 料金CSVの列・日付・金額を確認できません。取込しませんでした（' + String(name) + '）');
       return;
     }
     const days = [...new Set(rows.map(r => r.d))].sort();
