@@ -252,6 +252,8 @@ def _product_diagnostics(item, store_id):
             "kind": finding["kind"],
             "title": str(finding["title"])[:180],
             "note": str(finding.get("note") or "")[:500],
+            "regions": finding.get("regions"),
+            "variant_skus": finding.get("variantSkus"),
         }
         for finding in findings
     ]

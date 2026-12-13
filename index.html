@@ -2147,7 +2147,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-091816';
+  const APP_BUILD = '20261213-093036';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -18381,13 +18381,35 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       'Brand not authorized': joomLabel('Joomでこのブランドの販売承認を受けてください。', 'Obtain authorization for this brand in Joom.'),
       'Brand not found in Joom catalog': joomLabel('ブランド名を確認するか、Joomで追加を依頼してください。', 'Check the spelling or request the brand in Joom.')
     };
-    return '<ul style="margin:0;padding-inline-start:17px">' + findings.map(issue =>
-      '<li><strong>' + esc(labels[issue.title] || issue.title) + '</strong>' +
+    return '<ul style="margin:0;padding-inline-start:17px">' + findings.map(issue => {
+      const regions = Array.isArray(issue.regions) ? issue.regions.filter(code => /^[A-Z]{2}$/.test(code)) : [];
+      const variants = Array.isArray(issue.variant_skus) ? issue.variant_skus : [];
+      const scope = (regions.length ? '<details><summary>' +
+        esc(joomLabel('対象国・地域 ' + regions.length + '件', regions.length + ' affected markets')) +
+        '</summary><div class="smd-dim">' + esc(regions.join(', ')) + '</div></details>' : '') +
+        (variants.length ? '<details><summary>' +
+          esc(joomLabel('対象SKU ' + variants.length + '件', variants.length + ' affected SKUs')) +
+          '</summary><div class="smd-dim">' + esc(variants.join(', ')) + '</div></details>' : '');
+      return '<li><strong>' + esc(labels[issue.title] || issue.title) + '</strong>' +
       ((notes[issue.title] ?? issue.note) ? '<div class="smd-dim">' + esc(notes[issue.title] ?? issue.note) + '</div>' : '') +
       (issue.title === 'Brand not authorized'
         ? '<a href="https://merchant.joom.com/ip-policy/" target="_blank" rel="noopener noreferrer">' +
-          esc(joomLabel('Joomの販売承認要件', 'Joom authorization requirements')) + ' ↗</a>' : '') + '</li>'
-    ).join('') + '</ul>';
+          esc(joomLabel('Joomの販売承認要件', 'Joom authorization requirements')) + ' ↗</a>' : '') + scope + '</li>';
+    }).join('') + '</ul>';
+  }
+
+  function joomPublicationRestrictions(item, diagnostics) {
+    const findings = diagnostics?.findings?.[item.product_id];
+    if (!Array.isArray(findings) || diagnostics?.error) return joomLabel('販売制限は未確認', 'Restrictions unverified');
+    const critical = findings.filter(issue => issue.kind === 'critical');
+    if (critical.some(issue => Array.isArray(issue.regions) && !issue.regions.length && !issue.variant_skus?.length)) {
+      return joomLabel('商品全体に販売制限あり', 'Listing-wide restriction');
+    }
+    if (critical.some(issue => issue.regions?.length || issue.variant_skus?.length)) {
+      return joomLabel('販売先・明細に制限あり', 'Market or variant restrictions');
+    }
+    if (critical.length) return joomLabel('販売制限の範囲は未確認', 'Restriction scope unverified');
+    return '';
   }
 
   function renderJoomProductPage(view) {
@@ -18415,7 +18437,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if (details.open) expanded.add(details.dataset.joomVariantProduct);
       else expanded.delete(details.dataset.joomVariantProduct);
     }
-    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('購入可否', 'Availability'), joomLabel('Joomの診断', 'Joom diagnostics')];
+    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('公開版・販売制限', 'Publication & restrictions'), joomLabel('Joomの診断', 'Joom diagnostics')];
     table.innerHTML = shown.length ? '<div style="overflow:auto"><table><thead><tr>' +
       headings.map(heading => '<th scope="col">' + esc(heading) + '</th>').join('') +
       '</tr></thead><tbody>' + shown.map(item => {
@@ -18429,10 +18451,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         const statusLabel = Object.hasOwn(JOOM_PRODUCT_STATES, listingStatus) && listingStatus
           ? joomLabel(...JOOM_PRODUCT_STATES[listingStatus]) : (listingStatus || '—');
         const statusTitle = listingStatus !== item.status ? ' title="Joom: ' + esc(item.status) + '"' : '';
-        const availability = item.purchasable ? joomLabel('購入可', 'Available') : joomLabel('購入不可', 'Unavailable');
+        const publication = item.purchasable ? joomLabel('公開版あり', 'Published version') : joomLabel('公開版なし', 'No published version');
+        const restrictions = item.purchasable ? joomPublicationRestrictions(item, diagnostics) : '';
         return '<tr><td>' + esc(item.name) + editLink + salesLink + '</td><td>' + esc(item.product_sku) +
           renderJoomProductVariants(item) + '</td><td' + statusTitle + '>' + esc(statusLabel) + '</td><td>' +
-          esc(availability) + '</td><td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
+          esc(publication) + (restrictions ? '<div class="smd-dim">' + esc(restrictions) + '</div>' : '') +
+          '</td><td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '';
     for (const details of table.querySelectorAll('[data-joom-variant-product]')) {
       details.open = expanded.has(details.dataset.joomVariantProduct);
@@ -35691,6 +35715,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-13', items: [
+      'Joomの商品一覧で公開版と販売制限を表示し、診断の対象国・地域やSKUを確認できます。',
       'Joomモードのアクセス画面に、表示・商品ページ閲覧・お気に入り追加・カート追加・購入の日別と商品別の集計を追加しました。',
       'Joomの在庫0を手動停止と分け、購入可能な商品に販売ページのリンクを表示します。',
       'Joomの商品一覧で差し戻し・審査中などの状態ごとに絞り込めます。各状態の件数と購入可否を表示します。',
@@ -35699,6 +35724,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '値付けの見直しで、移し先のカタログがあっても単品を選べます。元の明細が在庫0なら、単品を在庫0・非公開で作成します。',
       'VNは上限価格でも粗利が0円以下の商品に「在庫0で残す」を表示します。操作してもカタログや受注済みの注文は残ります。',
     ], itemsEn: [
+      'Joom listings show publication and sales restrictions, with affected markets or SKUs in each diagnostic.',
       'Joom Traffic shows impressions, product page opens, favorites, cart additions and purchases by day and product.',
       'Joom lists out-of-stock products separately from manually disabled products and links to purchasable listings.',
       'Filter Joom products by review status to see rejected or pending products, and check availability separately.',
