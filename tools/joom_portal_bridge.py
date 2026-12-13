@@ -26,11 +26,13 @@ HOST = "127.0.0.1"
 PORT = 8766
 ORIGIN = "https://gucci1119.github.io"
 SNAPSHOT_ROUTE = "/joom-snapshot"
+ORDER_SNAPSHOT_ROUTE = "/joom-order-snapshot"
+PRODUCT_SNAPSHOT_ROUTE = "/joom-products"
 LABEL_ROUTE = "/joom-label"
 STOCK_CHECK_ROUTE = "/joom-stock-check"
 DIAGNOSTICS_ROUTE = "/joom-diagnostics"
 TRAFFIC_ROUTE = "/joom-analytics"
-READ_ROUTES = (SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE, TRAFFIC_ROUTE)
+READ_ROUTES = (SNAPSHOT_ROUTE, ORDER_SNAPSHOT_ROUTE, PRODUCT_SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE, TRAFFIC_ROUTE)
 TRAFFIC_REFRESH_SECONDS = 60 * 60
 WRITE_ROUTES = {
     "/joom-purchase": ("purchase", save_purchase),
@@ -49,11 +51,14 @@ class StoreSnapshot:
         self.store_id = store_id
         self.credentials_lock = Lock()
         self.snapshot_lock = Lock()
+        self.products_lock = Lock()
         self.next_read = 0
+        self.next_products_read = 0
         self.next_shipping_window_read = 0
         self.last_orders = {"last_success_at": None, "orders": []}
         self.last_products = {"last_success_at": None, "products": []}
         self.result = None
+        self.products_result = None
         self.diagnostics_lock = Lock()
         self.next_diagnostics_read = 0
         self.last_diagnostics = {"last_success_at": None, "findings": {}, "error": False}
@@ -80,6 +85,15 @@ class StoreSnapshot:
                 except (OSError, sqlite3.Error):
                     pass
             stop.wait(TRAFFIC_REFRESH_SECONDS)
+
+    def _read_authorization(self):
+        try:
+            with self.credentials_lock:
+                return self._access_token(), "authorized"
+        except FileNotFoundError:
+            return None, "unconfigured"
+        except (JoomOAuthError, OSError, ValueError, KeyError, TypeError):
+            return None, "unavailable"
 
     def shipping_label(self, data):
         if not isinstance(data, dict) or data.keys() != {"store_id", "order_id"}:
@@ -120,23 +134,13 @@ class StoreSnapshot:
                 self.next_diagnostics_read = monotonic() + MIN_REFRESH_SECONDS
             return self.last_diagnostics
 
-    def snapshot(self):
+    def orders_snapshot(self):
         with self.snapshot_lock:
             if self.result is not None and monotonic() < self.next_read:
                 return self.result
 
-            try:
-                with self.credentials_lock:
-                    token = self._access_token()
-                auth_status = "authorized"
-            except FileNotFoundError:
-                token = None
-                auth_status = "unconfigured"
-            except (JoomOAuthError, OSError, ValueError, KeyError, TypeError):
-                token = None
-                auth_status = "unavailable"
-
-            order_error = product_error = not token
+            token, auth_status = self._read_authorization()
+            order_error = not token
             if token:
                 try:
                     now = monotonic()
@@ -147,14 +151,6 @@ class StoreSnapshot:
                                 refresh_shipping_windows=refresh_shipping_windows)
                 except (JoomReadError, OSError, sqlite3.Error):
                     order_error = True
-                try:
-                    products = read_products(self.store_id, token)
-                    self.last_products = {
-                        "last_success_at": datetime.now(timezone.utc).isoformat(),
-                        "products": products,
-                    }
-                except JoomReadError:
-                    product_error = True
             try:
                 self.last_orders = read_order_snapshot(self.database, self.store_id)
             except (OSError, sqlite3.Error, ValueError):
@@ -164,10 +160,33 @@ class StoreSnapshot:
                 "auth_status": auth_status,
                 "shipping_label_pdf": True,
                 "orders": {**self.last_orders, "error": order_error},
-                "products": {**self.last_products, "error": product_error},
             }
             self.next_read = monotonic() + MIN_REFRESH_SECONDS
             return self.result
+
+    def products_snapshot(self):
+        with self.products_lock:
+            if self.products_result is not None and monotonic() < self.next_products_read:
+                return self.products_result
+
+            token, auth_status = self._read_authorization()
+            product_error = not token
+            if token:
+                try:
+                    products = read_products(self.store_id, token)
+                    self.last_products = {
+                        "last_success_at": datetime.now(timezone.utc).isoformat(),
+                        "products": products,
+                    }
+                except JoomReadError:
+                    product_error = True
+            self.products_result = {
+                "store_id": self.store_id,
+                "auth_status": auth_status,
+                "products": {**self.last_products, "error": product_error},
+            }
+            self.next_products_read = monotonic() + MIN_REFRESH_SECONDS
+            return self.products_result
 
 
 class PortalHandler(BaseHTTPRequestHandler):
@@ -239,10 +258,17 @@ class PortalHandler(BaseHTTPRequestHandler):
         if self.path == DIAGNOSTICS_ROUTE:
             self._json(200, {"store_id": store.store_id, **store.product_diagnostics()})
             return
-        if self.path != SNAPSHOT_ROUTE:
+        if self.path == PRODUCT_SNAPSHOT_ROUTE:
+            self._json(200, store.products_snapshot())
+            return
+        if self.path not in (SNAPSHOT_ROUTE, ORDER_SNAPSHOT_ROUTE):
             self._json(405, {"error": "method"})
             return
-        snapshot = store.snapshot()
+        if self.path == SNAPSHOT_ROUTE:
+            products = store.products_snapshot()
+            snapshot = {**store.orders_snapshot(), "products": products["products"]}
+        else:
+            snapshot = store.orders_snapshot()
         work = {}
         for name, fetch in (("purchases", read_purchases), ("dispatch", read_dispatch_plans)):
             try:
