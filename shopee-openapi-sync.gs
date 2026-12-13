@@ -8,7 +8,7 @@
 var HOST = 'https://partner.shopeemobile.com';
 /* ★2026-09-25 配備の版ズレ検知。3台（本体/2台目/3台目）の /exec が返す src をポータルが並べ、そろっていなければ警告する。
    このファイルを変えたら必ず上げる（chk.sh が HEAD と同じなら NG にする）。トリガーも /exec も【配備した版】で動くため、保存だけでは反映されない */
-var SRC_VER = '20261213-0220'
+var SRC_VER = '20261213-2345'
 var SHMSG_STEP_MIN = 30;   /* 発送のお知らせの見張り：SR が1回3件を取りに行く間隔（分）。SR の『3件ちょうどなら5分後に次』が入ったら 5 に */
 /* ★2026-11-07 01 商品部の調べ：出品を写した時に、写した元の出品番号が親SKUに残っている物がある（437件・BR Red Dead の親SKU が PH の GBC の出品番号 等）。出品は書き換えない（sold・いいね）。
    親SKUで品を束ねる所では「数字だけ・9〜12桁」の親SKUを品の印にしない（ポータルの pskuItemIdLike・pskuMark と同じ） */
@@ -2758,7 +2758,9 @@ function aiActualIngest_(body) {
     if (raw) { try { baKvSet_('ai_actual_raw', { at: new Date().toISOString(), url: String(body.url || '').slice(0, 300), raw: raw }); out.raw = raw.length; } catch (e) { out.rawErr = String(e).slice(0, 80); } }
     if (!rows || !rows.length) return out;
     if (rows.length > 5000) rows = rows.slice(-5000);
-    var kv = baKvFresh_('ai_actual'); if (!kv || typeof kv !== 'object') kv = {}; kv.days = kv.days || {};
+    var kv = baKvFresh_('ai_actual');
+    if (BA_KV_FAIL.ai_actual) return { ok: false, days: 0, error: 'ai_actual_read_failed' };
+    if (!kv || typeof kv !== 'object') kv = {}; kv.days = kv.days || {};
     var fresh = {};
     rows.forEach(function (r) { if (!r) return; var d = String(r.d || '').slice(0, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return; var m = String(r.model || '?').slice(0, 60), t = String(r.type || 'cost').slice(0, 40), u = Number(r.usd) || 0;
       var o = fresh[d] = fresh[d] || {}; var mm = o[m] = o[m] || {}; mm[t] = Math.round(((mm[t] || 0) + u) * 10000) / 10000; out.usd += u; });
@@ -2766,9 +2768,18 @@ function aiActualIngest_(body) {
     var sumDay_ = function (o) { var t = 0; Object.keys(o || {}).forEach(function (m) { Object.keys(o[m] || {}).forEach(function (k) { t += Number(o[m][k]) || 0; }); }); return t; };
     out.skipped = [];
     Object.keys(fresh).forEach(function (d) { if (kv.days[d] && sumDay_(fresh[d]) + 0.01 < sumDay_(kv.days[d])) { out.skipped.push(d); return; } kv.days[d] = fresh[d]; out.days++; });
-    if (out.skipped.length) kv.refused = { at: new Date().toISOString(), days: out.skipped.slice(0, 31) };   // 断った記録（減る置き換え）
+    if (out.skipped.length) {
+      kv.refused = { at: new Date().toISOString(), days: out.skipped.slice(0, 31) };
+      out.ok = false; out.error = 'ai_actual_days_skipped';
+    }
+    if (!out.days) {
+      if (out.skipped.length) baKvSet_('ai_actual', kv);
+      else { out.ok = false; out.error = 'ai_actual_no_valid_days'; }
+      out.usd = Math.round(out.usd * 100) / 100;
+      return out;
+    }
     var cut = Utilities.formatDate(new Date(Date.now() - 400 * 86400000), 'UTC', 'yyyy-MM-dd'); Object.keys(kv.days).forEach(function (d) { if (d < cut) delete kv.days[d]; });
-    kv.src = 'console_userscript'; kv.at = new Date().toISOString(); kv.ver = String(body.ver || '');
+    if (out.ok) { kv.src = 'console_userscript'; kv.at = new Date().toISOString(); kv.ver = String(body.ver || ''); }
     baKvSet_('ai_actual', kv);
     out.usd = Math.round(out.usd * 100) / 100;
     return out;
