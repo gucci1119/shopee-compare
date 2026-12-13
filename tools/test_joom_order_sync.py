@@ -86,6 +86,42 @@ class OpenOrderReconciliationTest(unittest.TestCase):
                 self.assertEqual(fetch.call_count, 2)
                 self.assertEqual(joom_order_sync.read_order_snapshot(database, store)["orders"], [order])
 
+    def test_unfulfilled_order_survives_failed_incremental_read(self):
+        store = "store-test"
+        order = {
+            "store_id": store,
+            "order_id": "first-order",
+            "updated_at": "2026-12-12T18:00:00+00:00",
+            "status": "approved",
+            "fulfillment_allowed": True,
+        }
+
+        def broken_incremental(_store, _token, *, updated_from=None, opener=None):
+            if updated_from is None:
+                return [order]
+            raise joom_order_sync.JoomReadError("Incremental feed unavailable")
+
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "orders.sqlite"
+            with patch.object(joom_order_sync, "read_orders", return_value=[]):
+                joom_order_sync.sync_orders(database, store, "test-only")
+            before = joom_order_sync.read_order_snapshot(database, store)
+            with patch.object(joom_order_sync, "read_orders", side_effect=broken_incremental) as failed:
+                result = joom_order_sync.sync_orders(database, store, "test-only", refresh_shipping_windows=True)
+                self.assertTrue(result["partial"])
+                self.assertTrue(result["unfulfilled_ok"])
+                self.assertEqual(result["fetched"], 1)
+                lookback = next(call.kwargs["updated_from"] for call in failed.call_args_list if call.kwargs.get("updated_from"))
+            partial = joom_order_sync.read_order_snapshot(database, store)
+            self.assertEqual(partial, {**before, "orders": [order]})
+
+            cancelled = {**order, "updated_at": "2026-12-12T18:10:00+00:00", "status": "cancelled", "fulfillment_allowed": False}
+            with patch.object(joom_order_sync, "read_orders", return_value=[cancelled]) as retry:
+                recovered = joom_order_sync.sync_orders(database, store, "test-only")
+                self.assertFalse(recovered["partial"])
+                self.assertEqual(retry.call_args.kwargs["updated_from"], lookback)
+            self.assertEqual(joom_order_sync.read_order_snapshot(database, store)["orders"], [cancelled])
+
 
 if __name__ == "__main__":
     unittest.main()

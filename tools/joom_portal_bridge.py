@@ -42,6 +42,7 @@ WRITE_ROUTES = {
 REQUEST_LIMIT = 4096
 MIN_REFRESH_SECONDS = 30
 SHIPPING_WINDOW_REFRESH_SECONDS = 30 * 60
+SHIPPING_WINDOW_RETRY_SECONDS = 2 * 60
 
 
 class StoreSnapshot:
@@ -147,9 +148,12 @@ class StoreSnapshot:
                     now = monotonic()
                     refresh_shipping_windows = now >= self.next_shipping_window_read
                     if refresh_shipping_windows:
+                        self.next_shipping_window_read = now + SHIPPING_WINDOW_RETRY_SECONDS
+                    result = sync_orders(self.database, self.store_id, token,
+                                         refresh_shipping_windows=refresh_shipping_windows)
+                    order_error = result["partial"]
+                    if refresh_shipping_windows and result["unfulfilled_ok"]:
                         self.next_shipping_window_read = now + SHIPPING_WINDOW_REFRESH_SECONDS
-                    sync_orders(self.database, self.store_id, token,
-                                refresh_shipping_windows=refresh_shipping_windows)
                 except (JoomReadError, OSError, sqlite3.Error):
                     order_error = True
             try:

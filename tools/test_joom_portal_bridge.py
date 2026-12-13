@@ -47,7 +47,7 @@ class JoomPortalSnapshotTests(unittest.TestCase):
 
         with (patch.object(store, "_access_token", return_value="test-token"),
               patch.object(bridge, "read_products", side_effect=read_catalog) as fetch_products,
-              patch.object(bridge, "sync_orders") as sync_orders,
+              patch.object(bridge, "sync_orders", return_value={"partial": False, "unfulfilled_ok": True}) as sync_orders,
               patch.object(bridge, "read_order_snapshot", return_value={"orders": [order], "last_success_at": "now"}),
               ThreadPoolExecutor(max_workers=2) as pool):
             waiting = pool.submit(store.products_snapshot)
@@ -67,13 +67,34 @@ class JoomPortalSnapshotTests(unittest.TestCase):
             self.assertIs(store.products_snapshot(), catalog)
             fetch_products.assert_called_once()
 
+    def test_unfulfilled_retry_and_partial_order_status_are_independent(self):
+        order = {"order_id": "first-order"}
+        store = bridge.StoreSnapshot(Path("."), "test-store")
+        with (patch.object(store, "_access_token", return_value="test-token"),
+              patch.object(bridge, "monotonic", return_value=1000),
+              patch.object(bridge, "read_order_snapshot", return_value={"orders": [order], "last_success_at": "last"}),
+              patch.object(bridge, "sync_orders", side_effect=[
+                  {"partial": False, "unfulfilled_ok": False},
+                  {"partial": True, "unfulfilled_ok": True},
+              ]) as sync):
+            first = store.orders_snapshot()
+            self.assertFalse(first["orders"]["error"])
+            self.assertIs(store.orders_snapshot(), first)
+            self.assertEqual(store.next_shipping_window_read, 1000 + bridge.SHIPPING_WINDOW_RETRY_SECONDS)
+            sync.assert_called_once()
+            store.next_read = store.next_shipping_window_read = 0
+            recovered = store.orders_snapshot()
+        self.assertEqual(store.next_shipping_window_read, 1000 + bridge.SHIPPING_WINDOW_REFRESH_SECONDS)
+        self.assertEqual(recovered["orders"]["orders"], [order])
+        self.assertTrue(recovered["orders"]["error"])
+
     def test_product_failure_keeps_successful_catalog_and_order_status(self):
         store = bridge.StoreSnapshot(Path("."), "test-store")
         product = {"product_id": "first-product"}
         order = {"order_id": "first-order"}
         with (patch.object(store, "_access_token", return_value="test-token"),
               patch.object(bridge, "read_products", side_effect=[[product], JoomReadError()]),
-              patch.object(bridge, "sync_orders"),
+              patch.object(bridge, "sync_orders", return_value={"partial": False, "unfulfilled_ok": True}),
               patch.object(bridge, "read_order_snapshot", return_value={"orders": [order], "last_success_at": "now"})):
             initial = store.products_snapshot()["products"]
             store.next_products_read = 0

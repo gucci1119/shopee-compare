@@ -44,17 +44,27 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
         # Reconcile unfulfilled orders periodically, even with an empty local store.
         # A first order can be absent from the incremental feed, and remaining hours
         # can also change without an update to the order timestamp.
+        partial = False
+        unfulfilled_ok = None
         if updated_from is None or not refresh_shipping_windows:
             orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
+            if updated_from is None:
+                unfulfilled_ok = True
         else:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 unfulfilled = pool.submit(read_orders, store_id, access_token, opener=opener)
-                orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
+                try:
+                    orders = read_orders(store_id, access_token, updated_from=updated_from, opener=opener)
+                except JoomReadError:
+                    orders = []
+                    partial = True
                 try:
                     orders.extend(unfulfilled.result())
+                    unfulfilled_ok = True
                 except JoomReadError:
-                    # Keep the normal feed and the last observed hours if the additional read fails.
-                    pass
+                    if partial:
+                        raise
+                    unfulfilled_ok = False
 
         # Normalise offsets before comparing timestamps as SQLite text.
         records = []
@@ -115,15 +125,18 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                        OR json_extract(excluded.summary, '$.ship_window.observed_at') >
                           COALESCE(json_extract(joom_orders.summary, '$.ship_window.observed_at'), '')))
             """, records)
-            connection.execute("""
-                INSERT INTO joom_order_sync (store_id, cursor, last_success_at)
-                VALUES (?, ?, ?)
-                ON CONFLICT (store_id) DO UPDATE SET
-                    cursor = excluded.cursor,
-                    last_success_at = excluded.last_success_at
-                WHERE excluded.cursor >= joom_order_sync.cursor
-            """, (store_id, started.isoformat(timespec="microseconds"), finished))
-        return {"fetched": len({order["order_id"] for order in orders}), "finished_at": finished}
+            # Preserve the differential checkpoint until the differential feed is read successfully.
+            if not partial:
+                connection.execute("""
+                    INSERT INTO joom_order_sync (store_id, cursor, last_success_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT (store_id) DO UPDATE SET
+                        cursor = excluded.cursor,
+                        last_success_at = excluded.last_success_at
+                    WHERE excluded.cursor >= joom_order_sync.cursor
+                """, (store_id, started.isoformat(timespec="microseconds"), finished))
+        return {"fetched": len({order["order_id"] for order in orders}), "finished_at": finished,
+                "partial": partial, "unfulfilled_ok": unfulfilled_ok}
 
 
 def read_order_snapshot(database, store_id):
