@@ -2,7 +2,7 @@
 // @name         Claude Console Cost → Shopee OS
 // @name:ja      【Claude Console】💴 コスト（本当の請求）を取り込む（→ポータル・自動）
 // @namespace    https://gucci1119.github.io/shopee-compare/
-// @version      0.2.11
+// @version      0.2.12
 // @updateURL    https://gucci1119.github.io/shopee-compare/claude-console-cost.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/claude-console-cost.user.js
 // @description  platform.claude.com のコスト画面で「エクスポート」を自動で押し、CSV の中身（ダウンロードはしない）を日×モデル×種別の USD にして Shopee OS（GAS ai_actual_ingest）へ送る。6時間ごとに自動で読み直し、未取込の前月分も保存を確認する。
@@ -16,7 +16,7 @@
   const smdIk_ = () => { try { return localStorage.getItem('smd_ingest_key') || ''; } catch (_) { return ''; } };
   /* 鍵を入れるリンク（Drive の「取り込みの鍵を入れる.html」）から来た時は、URL の #smd_ik=… をこのサイトの localStorage に置いて、URL から消す */
   try { const _m = String(location.hash || '').match(/smd_ik=([A-Za-z0-9_-]{24,80})/); if (_m) { localStorage.setItem('smd_ingest_key', _m[1]); history.replaceState(null, '', location.pathname + location.search); } } catch (_) {}
-  const VER = '0.2.11';
+  const VER = '0.2.12';
   const GAS = 'https://script.google.com/macros/s/AKfycbwbCbQpW0ZrsnWQ4WMX5FXDinIEd8DkVwikbFSjxbkss2NFl72dhZoiLJt-mqUEBLG7yA/exec';
   const log = (...a) => { try { console.log('[console-cost]', ...a); } catch (_) {} };
   function badge(t) { try { let b = document.getElementById('cc-badge'); if (!b) { b = document.createElement('div'); b.id = 'cc-badge'; b.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#111;color:#fff;font:11px/1.4 -apple-system,sans-serif;padding:4px 9px;border-radius:8px;opacity:.85;max-width:60vw'; (document.body || document.documentElement).appendChild(b); } b.textContent = t; } catch (_) {} }
@@ -76,6 +76,11 @@
     blobs.delete(href);
     const wasAutomatic = pendingExport?.range === range;
     if (wasAutomatic) clearPendingExport();
+    retryWhenVisible = false;
+    if (retriedOnVisibility && exportTimer) {
+      clearTimeout(exportTimer);
+      exportTimer = 0;
+    }
     blob.text().then(text => handleCsv(text, file, range, wasAutomatic)).catch(() => {
       if (wasAutomatic) recordAutomaticExport('csv_unreadable');
       badge('⚠ 料金CSVを読めませんでした');
@@ -163,13 +168,14 @@
       /エクスポート|Export/i.test([button.textContent, button.getAttribute('aria-label'), button.title].join(' ')));
     if (!button) return false;
     clearPendingExport();
-    const attempt = { range: costRange(), timer: 0 };
+    const attempt = { range: costRange(), timer: 0, startedHidden: document.hidden };
     pendingExport = attempt;
     attempt.timer = setTimeout(() => {
       if (pendingExport !== attempt) return;
       pendingExport = null;
       recordAutomaticExport('csv_not_received');
       badge('⚠ エクスポート後に料金CSVを受け取れませんでした');
+      deferExportRetry(attempt.startedHidden || document.hidden);
     }, 45000);
     recordAutomaticExport('requested');
     button.click();
@@ -204,12 +210,43 @@
     } catch (_) {}
   }
   let scheduledCost = '', exportTimer = 0;
+  let retryWhenVisible = false, retriedOnVisibility = false;
+  function resumeExportWhenVisible() {
+    if (!retryWhenVisible || document.hidden || !isCostPage()) return;
+    retryWhenVisible = false;
+    retriedOnVisibility = true;
+    startExportPolling();
+  }
+  function deferExportRetry(wasHidden) {
+    if (!wasHidden || retriedOnVisibility) return;
+    retryWhenVisible = true;
+    resumeExportWhenVisible();
+  }
+  function startExportPolling() {
+    const startedHidden = document.hidden;
+    let checks = 0;
+    function pollExport() {
+      exportTimer = 0;
+      if (clickExport()) return;
+      if (++checks >= 21) {
+        recordAutomaticExport('button_unavailable');
+        badge('⚠ エクスポートボタンを操作できませんでした');
+        deferExportRetry(startedHidden || document.hidden);
+        return;
+      }
+      exportTimer = setTimeout(pollExport, 1500);
+    }
+    exportTimer = setTimeout(pollExport, 7500);
+  }
   function scheduleAutomaticExport() {
     const route = isCostPage() ? `${location.pathname}?range=${costRange()}` : '';
     if (route === scheduledCost) return;
     scheduledCost = route;
     clearTimeout(exportTimer);
+    exportTimer = 0;
     clearPendingExport();
+    retryWhenVisible = false;
+    retriedOnVisibility = false;
     if (!route) return;
     try {
       if (costRange() === 'mtd') {
@@ -219,22 +256,13 @@
         if (skip === new Date().toISOString().slice(0, 10)) return;
       }
     } catch (_) {}
-    let n = 0;
-    function pollExport() {
-      if (clickExport()) return;
-      if (++n >= 21) {
-        recordAutomaticExport('button_unavailable');
-        badge('⚠ エクスポートボタンを操作できませんでした');
-        return;
-      }
-      exportTimer = setTimeout(pollExport, 1500);
-    }
-    exportTimer = setTimeout(pollExport, 7500);
+    startExportPolling();
   }
   if (document.readyState === 'complete') scheduleAutomaticExport();
   else window.addEventListener('load', scheduleAutomaticExport, { once: true });
   // Console 内の移動では load が再発火しない。確定した履歴から表示中の範囲を照合する。
   window.navigation?.addEventListener('currententrychange', scheduleAutomaticExport);
+  document.addEventListener('visibilitychange', resumeExportWhenVisible);
   /* 6時間ごとに読み直す（コスト画面を開きっぱなしにしておく。タブが裏でも reload は効く） */
   setInterval(() => { try { if (isCostPage()) location.reload(); } catch (_) {} }, 6 * 3600 * 1000);
   window.addEventListener('DOMContentLoaded', () => badge('🧾 Console の実績：コスト画面の読み込みを待っています（v' + VER + '）'));
