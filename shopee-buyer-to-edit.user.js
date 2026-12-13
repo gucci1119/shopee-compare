@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.3
+// @version      1.1.4
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページとSeller Centerの商品編集ページを同じ商品で往復する。
@@ -20,18 +20,20 @@
 // @match        https://banhang.shopee.vn/portal/product*
 // @match        https://seller.shopee.co.th/portal/product*
 // @match        https://seller.shopee.tw/portal/product*
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
 // @run-at       document-idle
 // ==/UserScript==
 
 /* 2026-11-13 本人「このページから商品編集ページに飛べるようになるのも作れる？」「各国のね」（00 事業本部経由・05 が作った）。
    - 2026-12-12：Seller Center の Product Details にも同じ商品の販売ページへ戻るボタンを出す。
    - 自店の店番号を確認できる商品だけに出す。ほかの店の商品には出さない。
-   - 押した時だけ開く。勝手には開かない。どこにも書き込まない・通信しない。
+   - 押した時だけ開く。自店の商品と店舗の組だけ端末内に保持する。外部通信はしない。
    - 1.0.1（11/13 00 事業本部）：第3店舗（TW・SG・MY・PH・TH。BR・VN には無い）の店番号を足した＝shop3/publish_product.py の S3・ledger.jsonl の shop_id と同じ。 */
 (function () {
     'use strict';
-    const VER = '1.1.3';
+    const VER = '1.1.4';
     /* 国ごとの Seller Center（ポータルの REGIONS と同じ。VN は banhang） */
     const SC_HOST = {
         'shopee.ph': 'seller.shopee.ph', 'shopee.sg': 'seller.shopee.sg', 'shopee.com.my': 'seller.shopee.com.my',
@@ -54,6 +56,28 @@
     const BTN_ID = 'gcs-b2e-btn';
     const TIP = sellerSite ? '同じ商品のShopee販売ページを開きます' : '同じ商品をSeller Centerの編集ページで開きます';
     const PRODUCT_LINKS = 'a[href*="/product/"], a[href*="-i."]';
+    const CACHE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+    const CACHE_REFRESH_AGE = 24 * 60 * 60 * 1000;
+    const CACHE_LIMIT = 256;
+
+    function shopCacheKey(shop) {
+        return `seen-products:${buyerSite}:${shop}`;
+    }
+    function shopCache(shop) {
+        if (typeof GM_getValue !== 'function') return {};
+        return GM_getValue(shopCacheKey(shop), {}) || {};
+    }
+    function rememberProduct({ item, shop }) {
+        if (typeof GM_setValue !== 'function') return;
+        const now = Date.now();
+        const seen = shopCache(shop);
+        if (seen[item] > now - CACHE_REFRESH_AGE) return;
+        const recent = Object.entries(seen)
+            .filter(([previousItem, time]) => previousItem !== item && time > now - CACHE_MAX_AGE)
+            .sort((first, second) => second[1] - first[1])
+            .slice(0, CACHE_LIMIT - 1);
+        GM_setValue(shopCacheKey(shop), Object.fromEntries([[item, now], ...recent]));
+    }
 
     function buyerIds(p) {
         let m = p.match(/-i\.(\d{4,12})\.(\d{5,15})(?:$|[/?#])/);
@@ -100,7 +124,13 @@
         for (const entry of nav?.entries?.() || []) {
             if (entry.index < nav.currentEntry?.index) add(entry.url);
         }
-        return shops.size === 1 ? { item: ids.item, shop: shops.values().next().value } : null;
+        if (shops.size) return shops.size === 1 ? { item: ids.item, shop: shops.values().next().value } : null;
+
+        // A new tab may have no referrer or previous entries. Reuse an exact
+        // item and shop pair only after it has appeared on a loaded product page.
+        const cutoff = Date.now() - CACHE_MAX_AGE;
+        const remembered = OWN_SHOPS[buyerSite].filter(shop => shopCache(shop)[ids.item] > cutoff);
+        return remembered.length === 1 ? { item: ids.item, shop: remembered[0], remembered: true } : null;
     }
     function switchUrl(ids) {
         if (sellerSite) return `https://${buyerSite}/product/${ids.shop}/${ids.item}`;
@@ -131,6 +161,7 @@
         if (!own) { old?.remove(); return; }
 
         const anchor = findAnchor(ids);
+        if (anchor && !ids.remembered && (!sellerSite || anchor.matches('.eds-breadcrumb'))) rememberProduct(ids);
         const sameProduct = old && old.dataset.item === ids.item && old.dataset.shop === ids.shop;
         if (!sameProduct) old?.remove();
         const button = sameProduct ? old : makeBtn(ids);
@@ -171,6 +202,13 @@
         window.navigation.addEventListener('currententrychange', schedulePlacement);
     } else {
         setInterval(schedulePlacement, 1500);
+    }
+    if (sellerSite && typeof GM_addValueChangeListener === 'function') {
+        for (const shop of OWN_SHOPS[buyerSite]) {
+            GM_addValueChangeListener(shopCacheKey(shop), (_key, _oldValue, _newValue, remote) => {
+                if (remote) schedulePlacement();
+            });
+        }
     }
     const observer = new MutationObserver(records => {
         const route = sellerSite ? sellerIds(new URL(location.href)) : buyerIds(location.pathname);
