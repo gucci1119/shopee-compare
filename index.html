@@ -2166,7 +2166,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-214310';
+  const APP_BUILD = '20261213-215158';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -35972,6 +35972,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-13', items: [
+      'Shopeeの値付けカードに、一括更新で保留になるカタログの価格幅と上限を表示します。',
       'Joomモードの出品一覧を画面幅まで広げ、販売ページを商品名の下から開けるようにしました。',
       'Joomの出品管理に登録数、公開版の有無、公開・在庫ありの商品数を表示します。',
       'Joomの商品一覧で、SKUごとの登録発送重量と外寸を確認できます。',
@@ -57380,6 +57381,43 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     : '理由：<b>手で直した値段 ' + esc(paLoc(e.cc, v)) + '</b>＝' + (e.blocked ? '<b style="color:#b3261e">🚫 ' + esc(e.blockNote) + '</b>' : (p != null && p < 0) ? '<b style="color:#b3261e">売れると損が出る値段なので書きません</b>' : '<b style="color:#1a7f37">書き込めます</b>（☑ して上の「書き込む」で）')
       + (p != null && e.target != null && p < e.target ? '。<span style="color:#c25a00">注意：目標の粗利まであと ' + esc(paYen(e.target - p)) + '（本人が決めた値段なので止めない）</span>' : '')
       + '<span class="smd-dim">／最初の提案：' + esc(why) + '</span>';
+  const paPriceItemKey = e => e.cc + '|' + e.item_id;
+  function paPriceChange(e) {
+    if (!paHasTo(e) || e.blocked) return null;
+    const to = Number(PA.edit[e.key] ?? e.sug);
+    return to > 0 && Math.abs(to - e.price) > 1e-9 ? { e, from0: e.price, to } : null;
+  }
+  function paPriceWidth(changes, modelPrices) {
+    const proposed = new Map(modelPrices.map(m => [String(m.id), Number(m.p)]));
+    for (const { e, to } of changes) proposed.set(String(e.model_id), to);
+    const prices = [...proposed.values()].filter(p => p > 0);
+    if (prices.length < 2) return null;
+    const min = Math.min(...prices), max = Math.max(...prices);
+    const cap = (changes[0].e.cc === 'BR' ? 4 : 5) * 0.98;
+    return { min, max, cap, over: max > min * cap };
+  }
+  function paBatchPriceWidths(changes, freshPrices) {
+    const groups = new Map();
+    for (const x of changes) {
+      if (!x.e.model_id) continue;
+      const key = paPriceItemKey(x.e);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(x);
+    }
+    const widths = new Map();
+    for (const [key, group] of groups) {
+      if (group.length < 2) continue;
+      const models = freshPrices?.get(key) ?? group[0].e.mPrices ?? [];
+      if (models.length < 2) continue;
+      const width = paPriceWidth(group, models);
+      if (width) widths.set(key, width);
+    }
+    return widths;
+  }
+  function paPriceWidthText(cc, width) {
+    const range = `${paLoc(cc, width.min)}〜${paLoc(cc, width.max)}`;
+    return `${range}（${(width.max / width.min).toFixed(2)}倍／一括上限${width.cap.toFixed(2)}倍）`;
+  }
   const paBe = e => { try { if (!(e && e.k > 0 && e.rNow > 0 && e.cost > 0)) return 0; const unit = (regionByCc(e.cc) || {}).priceUnit || 1; return paUp(e.cost / (e.k * e.rNow), unit); } catch (_) { return 0; } };
   async function paRender(force) {
     const root = document.getElementById('pa-root'); if (!root) return;
@@ -57470,6 +57508,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <div class="pa2-n pa2-in pa-psug"><span>その時の利益</span>${profCell}</div>
           <div class="pa2-n" title="前は月${Math.round(e.uPrev * 10) / 10}個"><span>直近30日</span><b>${e.u30}<small>個</small></b><div style="white-space:normal">${paReceiptBadges([...new Map(e.prof.map(p => [p.sn, p])).values()])}</div></div>
         </div>
+        <div class="pa2-batch-warning" role="status" hidden></div>
         <div class="pa2-r3">${acts}<div class="pa2-why" data-k="${esc(e.key)}" title="${esc(why)}">${paWhyHtml(e, why, sugV, pS)}</div></div>
       </div>`;
     }).join('');
@@ -57510,6 +57549,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       .pa2-n b small{font-size:11px;font-weight:400}
       .pa2-cur{font-size:11px;color:#6b7280}
       .pa2-r3{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px}
+      .pa2-batch-warning{padding:5px 8px;margin-top:4px;border:1px solid #f3a7a0;border-radius:6px;background:#fdecea;color:#9e261c;font-size:12px;line-height:1.4}
+      .pa2-batch-held .pa2-why{display:none}
       .pa2-why{flex:1;min-width:200px;font-size:11.5px;color:#4b5563;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
       .pa2-off{font-size:11.5px;color:#9ca3af;border:1px dashed #d1d5db;border-radius:6px;padding:1px 8px}
       .pa2-other{margin-top:12px}
@@ -57692,8 +57733,37 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       setTimeout(() => { const c1 = document.querySelector('#page-rank .pa2-card'); if (c1) c1.scrollIntoView({ block: 'start', behavior: 'smooth' }); }, 60); }));
     const byKey = new Map(D.rows.map(e => [e.key, e]));
     const applyBtn = root.querySelector('#pa-apply');
-    const selCount = () => { const n = [...PA.sel].filter(k => byKey.has(k) && paHasTo(byKey.get(k)) && !byKey.get(k).blocked).length;   /* ★12/10 レビュー低7：止まった行は数えない */ if (applyBtn) { applyBtn.textContent = `✅ ☑した ${n}件の値段を Shopee に書き込む`; applyBtn.disabled = !(n && settings.openapiUrl && settings.writeToken); const bar = root.querySelector('#pa-applybar'); if (bar) bar.style.display = n ? '' : 'none'; }   /* ★11/13 本人「これ何？」：☑ がある時だけ画面の下の帯に出す   /* ★11/13 一番上の「次にやること」の大きなボタン */
-      try { root.querySelectorAll('.pa-row').forEach(r0 => r0.classList.toggle('on', PA.sel.has(r0.dataset.k))); } catch (_) {} };
+    const selectedChanges = () => [...PA.sel].map(k => paPriceChange(byKey.get(k))).filter(Boolean);
+    const paintBatchWidths = (widths = paBatchPriceWidths(selectedChanges())) => {
+      root.querySelectorAll('.pa-row').forEach(card => {
+        const e = byKey.get(card.dataset.k);
+        const note = card.querySelector('.pa2-batch-warning');
+        if (!e || !note) return;
+        card.classList.toggle('on', PA.sel.has(e.key));
+        const change = paPriceChange(e);
+        const selectedWidth = change && PA.sel.has(e.key) ? widths.get(paPriceItemKey(e)) : null;
+        const width = selectedWidth ?? (change && e.model_id && e.mPrices?.length > 1 ? paPriceWidth([change], e.mPrices) : null);
+        const held = !!selectedWidth?.over;
+        const message = width?.over ? (held ? '一括更新ではこの明細を保留します。' : '同じカタログをまとめて更新すると価格幅で止まることがあります。') + paPriceWidthText(e.cc, width) : '';
+        card.classList.toggle('pa2-batch-held', held);
+        if (note.textContent !== message) note.textContent = message;
+        note.hidden = !message;
+      });
+    };
+    const selCount = () => {
+      const selected = selectedChanges();
+      const widths = paBatchPriceWidths(selected);
+      const held = selected.filter(x => widths.get(paPriceItemKey(x.e))?.over).length;
+      const n = selected.length;
+      if (applyBtn) {
+        applyBtn.textContent = `✅ ☑した ${n}件の値段を Shopee に書き込む${held ? `（${held}件は価格幅で保留）` : ''}`;
+        applyBtn.disabled = !(n && settings.openapiUrl && settings.writeToken);
+        const bar = root.querySelector('#pa-applybar');
+        if (bar) bar.style.display = n ? '' : 'none';
+      }
+      paintBatchWidths(widths);
+    };
+    selCount();
     const ckWire = c => c.addEventListener('change', () => { const e0 = byKey.get(c.dataset.k); if (c.checked) { PA.sel.add(c.dataset.k); if (e0) e0._userOff = false; } else { PA.sel.delete(c.dataset.k); if (e0) e0._userOff = true; } selCount(); });   /* ★12/10 レビュー低11：本人が外した ☑ は、打ち直しで勝手に戻さない */
     root.querySelectorAll('.pa-ck').forEach(ckWire);
     /* ★2026-12-10 本人「500にしたのに入れられない？」：値段・利益を打ったら、その値段で止め（上限超え・値段の差）を決め直し、その行の印・☑・理由の行だけ差し替える。
@@ -57758,7 +57828,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }));
     const sa = root.querySelector('#pa-selall'); if (sa) sa.addEventListener('click', () => { view.slice(0, PA.limit).forEach(e => { if (e.sug != null && !e.blocked) PA.sel.add(e.key); });   /* ★2026-09-28 Codex：画面に出ていない提案（表示上限より後ろ）まで選んでいた */ root.querySelectorAll('.pa-ck').forEach(c => { c.checked = PA.sel.has(c.dataset.k); }); selCount(); });   /* ★11/13 レビュー11：提案の値段が無い行には ☑ を付けない（選んだ物だけ印を付ける） */
     const sn = root.querySelector('#pa-selnone'); if (sn) sn.addEventListener('click', () => { PA.sel.clear(); root.querySelectorAll('.pa-ck').forEach(c => { c.checked = false; }); selCount(); });
-    if (applyBtn) applyBtn.addEventListener('click', (ev) => { if (applyBtn._busy) return; applyBtn._busy = true; Promise.resolve(paApply(byKey, !!(ev && ev.isTrusted))).finally(() => { applyBtn._busy = false; }); });   /* ★レビュー（低）：読み直しの間の2回押しで同じ値段を2回書かない */
+    if (applyBtn) applyBtn.addEventListener('click', (ev) => { if (applyBtn._busy) return; applyBtn._busy = true; Promise.resolve(paApply(byKey, !!(ev && ev.isTrusted), paintBatchWidths)).finally(() => { applyBtn._busy = false; }); });   /* ★レビュー（低）：読み直しの間の2回押しで同じ値段を2回書かない */
     /* ★2026-10-03 フロントの決め（下限・候補の条件）：打ち終えたら（change）その場で区分けし直し→裏で保存。失敗したら戻す */
     root.querySelectorAll('.pa-fcfg').forEach(inp => inp.addEventListener('change', () => {
       if (!PA.reclass) return;
@@ -58444,19 +58514,23 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (stEl) stEl.innerHTML = '<span style="color:#d93025">' + esc(m) + '</span>'; else alert(m);
     return false;
   }
-  async function paApply(byKey, trusted) {
-    let pick = [...PA.sel].map(k => byKey.get(k)).filter(e => e && paHasTo(e) && !e.blocked).map(e => ({ e, from0: e.price, to: Number(PA.edit[e.key] != null ? PA.edit[e.key] : e.sug) })).filter(x => x.to > 0 && Math.abs(x.to - x.e.price) > 1e-9);
+  async function paApply(byKey, trusted, paintBatchWidths) {
+    let pick = [...PA.sel].map(k => paPriceChange(byKey.get(k))).filter(Boolean);
     if (!pick.length) { alert('書き込める明細がありません（提案価格が今と同じ・または未選択）'); return; }
     if (!(settings.openapiUrl && settings.writeToken)) { alert('⚙️設定の公式API（OpenAPI URL＋WRITE_TOKEN）が必要です。'); return; }
     if (pick.length >= 2 && !(await paWriteGate(pick.length, 'まとめての値段の書き込み', null, trusted))) return;   /* ★2026-11-05 事業本部：まとめての上書きは本人の OK の後だけ */
     // ★本人「必ずカタログ壊さないように」（2026-09-26）。ここで書くのは【明細ごとの価格だけ】（update_price_list）。明細の追加・削除・並び・名前・画像には触らない。
     //   書く直前に最新の出品を読み直し、①その明細がもう無い ②画面を開いた後に価格が変わった（別の画面・Shopeeで直した）ものは書かずに外す。
+    const freshPrices = new Map();
     const stale = [];
     try {
       const ids = [...new Set(pick.map(x => x.e.item_id))];
       const fresh = [];
       for (let i = 0; i < ids.length; i += 150) fresh.push(...(await sbGetAll('listings', 'select=cc,item_id,models,price_min,status&item_id=in.(' + ids.slice(i, i + 150).join(',') + ')')));
-      const fm = new Map(fresh.map(l => [l.cc + '|' + l.item_id, l]));
+      const fm = new Map(fresh.map(l => [paPriceItemKey(l), l]));
+      for (const [key, listing] of fm) {
+        freshPrices.set(key, (listing.models || []).filter(m => m && m.id && !m.ghost && Number(m.price) > 0).map(m => ({ id: m.id, p: Number(m.price) })));
+      }
       pick = pick.filter(x => {
         const l = fm.get(x.e.cc + '|' + x.e.item_id);
         if (!l || l.status !== 1) { stale.push(x.e.cc + ' ' + x.e.name + '（出品が見つからない・非公開）'); return false; }
@@ -58471,13 +58545,16 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (!pick.length) return;
     const noShop = pick.filter(x => !(x.e.shop_id || (typeof shopIdOfListing === 'function' && shopIdOfListing(x.e.cc, x.e.item_id))));
     if (noShop.length) { alert(`店（shop_id）が分からない明細が ${noShop.length} 件あります。出品一覧で🔄更新してから、もう一度お試しください。`); return; }
-    /* ★12/10 レビュー中3：同じ品の明細を2つ以上直すと、1つずつは値段の差の上限の内でも、まとめて書くと超えることがある（Shopee は品ごと丸ごと断る）。
-       書く予定の値段と他の明細の今の値段を合わせて、いちばん高い÷いちばん安いが上限（BR 4倍・他 5倍 ×0.98）以下かを品ごとに確かめ、超える品は書かずに外す */
-    { const byItem = new Map(); pick.forEach(x => { if (!x.e.model_id || !(x.e.mPrices && x.e.mPrices.length > 1)) return; const k = x.e.cc + '|' + x.e.item_id; if (!byItem.has(k)) byItem.set(k, []); byItem.get(k).push(x); });
-      const over = [];
-      byItem.forEach((xs, k) => { if (xs.length < 2) return; const mp = new Map(xs[0].e.mPrices.map(m => [String(m.id), Number(m.p)])); xs.forEach(x => mp.set(String(x.e.model_id), Number(x.to)));
-        const ps = [...mp.values()].filter(p => p > 0); const limN = xs[0].e.cc === 'BR' ? 4 : 5; if (ps.length > 1 && Math.max(...ps) > Math.min(...ps) * limN * 0.98) over.push(k); });
-      if (over.length) { const bad = pick.filter(x => over.includes(x.e.cc + '|' + x.e.item_id)); alert(`次の ${over.length} 品は、直した値段をまとめて書くと同じカタログの値段の差の上限（BR 4倍・他 5倍）を超えるので書きません:\n\n・` + bad.slice(0, 12).map(x => `${x.e.cc} ${x.e.name}${x.e.vari ? ' ▸ ' + x.e.vari : ''}：${paLoc(x.e.cc, x.to)}`).join('\n・') + '\n\n値段の幅を縮めてから、もう一度書いてください'); pick = pick.filter(x => !bad.includes(x)); if (!pick.length) return; } }
+    const widths = paBatchPriceWidths(pick, freshPrices);
+    if (paintBatchWidths) paintBatchWidths(widths);
+    const held = pick.filter(x => widths.get(paPriceItemKey(x.e))?.over);
+    if (held.length) {
+      const affected = new Map(held.map(x => [paPriceItemKey(x.e), x.e]));
+      const details = [...affected].slice(0, 12).map(([key, e]) => `・${e.cc} ${e.name}\n  ${paPriceWidthText(e.cc, widths.get(key))}`);
+      alert(`${affected.size}カタログの${held.length}明細は、価格幅がポータルの一括上限を超えるため保留します。\n\n${details.join('\n')}${affected.size > 12 ? `\n…ほか${affected.size - 12}カタログ` : ''}`);
+      pick = pick.filter(x => !widths.get(paPriceItemKey(x.e))?.over);
+      if (!pick.length) return;
+    }
     /* ★2026-10-24 全体レビュー（出品管理 #35）：手で打った値段が赤字になる行は書かない（「500.000」の貼り付け・打ち間違い）。提案の値段はそのまま */
     { const _loss = pick.filter(x => { if (PA.edit[x.e.key] == null) return false; try { const pf = x.e.profitAt ? x.e.profitAt(x.to) : null; return pf != null && pf < 0; } catch (_) { return false; } });
       if (_loss.length) { alert(`次の ${_loss.length} 明細は、手で入れた値段だと売れると損が出るので書きません（打ち間違いを防ぐため）:\n\n・` + _loss.slice(0, 12).map(x => `${x.e.cc} ${x.e.name}${x.e.vari ? ' ▸ ' + x.e.vari : ''}：${paLoc(x.e.cc, x.to)}`).join('\n・') + (_loss.length > 12 ? `\n…ほか${_loss.length - 12}件` : '') + '\n\n値段を直すか、欲しい利益の欄に0以上を入れ直してください'); pick = pick.filter(x => !_loss.includes(x)); if (!pick.length) return; } }
