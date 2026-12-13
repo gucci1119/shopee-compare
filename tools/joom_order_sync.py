@@ -83,9 +83,11 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                             '$.shipment', json(COALESCE(
                                 json_extract(joom_orders.summary, '$.shipment'),
                                 json_extract(excluded.summary, '$.shipment'))),
-                            '$.pricing', json(COALESCE(
-                                json_extract(joom_orders.summary, '$.pricing'),
-                                json_extract(excluded.summary, '$.pricing'))),
+                            '$.pricing', json(CASE
+                                WHEN json_type(excluded.summary, '$.pricing') = 'object' THEN json_patch(
+                                    json_extract(excluded.summary, '$.pricing'),
+                                    COALESCE(json_extract(joom_orders.summary, '$.pricing'), '{}'))
+                                ELSE json_extract(joom_orders.summary, '$.pricing') END),
                             '$.shipping_options', json(CASE
                                 WHEN json_extract(excluded.summary, '$.shipping_options.warehouse_fulfillment') = 1
                                 THEN json_set(COALESCE(
@@ -113,8 +115,9 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                    OR (excluded.updated_at = joom_orders.updated_at AND (
                        (json_extract(joom_orders.summary, '$.shipment') IS NULL
                         AND json_type(excluded.summary, '$.shipment') = 'object')
-                       OR (json_extract(joom_orders.summary, '$.pricing') IS NULL
-                           AND json_type(excluded.summary, '$.pricing') = 'object')
+                       OR EXISTS (
+                           SELECT 1 FROM json_each(excluded.summary, '$.pricing') AS incoming
+                           WHERE json_extract(joom_orders.summary, '$.pricing.' || incoming.key) IS NULL)
                        OR (json_extract(joom_orders.summary, '$.shipping_options') IS NULL
                            AND json_type(excluded.summary, '$.shipping_options') = 'object')
                        OR (json_extract(excluded.summary, '$.shipping_options.warehouse_fulfillment') = 1

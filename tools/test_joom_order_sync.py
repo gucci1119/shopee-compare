@@ -4,6 +4,50 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from . import joom_order_sync
+from .joom_orders import _order_pricing
+
+
+class ShippingPricingTest(unittest.TestCase):
+    def test_shipping_prices_are_distinct_and_preserved_in_snapshot(self):
+        order = {
+            "store_id": "store-test",
+            "order_id": "order-test",
+            "updated_at": "2026-12-13T18:00:00+00:00",
+            "status": "approved",
+            "fulfillment_allowed": True,
+        }
+        prices = {
+            "buyerGmv": "29.50",
+            "joomShippingPrice": "4.50",
+            "specialLogisticsPriceConditions": "merchantWillBeChargedForUsingJoomLogistics",
+        }
+
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "orders.sqlite"
+
+            def sync(pricing):
+                with patch.object(joom_order_sync, "read_orders", return_value=[{**order, "pricing": pricing}]):
+                    joom_order_sync.sync_orders(database, order["store_id"], "test-only")
+                return joom_order_sync.read_order_snapshot(database, order["store_id"])["orders"][0]["pricing"]
+
+            self.assertEqual(sync({"buyer_paid": "29.50"}), {"buyer_paid": "29.50"})
+            expected = {
+                "buyer_paid": "29.50",
+                "buyer_joom_shipping": "4.50",
+                "joom_shipping_condition": "merchantWillBeChargedForUsingJoomLogistics",
+            }
+            self.assertEqual(sync(_order_pricing(prices)), expected)
+            self.assertEqual(
+                sync(_order_pricing({**prices, "actualJoomShippingPrice": "0"})),
+                {**expected, "joom_shipping_cost": "0"},
+            )
+            self.assertEqual(sync({"buyer_paid": "29.50"}), {**expected, "joom_shipping_cost": "0"})
+
+    def test_malformed_logistics_pricing_is_omitted(self):
+        self.assertEqual(_order_pricing({
+            "joomShippingPrice": "4.50 USD",
+            "specialLogisticsPriceConditions": "unknown",
+        }), {})
 
 
 class WarehouseDispatchTest(unittest.TestCase):

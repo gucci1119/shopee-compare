@@ -303,6 +303,7 @@ def _order_pricing(prices):
         "buyer_paid": "buyerGmv",
         "order_price": "orderPrice",
         "commission": "commissionAmount",
+        "buyer_joom_shipping": "joomShippingPrice",
         "joom_shipping_cost": "actualJoomShippingPrice",
         "refund": "refundAmount",
     }
@@ -311,6 +312,12 @@ def _order_pricing(prices):
         value = _money_amount(prices.get(source))
         if value is not None:
             result[name] = value
+    condition = prices.get("specialLogisticsPriceConditions")
+    if condition in (
+        "merchantWillBeChargedForUsingJoomLogistics", "merchantWillBePayedJoomShippingPrice",
+        "notApplicable", "willBeDeterminedAfterFulfill",
+    ):
+        result["joom_shipping_condition"] = condition
     return result
 
 
