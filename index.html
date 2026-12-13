@@ -2147,7 +2147,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-132500';
+  const APP_BUILD = '20261213-144805';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -13632,20 +13632,31 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const ref = p.get('ref') || '';
       const buyer = p.get('buyer') || '';
       const rid = p.get('rid') || '';
-      if (p.get('src') !== 'sr' || !site || pcIsWaOrigin(site) || p.get('auto') !== '1' ||
-          p.get('noins') !== '1' || p.get('plan') !== '1' || p.has('zero') || p.has('mode') ||
-          !/^[0-9a-f]{32}$/.test(id) || !ref || !buyer || !rid) return null;
+      if (p.get('src') !== 'sr' || !site || pcIsWaOrigin(site) ||
+          !/^[0-9a-f]{32}$/.test(id) || !buyer || !rid || p.has('zero')) return null;
+      const kind = p.get('mode') === 'quote' ? 'quote' : 'add';
+      if (kind === 'quote') {
+        if (['auto', 'dry', 'update', 'shopAmt', 'publish', 'noins'].some(key => p.has(key))) return null;
+      } else if (p.get('auto') !== '1' || p.get('noins') !== '1' ||
+          p.get('plan') !== '1' || p.has('mode') || !ref) return null;
       if (window.parent === window || window.parent.location.origin !== location.origin) return null;
       const frame = window.frameElement;
       if (!frame || frame.getAttribute('data-smd-request-worker') !== id) return null;
-      return { parent: window.parent, origin: location.origin, buyer, rid, ref };
+      return { kind, parent: window.parent, origin: location.origin, buyer, rid, ref };
     } catch (_) { return null; }
   }
 
   function pcRequestReply(p, data, chatOrigin = pcChatOrigin(p.get('o'))) {
     try {
       const worker = pcRequestWorker(p);
-      if (worker) { worker.parent.postMessage(data, worker.origin); return; }
+      if (worker) {
+        if (worker.kind === 'quote') {
+          if (!data.smdQuoteResult) return;
+          const { rqKey, openapiUrl, ...quote } = data.smdQuoteResult;
+          worker.parent.postMessage({ buyer: worker.buyer, ref: worker.ref, rid: worker.rid, quote }, worker.origin);
+        } else worker.parent.postMessage(data, worker.origin);
+        return;
+      }
       const opener = window.opener;
       if (chatOrigin && opener && !opener.closed) opener.postMessage(data, chatOrigin);
     } catch (_) {}
@@ -13665,7 +13676,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const zsrWin = e.origin === 'https://zsr.app';
     const fromZalo = window.parent !== window && e.source === window.parent && (e.origin === 'file://' || e.origin === 'null' || zsrWin);
     const worker = pcRequestWorker();
-    const fromWorker = worker && e.source === worker.parent && e.origin === worker.origin &&
+    const fromWorker = worker?.kind === 'add' && e.source === worker.parent && e.origin === worker.origin &&
       d.buyer === worker.buyer && d.ref === worker.ref && d.rid === worker.rid;
     if (!fromWorker && !fromZalo && (!to || to !== pcChatOrigin(pcQuote.o) || !op || e.source !== op)) return;
     if (fromWorker || fromZalo) op = e.source;
@@ -13962,14 +13973,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const n = String((d && d.name) || ''); const m = n.match(/美品|極美品|良品|動作確認済み?|動作未確認|傷あり|傷や汚れあり|やや傷|ジャンク/); return m ? m[0] : '';
   }
   function pcQuoteApiReply(p) {
-    const tell = (obj) => { try { const op = window.opener; const to = pcChatOrigin(p.get('o')); if (to && op && !op.closed) op.postMessage({ smdQuoteResult: obj }, to); } catch (_) {} };   /* ★2026-10-24 価格計算レビュー3：'*' をやめる */
+    const tell = obj => pcRequestReply(p, { smdQuoteResult: obj });
     const t0 = Date.now(), reqId = p.get('rid') || '';
     const nativeWhatsApp = p.get('o') === 'https://wa-sr.local';
     let quoteFxPending = nativeWhatsApp && pcRateIsDefault();
     if (quoteFxPending) applyFxRates().finally(() => { quoteFxPending = false; });
     /* ★2026-11-06 03-12（SR 6.19.101・spec 20.1）：req_find を呼べるように、読むだけの鍵 rq（WRITE_TOKEN から作る24字・req_find にだけ効く）と GAS の URL を返事に入れる。
        渡す先は tell と同じ（開いた元が webchat・WhatsApp の時だけ）。書き込みの鍵（WRITE_TOKEN）は渡さない */
-    let rqV = ''; try { if (window.__smdReqKey) window.__smdReqKey().then(v => { rqV = /^[0-9a-f]{24}$/.test(String(v || '')) ? String(v) : ''; }).catch(() => {}); } catch (_) {}
+    let rqV = ''; try { if (!pcRequestWorker(p) && window.__smdReqKey) window.__smdReqKey().then(v => { rqV = /^[0-9a-f]{24}$/.test(String(v || '')) ? String(v) : ''; }).catch(() => {}); } catch (_) {}
     const gasU = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(String(settings.openapiUrl || '')) ? String(settings.openapiUrl) : '';
     /* ★2026-11-14 &qty=N（2〜99）の数量割引：その国の Request page が割引に入っているかの控え req_bundle_map を読む（まとめ買いと同じ控え・読み終えるまで最長12秒待つ） */
     { const qn0 = parseInt(String(p.get('qty') || ''), 10), cc0 = String(p.get('cc') || 'BR').toUpperCase();
@@ -15783,7 +15794,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             { const why0 = (p.get('mode') === 'quote' || p.get('auto') === '1') ? pcChatOpenerWhy(p) : '';   /* ★2026-10-24 価格計算レビュー1 */
               if (why0) { const t9 = '⚠ 自動では進めません：' + why0 + '。中身を確かめて、要る時だけ下のボタンを手で押してください'; if (m0) m0.textContent = t9; try { toast(t9, 8000); } catch (_) {}
                 /* ★2026-11-13 03：止まった時も呼び出し元へ必ず返す（返せる相手の時だけ・rid 付き）＝道具が時間切れで「作りました」にしない */
-                try { const op = window.opener, to = pcChatOrigin(p.get('o')); if (to && op && !op.closed) op.postMessage(p.get('mode') === 'quote' ? { smdQuoteResult: { ok: false, rid: p.get('rid') || '', err: t9 } } : { smdReqStatus: 'err', msg: t9, buyer: p.get('buyer') || '', ref: p.get('ref') || '', rid: p.get('rid') || p.get('ref') || '' }, to); } catch (_) {}
+                pcRequestReply(p, p.get('mode') === 'quote' ? { smdQuoteResult: { ok: false, rid: p.get('rid') || '', err: t9 } } : { smdReqStatus: 'err', msg: t9, buyer: p.get('buyer') || '', ref: p.get('ref') || '', rid: p.get('rid') || p.get('ref') || '' });
                 return; } }
             if (p.get('mode') === 'quote') { pcQuoteApiReply(p); return; }   /* ★2026-10-24 チャットで完結 */
             if (p.get('auto') === '1') {
@@ -72290,6 +72301,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     if (settings.writeToken && (settings.openapiUrlMain || settings.openapiUrl) && !demoOn()) {
       document.documentElement.setAttribute('data-smd-request-worker-ready', '1');
+      document.documentElement.setAttribute('data-smd-request-quote-ready', '1');
     }
     try { smdLeadTab(); } catch (_) {}   /* ★2026-11-15 05（通信の効率化）：代表のタブの取り札を申し込む（取れたタブだけが自動の読み書きを回す）。★2026-11-17 全体レビュー中11：ログインの後に（前はログインより前＝ログイン画面で止まったタブが取り札を持ち、その PC の自動処理が全部止まった） */
     injectLogout();
