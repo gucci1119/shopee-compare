@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -243,13 +244,16 @@ class PortalHandler(BaseHTTPRequestHandler):
             return
         store = self.server.store
         if self.route == TRAFFIC_ROUTE:
-            periods = {"": 30, "days=7": 7, "days=30": 30, "days=90": 90}
-            days = periods.get(self.path.partition("?")[2])
+            period, product_param, product_id = self.path.partition("?")[2].partition("&product_id=")
+            days = {"": 30, "days=7": 7, "days=30": 30, "days=90": 90}.get(period)
             if days is None:
                 self._json(400, {"error": "invalid_period"})
                 return
+            if product_param and not re.fullmatch(r"[a-fA-F0-9]{24}", product_id):
+                self._json(400, {"error": "invalid_product"})
+                return
             try:
-                result = read_traffic(store.traffic_database, store.store_id, days)
+                result = read_traffic(store.traffic_database, store.store_id, days, product_id=product_id or None)
             except (OSError, sqlite3.Error):
                 self._json(503, {"error": "storage"})
             else:

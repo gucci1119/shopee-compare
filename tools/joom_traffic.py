@@ -179,7 +179,7 @@ def sync_traffic(database, store, token, *, opener=None):
             )
 
 
-def read_traffic(database, store, days):
+def read_traffic(database, store, days, *, product_id=None):
     with closing(_connect(database)) as db:
         db.execute("BEGIN")
         status = db.execute("SELECT * FROM joom_traffic_status WHERE store_id=?", (store,)).fetchone()
@@ -201,7 +201,16 @@ def read_traffic(database, store, days):
                FROM joom_traffic_day WHERE store_id=? AND day BETWEEN ? AND ? AND product_id<>''
                GROUP BY product_id ORDER BY opens DESC, carts DESC, favorites DESC, product_id""", params,
         )]
+        product_daily = None
+        if product_id is not None:
+            rows = db.execute(
+                """SELECT day, impressions, opens, favorites, carts, orders FROM joom_traffic_day
+                   WHERE store_id=? AND day BETWEEN ? AND ? AND product_id=? ORDER BY day""",
+                (*params, product_id),
+            )
+            product_daily = [dict(row) for row in rows]
     return {
+        **({"product_daily": product_daily} if product_daily is not None else {}),
         "source_updated_at": status["source_updated_at"] if status else None,
         "last_success_at": status["last_success_at"] if status else None,
         "last_checked_at": status["last_checked_at"] if status else None,

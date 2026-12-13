@@ -64,6 +64,13 @@ class JoomTrafficTest(unittest.TestCase):
             self.assertEqual(len(result["daily"]), 1)
             self.assertEqual(len(result["products"]), 51)
             self.assertEqual(result["daily"][0]["favorites"], 0)
+            self.assertNotIn("product_daily", result)
+            product = read_traffic(database, STORE, 7, product_id=PRODUCT)
+            self.assertEqual(product["product_daily"], [{
+                "day": DAY, "impressions": None, "opens": 7, "favorites": 0, "carts": 2, "orders": 1,
+            }])
+            self.assertEqual(read_traffic(database, STORE, 7, product_id="b" * 24)["product_daily"], [])
+            self.assertEqual(read_traffic(database, "different-store", 7, product_id=PRODUCT)["product_daily"], [])
             self.assertEqual(result["products"][0], {
                 "product_id": PRODUCT, "impressions": None, "opens": 7, "favorites": 0,
                 "carts": 2, "orders": 1,

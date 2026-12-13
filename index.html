@@ -2147,7 +2147,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-195332';
+  const APP_BUILD = '20261213-202028';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -18484,6 +18484,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         const salesLink = item.purchasable === true && editUrl
           ? '<br><a href="https://joom.com/products/' + encodeURIComponent(item.product_id) +
             '" target="_blank" rel="noopener noreferrer">' + esc(joomLabel('販売ページ', 'Listing page')) + ' ↗</a>' : '';
+        const trafficLink = editUrl ? '<br><a href="#traffic?joomProduct=' + encodeURIComponent(item.product_id) + '">' +
+          esc(joomLabel('アクセス履歴', 'Traffic history')) + '</a>' : '';
         const listingStatus = joomProductListStatus(item);
         const statusLabel = Object.hasOwn(JOOM_PRODUCT_STATES, listingStatus) && listingStatus
           ? joomLabel(...JOOM_PRODUCT_STATES[listingStatus]) : (listingStatus || '—');
@@ -18495,7 +18497,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           const value = traffic?.[key];
           return '<td style="text-align:right">' + (Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString() : '—') + '</td>';
         }).join('');
-        return '<tr><td>' + esc(item.name) + editLink + salesLink + '</td><td>' + esc(item.product_sku) +
+        return '<tr><td>' + esc(item.name) + editLink + salesLink + trafficLink + '</td><td>' + esc(item.product_sku) +
           renderJoomProductVariants(item) + '</td><td' + statusTitle + '>' + esc(statusLabel) + '</td><td>' +
           esc(publication) + (restrictions ? '<div class="smd-dim">' + esc(restrictions) + '</div>' : '') +
           '</td>' + metricCells + '<td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
@@ -26190,13 +26192,15 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         return;
       }
       const requestedDays = Number(period.value);
-      const response = await joomPortalFetch('/joom-analytics?days=' + requestedDays, {
+      const productId = /^#traffic\?joomProduct=([a-f0-9]{24})$/i.exec(location.hash)?.[1];
+      const productParam = productId ? '&product_id=' + encodeURIComponent(productId) : '';
+      const response = await joomPortalFetch('/joom-analytics?days=' + requestedDays + productParam, {
         cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(15000)
       });
       if (!response.ok) throw new Error('Traffic HTTP ' + response.status);
       const data = await response.json();
       if (request !== joomTrafficRequest || state.marketplaceMode !== 'joom') return;
-      paintJoomTraffic(host, data, requestedDays);
+      paintJoomTraffic(host, data, requestedDays, productId);
     } catch (error) {
       if (request !== joomTrafficRequest) return;
       host.textContent = joomLabel('Joomのアクセスを読み込めません。GCS WindowsのJoom連携を確認してください。',
@@ -26207,7 +26211,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     }
   }
 
-  function paintJoomTraffic(host, data, requestedDays) {
+  function paintJoomTraffic(host, data, requestedDays, productId) {
     const count = value => Number.isFinite(value) ? value.toLocaleString() : '—';
     const timestamp = value => new Date(value).toLocaleString(i18nOn() ? 'en-GB' : 'ja-JP', {
       timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short'
@@ -26237,10 +26241,23 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       '照会済み ' + days.length + ' / ' + requestedDays + '日（' + days[0] + '〜' + days.at(-1) + '）・日別集計あり ' + rows.size + '日',
       'Checked ' + days.length + ' of ' + requestedDays + ' days (' + days[0] + ' to ' + days.at(-1) + '); daily data for ' + rows.size + (rows.size === 1 ? ' day' : ' days')
     ) : '';
+    const productDaily = new Map((data.product_daily || []).map(row => [row.day, row]));
+    const productHistory = productId ? '<div class="tool-card" style="max-width:none" id="joom-product-history">' +
+      '<div><a href="#traffic">' + esc(joomLabel('全体のアクセス', 'All traffic')) + '</a></div>' +
+      '<h3>' + esc(joomLabel('商品の日別アクセス履歴', 'Daily traffic by product')) + '</h3>' +
+      '<p data-product-name>' + esc(productId) + '</p>' +
+      (!Array.isArray(data.product_daily) ? '<p role="status">' +
+        esc(joomLabel('このPCのJoom連携で日別の商品履歴を取得できません。', 'The Joom connection on this PC could not return daily product traffic.')) + '</p>' :
+        '<p class="smd-dim">' + esc(joomLabel('日別集計あり ' + productDaily.size + '日',
+          'Daily metrics reported for ' + productDaily.size + (productDaily.size === 1 ? ' day' : ' days'))) + '</p>' +
+        (days.length ? '<div style="overflow:auto;max-height:360px"><table class="smd-table"><thead><tr><th scope="col">' +
+          esc(joomLabel('日付', 'Date')) + '</th>' + heading + '</tr></thead><tbody>' +
+          days.slice().reverse().map(day => '<tr><th scope="row">' + esc(day) + '</th>' + cells(productDaily.get(day) || {}) + '</tr>').join('') +
+          '</tbody></table></div>' : '')) + '</div>' : '';
     host.innerHTML = (status ? '<p class="smd-dim" role="status">' + esc(status) + '</p>' : '') +
       '<p class="smd-dim">' + esc(joomLabel('Joomの集計日（モスクワ時間）。「—」はJoomから数字が返っていない項目です。',
         'Joom reporting dates use Moscow time. A dash indicates a metric Joom did not return.')) + '</p>' +
-      (queried ? '<p class="smd-dim">' + esc(queried) + '</p>' : '') +
+      (queried ? '<p class="smd-dim">' + esc(queried) + '</p>' : '') + productHistory +
       (days.length ? '<div class="tool-card" style="max-width:none"><h3>' +
         esc(joomLabel('日別の推移', 'Daily traffic')) + '</h3>' +
         (data.daily.length ? '<div style="height:245px"><canvas id="joom-traffic-chart"></canvas></div>' :
@@ -26274,13 +26291,16 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
       });
     }
+    const name = host.querySelector('#joom-product-history [data-product-name]');
     const productTable = host.querySelector('#joom-traffic-products');
-    if (!productTable) return;
+    if (!name && !productTable) return;
     const search = host.querySelector('#joom-traffic-search');
     const sort = host.querySelector('#joom-traffic-sort');
     const drawProducts = () => {
-      if (!productTable.isConnected) return;
       const products = new Map((state.orders.joom.catalog?.products?.products || []).map(row => [row.product_id, row]));
+      const selected = products.get(productId);
+      if (name?.isConnected && selected) name.textContent = [selected.name, selected.product_sku].filter(Boolean).join(' · ');
+      if (!productTable?.isConnected) return;
       const query = search.value.trim().toLowerCase();
       const key = sort.value;
       const matching = data.products.filter(row => {
@@ -26293,11 +26313,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         return '<tr><th scope="row"><a target="_blank" rel="noopener noreferrer" href="https://merchant.joom.com/panel/products/' +
           encodeURIComponent(row.product_id) + '">' + esc(product?.name || row.product_id) + '</a>' +
           (product?.product_sku ? ' <small class="smd-dim">' + esc(product.product_sku) + '</small>' : '') +
-          '</th>' + cells(row) + '</tr>';
+          '<br><a href="#traffic?joomProduct=' + encodeURIComponent(row.product_id) + '">' +
+          esc(joomLabel('日別履歴', 'Daily history')) + '</a></th>' + cells(row) + '</tr>';
       }).join('') || '<tr><td colspan="6">' + esc(joomLabel('一致する商品がありません。', 'No matching products.')) + '</td></tr>';
     };
-    search.oninput = drawProducts;
-    sort.onchange = drawProducts;
+    if (search) search.oninput = drawProducts;
+    if (sort) sort.onchange = drawProducts;
     drawProducts();
     if (!state.orders.joom.catalog) loadJoomProductSnapshot().then(drawProducts);
   }
@@ -35897,6 +35918,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       'Shopeeの出品直後と利益明細から、編集ページを対象の店舗で開けるように修正',
       'Joomの商品一覧で公開版と販売制限を表示し、診断の対象国・地域やSKUを確認できます。',
       'Joomモードのアクセス画面に、表示・商品ページ閲覧・お気に入り追加・カート追加・購入の日別と商品別の集計を追加しました。',
+      'Joomの出品一覧に「アクセス履歴」を追加しました。商品ごとの数字を日付で確認できます。',
       'Joomの在庫0を手動停止と分け、購入可能な商品に販売ページのリンクを表示します。',
       'Joomの商品一覧で差し戻し・審査中などの状態ごとに絞り込めます。各状態の件数と購入可否を表示します。',
       'Joomの商品一覧は1ページ50件表示。商品名、商品SKU、バリエーションSKUで検索できます。',
