@@ -1398,7 +1398,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           <a class="smd-btn" href="https://merchant.joom.com/panel/products/create" target="_blank" rel="noopener noreferrer">Joomで新規出品 ↗</a>
           <span class="smd-dim" role="status" data-joom-status></span>
         </div>
-        <div data-joom-products></div>
+        <div data-joom-products data-joom-listing-traffic></div>
       </section>
     </div>
     <div id="list-quota" style="display:none;padding:12px 20px"></div>
@@ -2147,7 +2147,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-120110';
+  const APP_BUILD = '20261213-124100';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -17816,6 +17816,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const joomStatusFields = [...document.querySelectorAll('[data-joom-status]')];
   const joomProductFields = [...document.querySelectorAll('[data-joom-products]')];
   const joomProductViews = new WeakMap();
+  const joomListingProducts = document.querySelector('[data-joom-listing-traffic]');
+  const JOOM_LISTING_METRICS = [
+    ['opens', '閲覧', 'Page views'],
+    ['favorites', 'お気に入り追加', 'Favorites added'],
+    ['carts', 'カート追加', 'Cart additions']
+  ];
   const JOOM_PRODUCT_PAGE_SIZE = 50;
   const JOOM_PRODUCT_STATES = {
     '': ['すべての状態', 'All statuses'],
@@ -18437,7 +18443,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if (details.open) expanded.add(details.dataset.joomVariantProduct);
       else expanded.delete(details.dataset.joomVariantProduct);
     }
-    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'), joomLabel('公開版・販売制限', 'Publication & restrictions'), joomLabel('Joomの診断', 'Joom diagnostics')];
+    const metrics = view.trafficStatus ? JOOM_LISTING_METRICS : [];
+    const headings = [joomLabel('商品名', 'Product name'), 'SKU', joomLabel('Joomの状態', 'Joom status'),
+      joomLabel('公開版・販売制限', 'Publication & restrictions'),
+      ...metrics.map(([, ja, en]) => joomLabel(ja, en)), joomLabel('Joomの診断', 'Joom diagnostics')];
     table.innerHTML = shown.length ? '<div style="overflow:auto"><table><thead><tr>' +
       headings.map(heading => '<th scope="col">' + esc(heading) + '</th>').join('') +
       '</tr></thead><tbody>' + shown.map(item => {
@@ -18453,10 +18462,15 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         const statusTitle = listingStatus !== item.status ? ' title="Joom: ' + esc(item.status) + '"' : '';
         const publication = item.purchasable ? joomLabel('公開版あり', 'Published version') : joomLabel('公開版なし', 'No published version');
         const restrictions = item.purchasable ? joomPublicationRestrictions(item, diagnostics) : '';
+        const traffic = view.trafficByProduct?.get(item.product_id);
+        const metricCells = metrics.map(([key]) => {
+          const value = traffic?.[key];
+          return '<td style="text-align:right">' + (Number.isSafeInteger(value) && value >= 0 ? value.toLocaleString() : '—') + '</td>';
+        }).join('');
         return '<tr><td>' + esc(item.name) + editLink + salesLink + '</td><td>' + esc(item.product_sku) +
           renderJoomProductVariants(item) + '</td><td' + statusTitle + '>' + esc(statusLabel) + '</td><td>' +
           esc(publication) + (restrictions ? '<div class="smd-dim">' + esc(restrictions) + '</div>' : '') +
-          '</td><td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
+          '</td>' + metricCells + '<td>' + renderJoomProductIssues(item, diagnostics) + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '';
     for (const details of table.querySelectorAll('[data-joom-variant-product]')) {
       details.open = expanded.has(details.dataset.joomVariantProduct);
@@ -18497,6 +18511,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           previous: field.querySelector('[data-previous]'), next: field.querySelector('[data-next]'),
           count: field.querySelector('[data-count]'), page: 1, expanded: new Set()
         };
+        if (field === joomListingProducts) {
+          view.trafficStatus = document.createElement('div');
+          view.trafficStatus.className = 'smd-dim';
+          view.trafficStatus.setAttribute('role', 'status');
+          view.table.before(view.trafficStatus);
+        }
         joomProductViews.set(field, view);
         view.stateFilter.replaceChildren(...Object.keys(JOOM_PRODUCT_STATES).map(status => new Option('', status)));
         const applyFilters = () => {
@@ -18513,6 +18533,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       }
       view.products = products.products;
       view.diagnostics = diagnostics;
+      if (view.trafficStatus && view.trafficStore !== snapshot.store_id) {
+        view.trafficStore = snapshot.store_id;
+        view.trafficByProduct = null;
+        view.trafficRequest = null;
+        view.trafficRequestedAt = 0;
+        view.trafficStatus.textContent = '';
+      }
       view.summary.textContent = [status, diagnosticStatus].filter(Boolean).join(' ・ ');
       view.controls.style.display = view.products.length ? '' : 'none';
       view.search.placeholder = joomLabel('商品名・SKUで検索', 'Search products or SKUs');
@@ -18526,6 +18553,45 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       view.next.textContent = joomLabel('次のページ', 'Next page');
       renderJoomProductPage(view);
     });
+  }
+
+  async function loadJoomListingTraffic(force = false) {
+    const view = joomProductViews.get(joomListingProducts);
+    const snapshot = state.orders.joom.snapshot;
+    if (demoOn() || state.page !== 'list' || state.marketplaceMode === 'shopee' ||
+        document.getElementById('list-joom').style.display === 'none' ||
+        snapshot?.auth_status !== 'authorized' || !view?.products.length ||
+        view.trafficStore !== snapshot.store_id || view.trafficRequest ||
+        (!force && Date.now() - view.trafficRequestedAt < 60000)) return;
+    const request = {};
+    view.trafficRequest = request;
+    view.trafficRequestedAt = Date.now();
+    view.trafficStatus.textContent = joomLabel('直近30日間の反応を確認中…', 'Checking traffic for the last 30 days…');
+    try {
+      const response = await joomPortalFetch('/joom-analytics?days=30', {
+        cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(15000)
+      });
+      if (!response.ok) throw new Error('Joom traffic HTTP ' + response.status);
+      const data = await response.json();
+      if (view.trafficRequest !== request || joomProductViews.get(joomListingProducts) !== view) return;
+      if (!Array.isArray(data.products) || !Array.isArray(data.coverage)) throw new Error('Invalid Joom traffic response');
+      view.trafficByProduct = new Map(data.products.map(row => [row.product_id, row]));
+      const first = data.coverage[0], last = data.coverage.at(-1);
+      const period = first && last ? first + '〜' + last : '';
+      view.trafficStatus.textContent = [
+        joomLabel('商品別の反応（直近30日）', 'Product traffic (last 30 days)'),
+        period,
+        data.error ? joomLabel('最新の取得に失敗', 'Latest sync failed')
+          : view.trafficByProduct.size === 0 ? joomLabel('Joomから商品別の集計行はまだありません', 'Joom has not reported product traffic yet') : '',
+        joomLabel('— は集計値なし', '— indicates no reported value')
+      ].filter(Boolean).join(' ・ ');
+      renderJoomProductPage(view);
+    } catch (_) {
+      if (view.trafficRequest !== request || joomProductViews.get(joomListingProducts) !== view) return;
+      view.trafficStatus.textContent = joomLabel('商品別の反応を取得できませんでした', 'Could not fetch product traffic');
+    } finally {
+      if (view.trafficRequest === request) view.trafficRequest = null;
+    }
   }
 
   function refreshJoomInOrders() {
@@ -18578,6 +18644,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if (!Array.isArray(snapshot.orders?.orders) || !Array.isArray(snapshot.products?.products)) throw new Error();
       connection.snapshot = snapshot;
       if (!demoOn()) renderJoomSnapshot(snapshot);
+      loadJoomListingTraffic(force);
       if (snapshot.auth_status === 'authorized' && snapshot.products.products.length) {
         let diagnostics = { error: true };
         try {
@@ -35715,6 +35782,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-13', items: [
+      'Joomの出品一覧で直近30日の閲覧・お気に入り追加・カート追加を確認できます。',
       'Shopeeの出品直後と利益明細から、編集ページを対象の店舗で開けるように修正',
       'Joomの商品一覧で公開版と販売制限を表示し、診断の対象国・地域やSKUを確認できます。',
       'Joomモードのアクセス画面に、表示・商品ページ閲覧・お気に入り追加・カート追加・購入の日別と商品別の集計を追加しました。',
@@ -35725,6 +35793,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '値付けの見直しで、移し先のカタログがあっても単品を選べます。元の明細が在庫0なら、単品を在庫0・非公開で作成します。',
       'VNは上限価格でも粗利が0円以下の商品に「在庫0で残す」を表示します。操作してもカタログや受注済みの注文は残ります。',
     ], itemsEn: [
+      'Joom listings show product page views, favorites and cart additions over the last 30 days.',
       'Joom listings show publication and sales restrictions, with affected markets or SKUs in each diagnostic.',
       'Joom Traffic shows impressions, product page opens, favorites, cart additions and purchases by day and product.',
       'Joom lists out-of-stock products separately from manually disabled products and links to purchasable listings.',
@@ -52039,7 +52108,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       else { help.style.display = ''; help.innerHTML = HT[htKey]; }
     }
     if (tab === 'status') renderListingStatus();
-    else if (tab === 'joom') loadJoomSnapshot();
+    else if (tab === 'joom') { loadJoomSnapshot(); loadJoomListingTraffic(); }
     else if (tab === 'quota') renderListingQuota();
     else if (tab === 'analysis') { if (anaSub === 'coverage') renderCoverage(); else if (anaSub === 'newacct') renderNewAcct(); else renderListingAnalysis(); }
     else if (tab === 'ledger') renderLedger();
