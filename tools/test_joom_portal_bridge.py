@@ -5,10 +5,33 @@ from threading import Event
 from unittest.mock import patch
 
 from . import joom_portal_bridge as bridge
-from .joom_orders import JoomReadError
+from .joom_orders import JoomReadError, _product_variant_summary
 
 
 class JoomPortalSnapshotTests(unittest.TestCase):
+    def test_variant_shipping_fields_preserve_units_and_missing_values(self):
+        variant = _product_variant_summary({
+            "shippingWeight": 0.18,
+            "shippingLength": 20.8,
+            "shippingWidth": 12,
+            "shippingHeight": 9.8,
+            "inventory": 1,
+        })
+        self.assertEqual(variant["shipping_weight_kg"], 0.18)
+        self.assertEqual(variant["shipping_length_cm"], 20.8)
+        self.assertEqual(variant["shipping_width_cm"], 12)
+        self.assertEqual(variant["shipping_height_cm"], 9.8)
+        self.assertEqual(variant["inventory"], 1)
+
+        missing = _product_variant_summary({
+            "shippingWeight": 0, "shippingLength": True,
+            "shippingWidth": "12", "shippingHeight": float("inf"),
+        })
+        self.assertIsNone(missing["shipping_weight_kg"])
+        self.assertIsNone(missing["shipping_length_cm"])
+        self.assertIsNone(missing["shipping_width_cm"])
+        self.assertIsNone(missing["shipping_height_cm"])
+
     def test_order_refresh_finishes_while_product_refresh_is_waiting(self):
         store = bridge.StoreSnapshot(Path("."), "test-store")
         catalog_started = Event()

@@ -235,6 +235,14 @@ def _product_variant_summary(variant):
     for source, name in (("inventory", "inventory"), ("effectiveStock", "effective_stock")):
         value = variant.get(source)
         result[name] = value if type(value) is int and 0 <= value < 2**53 else None
+    for source, name in (
+        ("shippingWeight", "shipping_weight_kg"),
+        ("shippingLength", "shipping_length_cm"),
+        ("shippingWidth", "shipping_width_cm"),
+        ("shippingHeight", "shipping_height_cm"),
+    ):
+        value = variant.get(source)
+        result[name] = value if type(value) in (int, float) and 0 < value < 2**53 else None
     enabled = variant.get("enabled")
     result["enabled"] = enabled if type(enabled) is bool else None
     return result
