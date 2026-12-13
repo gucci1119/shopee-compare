@@ -2166,7 +2166,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-215158';
+  const APP_BUILD = '20261213-221736';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -18456,16 +18456,38 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
 
   function joomPublicationRestrictions(item, diagnostics) {
     const findings = diagnostics?.findings?.[item.product_id];
-    if (!Array.isArray(findings) || diagnostics?.error) return joomLabel('販売制限は未確認', 'Restrictions unverified');
+    if (!Array.isArray(findings) || diagnostics?.error) {
+      return [joomLabel('販売制限は未確認', 'Restrictions unverified')];
+    }
     const critical = findings.filter(issue => issue.kind === 'critical');
+    const regions = new Set(critical.flatMap(issue => Array.isArray(issue.regions)
+      ? issue.regions.filter(code => /^[A-Z]{2}$/.test(code)) : []));
+    const variants = new Set(critical.flatMap(issue => Array.isArray(issue.variant_skus) ? issue.variant_skus : []));
+    const messages = [];
     if (critical.some(issue => Array.isArray(issue.regions) && !issue.regions.length && !issue.variant_skus?.length)) {
-      return joomLabel('商品全体に販売制限あり', 'Listing-wide restriction');
+      messages.push(joomLabel('商品全体に販売制限あり', 'Listing-wide restriction'));
     }
-    if (critical.some(issue => issue.regions?.length || issue.variant_skus?.length)) {
-      return joomLabel('販売先・明細に制限あり', 'Market or variant restrictions');
+    if (regions.size) {
+      const namedMarkets = [
+        ['GB', '英国', 'UK'], ['AU', '豪州', 'Australia'], ['CA', 'カナダ', 'Canada']
+      ].filter(([code]) => regions.has(code)).map(([, ja, en]) => joomLabel(ja, en));
+      const count = regions.size.toLocaleString();
+      messages.push(joomLabel(`対象${count}地域に販売制限`, `Restrictions in ${count} ${regions.size === 1 ? 'market' : 'markets'}`) +
+        (namedMarkets.length ? joomLabel(`（${namedMarkets.join('・')}を含む）`, ` (including ${namedMarkets.join(', ')})`) : ''));
     }
-    if (critical.length) return joomLabel('販売制限の範囲は未確認', 'Restriction scope unverified');
-    return '';
+    if (variants.size) {
+      messages.push(joomLabel(`対象${variants.size}明細に販売制限`, `Restrictions on ${variants.size} ${variants.size === 1 ? 'variant' : 'variants'}`));
+    }
+    if (critical.length && !messages.length) messages.push(joomLabel('販売制限の範囲は未確認', 'Restriction scope unverified'));
+    const documentWarnings = [];
+    if (findings.some(issue => issue.title === 'Brand not authorized')) {
+      documentWarnings.push(joomLabel('ブランド未承認', 'Brand not authorized'));
+    }
+    if (findings.some(issue => issue.title === 'Manufacturer document missing.')) {
+      documentWarnings.push(joomLabel('製造元書類不足', 'Missing manufacturer document'));
+    }
+    if (documentWarnings.length) messages.push(documentWarnings.join(' ・ '));
+    return messages;
   }
 
   function renderJoomProductPage(view) {
@@ -18514,7 +18536,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           ? joomLabel(...JOOM_PRODUCT_STATES[listingStatus]) : (listingStatus || '—');
         const statusTitle = listingStatus !== item.status ? ' title="Joom: ' + esc(item.status) + '"' : '';
         const publication = item.purchasable ? joomLabel('公開版あり', 'Published version') : joomLabel('公開版なし', 'No published version');
-        const restrictions = item.purchasable ? joomPublicationRestrictions(item, diagnostics) : '';
+        const restrictions = item.purchasable ? joomPublicationRestrictions(item, diagnostics) : [];
         const traffic = view.trafficByProduct?.get(item.product_id);
         const metricCells = metrics.map(([key]) => {
           const value = traffic?.[key];
@@ -18531,7 +18553,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           : issues;
         return '<tr><td><strong>' + esc(item.name) + '</strong>' + actions + '</td><td>' + esc(item.product_sku) +
           renderJoomProductVariants(item, compact) + '</td><td' + statusTitle + '>' + esc(statusLabel) + '</td><td>' +
-          esc(publication) + (restrictions ? '<div class="smd-dim">' + esc(restrictions) + '</div>' : '') +
+          esc(publication) + restrictions.map(text => '<div class="smd-dim">' + esc(text) + '</div>').join('') +
           '</td>' + metricCells + '<td>' + issuesCell + '</td></tr>';
       }).join('') + '</tbody></table></div>' : '';
     for (const details of table.querySelectorAll('[data-joom-variant-product]')) {
@@ -35972,6 +35994,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-13', items: [
+      'Joomの出品一覧に販売制限のある地域数と、ブランド・製造元書類の指摘を表示します。',
       'Shopeeの値付けカードに、一括更新で保留になるカタログの価格幅と上限を表示します。',
       'Joomモードの出品一覧を画面幅まで広げ、販売ページを商品名の下から開けるようにしました。',
       'Joomの出品管理に登録数、公開版の有無、公開・在庫ありの商品数を表示します。',
