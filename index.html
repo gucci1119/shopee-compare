@@ -2147,7 +2147,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261213-144805';
+  const APP_BUILD = '20261213-190210';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -26189,13 +26189,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             'Click Refresh to allow access to the Joom connection on this PC.');
         return;
       }
-      const response = await joomPortalFetch('/joom-analytics?days=' + period.value, {
+      const requestedDays = Number(period.value);
+      const response = await joomPortalFetch('/joom-analytics?days=' + requestedDays, {
         cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(15000)
       });
       if (!response.ok) throw new Error('Traffic HTTP ' + response.status);
       const data = await response.json();
       if (request !== joomTrafficRequest || state.marketplaceMode !== 'joom') return;
-      paintJoomTraffic(host, data);
+      paintJoomTraffic(host, data, requestedDays);
     } catch (error) {
       if (request !== joomTrafficRequest) return;
       host.textContent = joomLabel('Joomのアクセスを読み込めません。GCS WindowsのJoom連携を確認してください。',
@@ -26206,7 +26207,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     }
   }
 
-  function paintJoomTraffic(host, data) {
+  function paintJoomTraffic(host, data, requestedDays) {
     const count = value => Number.isFinite(value) ? value.toLocaleString() : '—';
     const timestamp = value => new Date(value).toLocaleString(i18nOn() ? 'en-GB' : 'ja-JP', {
       timeZone: 'Asia/Tokyo', dateStyle: 'medium', timeStyle: 'short'
@@ -26214,26 +26215,40 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const status = [
       data.source_updated_at && joomLabel('Joomの集計更新 ', 'Joom report updated ') + timestamp(data.source_updated_at) + ' JST',
       data.last_success_at && joomLabel('最終取込 ', 'Last import ') + timestamp(data.last_success_at) + ' JST',
+      data.last_checked_at && joomLabel('最終照会 ', 'Last check ') + timestamp(data.last_checked_at) + ' JST',
       data.error && joomLabel('最新の取得に失敗しました。', 'The latest sync failed.')
     ].filter(Boolean).join(' · ');
     const heading = JOOM_TRAFFIC_METRICS.map(([, ja, en]) => '<th scope="col">' + esc(joomLabel(ja, en)) + '</th>').join('');
     const cells = row => JOOM_TRAFFIC_METRICS.map(([key]) => '<td>' + esc(count(row[key])) + '</td>').join('');
     const rows = new Map(data.daily.map(row => [row.day, row]));
     const days = data.coverage;
-    const totals = Object.fromEntries(JOOM_TRAFFIC_METRICS.map(([key]) => {
-      const reported = data.daily.map(row => row[key]).filter(Number.isFinite);
-      return [key, reported.length ? reported.reduce((sum, value) => sum + value, 0) : null];
-    }));
+    const totals = JOOM_TRAFFIC_METRICS.map(([key]) => {
+      const reported = days.map(day => rows.get(day)?.[key]).filter(Number.isFinite);
+      return { value: reported.length ? reported.reduce((sum, value) => sum + value, 0) : null,
+        days: reported.length };
+    });
+    const complete = totals.every(metric => metric.days === requestedDays);
+    const totalCells = totals.map(metric => {
+      const daysLabel = metric.days > 0 && metric.days < requestedDays
+        ? ' <small class="smd-dim">' + esc(joomLabel(metric.days + '日分', metric.days + (metric.days === 1 ? ' day reported' : ' days reported'))) + '</small>' : '';
+      return '<td>' + esc(count(metric.value)) + daysLabel + '</td>';
+    }).join('');
+    const queried = days.length ? joomLabel(
+      '照会済み ' + days.length + ' / ' + requestedDays + '日（' + days[0] + '〜' + days.at(-1) + '）・日別集計あり ' + rows.size + '日',
+      'Checked ' + days.length + ' of ' + requestedDays + ' days (' + days[0] + ' to ' + days.at(-1) + '); daily data for ' + rows.size + (rows.size === 1 ? ' day' : ' days')
+    ) : '';
     host.innerHTML = (status ? '<p class="smd-dim" role="status">' + esc(status) + '</p>' : '') +
       '<p class="smd-dim">' + esc(joomLabel('Joomの集計日（モスクワ時間）。「—」はJoomから数字が返っていない項目です。',
         'Joom reporting dates use Moscow time. A dash indicates a metric Joom did not return.')) + '</p>' +
+      (queried ? '<p class="smd-dim">' + esc(queried) + '</p>' : '') +
       (days.length ? '<div class="tool-card" style="max-width:none"><h3>' +
         esc(joomLabel('日別の推移', 'Daily traffic')) + '</h3>' +
         (data.daily.length ? '<div style="height:245px"><canvas id="joom-traffic-chart"></canvas></div>' :
           '<p role="status">' + esc(joomLabel('取得済みの期間に、Joomから返った集計行はありません。', 'Joom returned no metrics for the checked period.')) + '</p>') +
         '<div style="overflow:auto;max-height:360px"><table class="smd-table"><thead><tr><th scope="col">' +
         esc(joomLabel('日付', 'Date')) + '</th>' + heading + '</tr></thead><tbody>' +
-        '<tr><th scope="row">' + esc(joomLabel('期間合計', 'Period total')) + '</th>' + cells(totals) + '</tr>' +
+        '<tr><th scope="row">' + esc(complete ? joomLabel('期間合計', 'Period total') :
+          joomLabel('報告分の合計', 'Reported total')) + '</th>' + totalCells + '</tr>' +
         days.slice().reverse().map(day => '<tr><th scope="row">' + esc(day) + '</th>' + cells(rows.get(day) || {}) + '</tr>').join('') +
         '</tbody></table></div></div>' :
         '<p role="status">' + esc(joomLabel('Joomのアクセスは初回の取込待ちです。', 'Waiting for the first Joom traffic import.')) + '</p>') +
