@@ -80,9 +80,18 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                     updated_at = excluded.updated_at,
                     summary = CASE WHEN excluded.updated_at = joom_orders.updated_at
                         THEN json_set(joom_orders.summary,
-                            '$.shipment', json(COALESCE(
-                                json_extract(joom_orders.summary, '$.shipment'),
-                                json_extract(excluded.summary, '$.shipment'))),
+                            '$.shipment', json(CASE
+                                WHEN json_extract(joom_orders.summary, '$.shipment.tracking_number') =
+                                     json_extract(excluded.summary, '$.shipment.tracking_number')
+                                THEN json_set(json_extract(joom_orders.summary, '$.shipment'),
+                                    '$.provider', COALESCE(
+                                        NULLIF(json_extract(joom_orders.summary, '$.shipment.provider'), ''),
+                                        json_extract(excluded.summary, '$.shipment.provider'), ''),
+                                    '$.shipped_at', COALESCE(
+                                        json_extract(joom_orders.summary, '$.shipment.shipped_at'),
+                                        json_extract(excluded.summary, '$.shipment.shipped_at')))
+                                ELSE COALESCE(json_extract(joom_orders.summary, '$.shipment'),
+                                              json_extract(excluded.summary, '$.shipment')) END),
                             '$.pricing', json(CASE
                                 WHEN json_type(excluded.summary, '$.pricing') = 'object' THEN json_patch(
                                     json_extract(excluded.summary, '$.pricing'),
@@ -115,6 +124,12 @@ def sync_orders(database, store_id, access_token, *, opener=None, refresh_shippi
                    OR (excluded.updated_at = joom_orders.updated_at AND (
                        (json_extract(joom_orders.summary, '$.shipment') IS NULL
                         AND json_type(excluded.summary, '$.shipment') = 'object')
+                       OR (json_extract(joom_orders.summary, '$.shipment.tracking_number') =
+                           json_extract(excluded.summary, '$.shipment.tracking_number')
+                           AND ((NULLIF(json_extract(joom_orders.summary, '$.shipment.provider'), '') IS NULL
+                                 AND NULLIF(json_extract(excluded.summary, '$.shipment.provider'), '') IS NOT NULL)
+                                OR (json_extract(joom_orders.summary, '$.shipment.shipped_at') IS NULL
+                                    AND json_extract(excluded.summary, '$.shipment.shipped_at') IS NOT NULL)))
                        OR EXISTS (
                            SELECT 1 FROM json_each(excluded.summary, '$.pricing') AS incoming
                            WHERE json_extract(joom_orders.summary, '$.pricing.' || incoming.key) IS NULL)

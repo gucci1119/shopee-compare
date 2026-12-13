@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from . import joom_order_sync
-from .joom_orders import _order_pricing
+from .joom_orders import _order_pricing, _shipment_summary
 
 
 class ShippingPricingTest(unittest.TestCase):
@@ -48,6 +48,42 @@ class ShippingPricingTest(unittest.TestCase):
             "joomShippingPrice": "4.50 USD",
             "specialLogisticsPriceConditions": "unknown",
         }), {})
+
+
+class ShipmentDetailsTest(unittest.TestCase):
+    def test_equal_timestamp_fills_missing_details_for_the_same_tracking_number(self):
+        store = "store-test"
+        order = {
+            "store_id": store,
+            "order_id": "order-test",
+            "updated_at": "2026-12-13T18:00:00+00:00",
+            "status": "shipped",
+        }
+        shipped_at = "2026-12-13T17:00:00+00:00"
+
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "orders.sqlite"
+
+            def sync(incoming, **changes):
+                summary = {**order, **changes, "shipment": _shipment_summary(incoming)}
+                with patch.object(joom_order_sync, "read_orders", return_value=[summary]):
+                    joom_order_sync.sync_orders(database, store, "test-only")
+                return joom_order_sync.read_order_snapshot(database, store)["orders"][0]["shipment"]
+
+            initial = {"trackingNumber": "TEST-1"}
+            expected = {"tracking_number": "TEST-1", "provider": "", "shipped_at": None}
+            self.assertEqual(sync(None), None)
+            self.assertEqual(sync(initial), expected)
+            self.assertEqual(sync({**initial, "trackingNumber": "OTHER", "provider": "Other"}), expected)
+            self.assertEqual(sync({**initial, "provider": "Joom Logistics"}),
+                             {**expected, "provider": "Joom Logistics"})
+            expected.update(provider="Joom Logistics", shipped_at=shipped_at)
+            self.assertEqual(sync({**initial, "shippedTimestamp": shipped_at}), expected)
+            self.assertEqual(sync(None), expected)
+            self.assertEqual(sync({**initial, "provider": "Other"}), expected)
+            replacement = {"trackingNumber": "TEST-2", "provider": "Other"}
+            self.assertEqual(sync(replacement, updated_at="2026-12-13T18:01:00+00:00"),
+                             _shipment_summary(replacement))
 
 
 class WarehouseDispatchTest(unittest.TestCase):
