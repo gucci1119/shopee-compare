@@ -8,7 +8,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
 from time import monotonic, time
 
 from .joom_oauth import JoomOAuthError, refresh
@@ -18,6 +18,7 @@ from .joom_orders import (
     read_product_diagnostics, read_products, read_shipping_label,
 )
 from .joom_order_work import JoomWorkConflict, read_dispatch_plans, read_purchases, save_dispatch_plan, save_purchase
+from .joom_traffic import read_traffic, record_traffic_error, sync_traffic
 from .joom_windows_vault import read, save
 
 
@@ -28,7 +29,9 @@ SNAPSHOT_ROUTE = "/joom-snapshot"
 LABEL_ROUTE = "/joom-label"
 STOCK_CHECK_ROUTE = "/joom-stock-check"
 DIAGNOSTICS_ROUTE = "/joom-diagnostics"
-READ_ROUTES = (SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE)
+TRAFFIC_ROUTE = "/joom-analytics"
+READ_ROUTES = (SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE, TRAFFIC_ROUTE)
+TRAFFIC_REFRESH_SECONDS = 60 * 60
 WRITE_ROUTES = {
     "/joom-purchase": ("purchase", save_purchase),
     "/joom-dispatch": ("dispatch", save_dispatch_plan),
@@ -42,6 +45,7 @@ class StoreSnapshot:
     def __init__(self, directory, store_id):
         self.vault = directory / "credentials.dpapi"
         self.database = directory / "orders.sqlite3"
+        self.traffic_database = directory / "traffic.sqlite3"
         self.store_id = store_id
         self.credentials_lock = Lock()
         self.snapshot_lock = Lock()
@@ -63,6 +67,19 @@ class StoreSnapshot:
             ))
             save(self.vault, {**credentials, "tokens": tokens})
         return tokens["access_token"]
+
+    def collect_traffic(self, stop):
+        while not stop.is_set():
+            try:
+                with self.credentials_lock:
+                    access_token = self._access_token()
+                sync_traffic(self.traffic_database, self.store_id, access_token)
+            except (JoomOAuthError, JoomReadError, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
+                try:
+                    record_traffic_error(self.traffic_database, self.store_id)
+                except (OSError, sqlite3.Error):
+                    pass
+            stop.wait(TRAFFIC_REFRESH_SECONDS)
 
     def shipping_label(self, data):
         if not isinstance(data, dict) or data.keys() != {"store_id", "order_id"}:
@@ -155,7 +172,8 @@ class StoreSnapshot:
 
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
-        if self.path not in READ_ROUTES and self.path not in (LABEL_ROUTE, STOCK_CHECK_ROUTE) and self.path not in WRITE_ROUTES:
+        self.route = self.path.partition("?")[0] if self.path.startswith(TRAFFIC_ROUTE + "?") else self.path
+        if self.route not in READ_ROUTES and self.route not in (LABEL_ROUTE, STOCK_CHECK_ROUTE) and self.route not in WRITE_ROUTES:
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -190,7 +208,7 @@ class PortalHandler(BaseHTTPRequestHandler):
     def do_OPTIONS(self):
         if not self._accept():
             return
-        method = "GET" if self.path in READ_ROUTES else "POST"
+        method = "GET" if self.route in READ_ROUTES else "POST"
         if self.headers.get("Access-Control-Request-Method") != method:
             self.send_error(405)
             return
@@ -205,6 +223,19 @@ class PortalHandler(BaseHTTPRequestHandler):
         if not self._accept():
             return
         store = self.server.store
+        if self.route == TRAFFIC_ROUTE:
+            periods = {"": 30, "days=7": 7, "days=30": 30, "days=90": 90}
+            days = periods.get(self.path.partition("?")[2])
+            if days is None:
+                self._json(400, {"error": "invalid_period"})
+                return
+            try:
+                result = read_traffic(store.traffic_database, store.store_id, days)
+            except (OSError, sqlite3.Error):
+                self._json(503, {"error": "storage"})
+            else:
+                self._json(200, result)
+            return
         if self.path == DIAGNOSTICS_ROUTE:
             self._json(200, {"store_id": store.store_id, **store.product_diagnostics()})
             return
@@ -276,7 +307,12 @@ def main():
     directory = Path(os.environ["LOCALAPPDATA"]) / "ShopeeWindows" / "Joom"
     with ThreadingHTTPServer((HOST, PORT), PortalHandler) as server:
         server.store = StoreSnapshot(directory, args.store)
-        server.serve_forever()
+        stop = Event()
+        Thread(target=server.store.collect_traffic, args=(stop,), daemon=True).start()
+        try:
+            server.serve_forever()
+        finally:
+            stop.set()
 
 
 if __name__ == "__main__":
