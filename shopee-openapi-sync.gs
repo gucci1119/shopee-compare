@@ -8,7 +8,7 @@
 var HOST = 'https://partner.shopeemobile.com';
 /* ★2026-09-25 配備の版ズレ検知。3台（本体/2台目/3台目）の /exec が返す src をポータルが並べ、そろっていなければ警告する。
    このファイルを変えたら必ず上げる（chk.sh が HEAD と同じなら NG にする）。トリガーも /exec も【配備した版】で動くため、保存だけでは反映されない */
-var SRC_VER = '20261213-2345'
+var SRC_VER = '20261214-0224'
 var SHMSG_STEP_MIN = 30;   /* 発送のお知らせの見張り：SR が1回3件を取りに行く間隔（分）。SR の『3件ちょうどなら5分後に次』が入ったら 5 に */
 /* ★2026-11-07 01 商品部の調べ：出品を写した時に、写した元の出品番号が親SKUに残っている物がある（437件・BR Red Dead の親SKU が PH の GBC の出品番号 等）。出品は書き換えない（sold・いいね）。
    親SKUで品を束ねる所では「数字だけ・9〜12桁」の親SKUを品の印にしない（ポータルの pskuItemIdLike・pskuMark と同じ） */
@@ -1581,7 +1581,7 @@ function doGetInner_(e) {
       var gfout;
       try {
         var gfshop = parseInt(p.shop_id, 10); if (!getToken_(gfshop)) throw new Error('未認可 shop_id=' + p.shop_id);
-        gfout = { ok: true, data: getItemFull_(gfshop, p.item_id) };
+        gfout = { ok: true, data: getItemFull_(gfshop, p.item_id, false, p.include_model_package === '1') };
       } catch (err) { gfout = { ok: false, error: String((err && err.message) || err) }; }
       return ContentService.createTextOutput(gfcb + '(' + JSON.stringify(gfout) + ')').setMimeType(ContentService.MimeType.JAVASCRIPT);
     }
@@ -3641,7 +3641,7 @@ function updatePrice_(shopId, itemId, modelId, price) {
 }
 // ★モデル(明細)一覧を公式APIで読む（ブリッジのproductRead代替）：model_id/価格/在庫/SKU/バリエ名。
 //   バリエ無し商品は get_item_base_info で1件(model_id=0)にフォールバック。
-function getModels_(shopId, itemId, strictStock) {
+function getModels_(shopId, itemId, strictStock, includePackage) {
   shopId = parseInt(shopId, 10); itemId = parseInt(itemId, 10);
   var priceOf = function (o) { var pi = (o.price_info || [])[0] || {}; return pi.original_price != null ? pi.original_price : (pi.current_price != null ? pi.current_price : 0); };
   var stockOf = function (o) { var sv = o.stock_info_v2 || {}; var ss = (sv.seller_stock || [])[0] || {}; if (ss.stock != null) return ss.stock; var su = sv.summary_info || {}; return su.total_available_stock != null ? su.total_available_stock : (strictStock ? null : 0); };
@@ -3656,7 +3656,11 @@ function getModels_(shopId, itemId, strictStock) {
     // 明細画像：第1階層オプションの画像（Shopeeは第1 tier のみ画像を持つ）。image_id優先・無ければimage_url
     var im = ''; var t0 = tiers[0], oi = idx[0];
     if (t0 && t0.option_list && oi != null) { var op = t0.option_list[oi]; if (op && op.image) im = op.image.image_id || op.image.image_url || ''; }
-    return { model_id: m.model_id, tier_index: idx, name: nm || m.model_name || '', sku: m.model_sku || '', price: priceOf(m), stock: stockOf(m), img: im };
+    var row = { model_id: m.model_id, tier_index: idx, name: nm || m.model_name || '', sku: m.model_sku || '', price: priceOf(m), stock: stockOf(m), img: im };
+    // 明細の設定がない場合は親商品の重量・寸法を使う。明細に親の値を転記しない。
+    if (includePackage && m.weight != null) row.weight = m.weight;
+    if (includePackage && m.dimension != null) row.dimension = m.dimension;
+    return row;
   });
   if (!out.length) {
     var b = callShop_(shopId, '/api/v2/product/get_item_base_info', { item_id_list: String(itemId) }, 'get');
@@ -3774,11 +3778,11 @@ function shop3CandidateRead_(p) {
   return out;
 }
 
-function getItemFull_(shopId, itemId, strictStock) {
+function getItemFull_(shopId, itemId, strictStock, includePackage) {
   shopId = parseInt(shopId, 10); itemId = parseInt(itemId, 10);
   var b = callShop_(shopId, '/api/v2/product/get_item_base_info', { item_id_list: String(itemId), need_tax_info: 'false', need_complaint_policy: 'false' }, 'get');
   var base = (((b.response || {}).item_list) || [])[0] || {};
-  var ml = getModels_(shopId, itemId, strictStock); // {item_id, tier_variation, models:[{model_id,tier_index,name,sku,price,stock,img}]}
+  var ml = getModels_(shopId, itemId, strictStock, includePackage);
   return { base: base, model: ml };
 }
 // ★属性(specifics)の選択肢を公式APIで読む（ブリッジの内部v3 get_attribute_tree 代替）。カタログ編集の属性ドロップダウン用。
