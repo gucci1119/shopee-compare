@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.2
+// @version      1.1.3
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページとSeller Centerの商品編集ページを同じ商品で往復する。

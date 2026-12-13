@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.2
+// @version      1.1.3
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページとSeller Centerの商品編集ページを同じ商品で往復する。
@@ -31,7 +31,7 @@
    - 1.0.1（11/13 00 事業本部）：第3店舗（TW・SG・MY・PH・TH。BR・VN には無い）の店番号を足した＝shop3/publish_product.py の S3・ledger.jsonl の shop_id と同じ。 */
 (function () {
     'use strict';
-    const VER = '1.1.2';
+    const VER = '1.1.3';
     /* 国ごとの Seller Center（ポータルの REGIONS と同じ。VN は banhang） */
     const SC_HOST = {
         'shopee.ph': 'seller.shopee.ph', 'shopee.sg': 'seller.shopee.sg', 'shopee.com.my': 'seller.shopee.com.my',
@@ -53,18 +53,54 @@
     if (!Object.hasOwn(SC_HOST, buyerSite)) return;
     const BTN_ID = 'gcs-b2e-btn';
     const TIP = sellerSite ? '同じ商品のShopee販売ページを開きます' : '同じ商品をSeller Centerの編集ページで開きます';
+    const PRODUCT_LINKS = 'a[href*="/product/"], a[href*="-i."]';
 
-    function readIds() {
-        if (sellerSite) {
-            const product = location.pathname.match(/^\/portal\/product\/(\d{5,15})\/?$/);
-            const query = new URLSearchParams(location.search);
-            const shop = query.get('cnsc_shop_id') || query.get('shop_id');
-            return product && shop ? { shop, item: product[1] } : null;
-        }
-        const p = location.pathname;
+    function buyerIds(p) {
         let m = p.match(/-i\.(\d{4,12})\.(\d{5,15})(?:$|[/?#])/);
         if (!m) m = p.match(/^\/product\/(\d{4,12})\/(\d{5,15})(?:$|[/?#])/);
         return m ? { shop: m[1], item: m[2] } : null;
+    }
+    function sellerIds(url) {
+        const product = url.pathname.match(/^\/portal\/product\/(\d{5,15})\/?$/);
+        if (!product) return null;
+        const shops = [...url.searchParams.getAll('cnsc_shop_id'), ...url.searchParams.getAll('shop_id')];
+        const shop = shops[0] || '';
+        const invalidShop = shops.length > 0 && (!/^\d{4,12}$/.test(shop) || shops.some(id => id !== shop));
+        return { item: product[1], shop, invalidShop };
+    }
+    function linkedIds(href) {
+        if (!href) return null;
+        let url;
+        try { url = new URL(href, location.href); } catch (_) { return null; }
+        if (url.protocol !== 'https:') return null;
+        if (url.origin === location.origin) {
+            const ids = sellerIds(url);
+            return ids && !ids.invalidShop ? ids : null;
+        }
+        return url.hostname.replace(/^www\./, '') === buyerSite ? buyerIds(url.pathname) : null;
+    }
+    function readIds() {
+        if (!sellerSite) return buyerIds(location.pathname);
+        const ids = sellerIds(new URL(location.href));
+        if (!ids || ids.invalidShop) return null;
+        if (ids.shop) return ids;
+
+        // Seller Center can omit the shop in links from Product List and Webchat.
+        // Use only links or prior navigation that identify the same product and shop.
+        const shops = new Set();
+        const add = href => {
+            const match = linkedIds(href);
+            if (match?.item === ids.item && match.shop) shops.add(match.shop);
+        };
+        for (const link of document.querySelectorAll(PRODUCT_LINKS)) {
+            if (link.id !== BTN_ID) add(link.href);
+        }
+        add(document.referrer);
+        const nav = window.navigation;
+        for (const entry of nav?.entries?.() || []) {
+            if (entry.index < nav.currentEntry?.index) add(entry.url);
+        }
+        return shops.size === 1 ? { item: ids.item, shop: shops.values().next().value } : null;
     }
     function switchUrl(ids) {
         if (sellerSite) return `https://${buyerSite}/product/${ids.shop}/${ids.item}`;
@@ -137,16 +173,19 @@
         setInterval(schedulePlacement, 1500);
     }
     const observer = new MutationObserver(records => {
-        const ids = readIds();
-        if (!ids || !OWN_SHOPS[buyerSite].includes(ids.shop)) return;
+        const route = sellerSite ? sellerIds(new URL(location.href)) : buyerIds(location.pathname);
+        if (!route || route.invalidShop) return;
+        if (route.shop && !OWN_SHOPS[buyerSite].includes(route.shop)) return;
+        const needsShop = sellerSite && !route.shop;
+        const relevant = needsShop ? `${changedSelector}, ${PRODUCT_LINKS}` : changedSelector;
         for (const record of records) {
             const element = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
-            if (element?.closest(anchorSelector)) {
+            if (element?.closest(anchorSelector) || (needsShop && record.type === 'attributes' && element?.matches('a'))) {
                 schedulePlacement();
                 return;
             }
             for (const node of [...record.addedNodes, ...record.removedNodes]) {
-                if (node.nodeType === Node.ELEMENT_NODE && (node.matches(changedSelector) || node.querySelector(changedSelector))) {
+                if (node.nodeType === Node.ELEMENT_NODE && (node.matches(relevant) || node.querySelector(relevant))) {
                     schedulePlacement();
                     return;
                 }
