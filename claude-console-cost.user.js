@@ -2,7 +2,7 @@
 // @name         Claude Console Cost → Shopee OS
 // @name:ja      【Claude Console】💴 コスト（本当の請求）を取り込む（→ポータル・自動）
 // @namespace    https://gucci1119.github.io/shopee-compare/
-// @version      0.2.10
+// @version      0.2.11
 // @updateURL    https://gucci1119.github.io/shopee-compare/claude-console-cost.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/claude-console-cost.user.js
 // @description  platform.claude.com のコスト画面で「エクスポート」を自動で押し、CSV の中身（ダウンロードはしない）を日×モデル×種別の USD にして Shopee OS（GAS ai_actual_ingest）へ送る。6時間ごとに自動で読み直し、未取込の前月分も保存を確認する。
@@ -16,29 +16,10 @@
   const smdIk_ = () => { try { return localStorage.getItem('smd_ingest_key') || ''; } catch (_) { return ''; } };
   /* 鍵を入れるリンク（Drive の「取り込みの鍵を入れる.html」）から来た時は、URL の #smd_ik=… をこのサイトの localStorage に置いて、URL から消す */
   try { const _m = String(location.hash || '').match(/smd_ik=([A-Za-z0-9_-]{24,80})/); if (_m) { localStorage.setItem('smd_ingest_key', _m[1]); history.replaceState(null, '', location.pathname + location.search); } } catch (_) {}
-  const VER = '0.2.10';
+  const VER = '0.2.11';
   const GAS = 'https://script.google.com/macros/s/AKfycbwbCbQpW0ZrsnWQ4WMX5FXDinIEd8DkVwikbFSjxbkss2NFl72dhZoiLJt-mqUEBLG7yA/exec';
   const log = (...a) => { try { console.log('[console-cost]', ...a); } catch (_) {} };
   function badge(t) { try { let b = document.getElementById('cc-badge'); if (!b) { b = document.createElement('div'); b.id = 'cc-badge'; b.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#111;color:#fff;font:11px/1.4 -apple-system,sans-serif;padding:4px 9px;border-radius:8px;opacity:.85;max-width:60vw'; (document.body || document.documentElement).appendChild(b); } b.textContent = t; } catch (_) {} }
-  let sentSig = '', rawSent = false;
-  /* 応答の中から「日付＋モデル＋コスト」の行を汎用に拾う（形が変わっても落ちにくいように、キー名で探す） */
-  const DATE_KEYS = ['usage_date_utc', 'date', 'day', 'usage_date', 'bucket', 'starting_at', 'start_time', 'timestamp'];
-  const COST_KEYS = ['cost_usd', 'cost', 'amount_usd', 'total_cost', 'usd', 'amount', 'cost_cents'];
-  const MODEL_KEYS = ['model', 'model_name', 'model_id'];
-  const TYPE_KEYS = ['token_type', 'usage_type', 'cost_type', 'type'];
-  const pick = (o, keys) => { for (const k of keys) if (o && o[k] != null && o[k] !== '') return o[k]; return null; };
-  const toDate = v => { if (v == null) return ''; const s = String(v); const m = s.match(/^(\d{4}-\d{2}-\d{2})/); if (m) return m[1]; const n = Number(v); if (isFinite(n) && n > 1e9) return new Date(n > 1e12 ? n : n * 1000).toISOString().slice(0, 10); return ''; };
-  function harvest(obj, out, depth) {
-    if (!obj || depth > 7) return;
-    if (Array.isArray(obj)) { obj.forEach(x => harvest(x, out, depth + 1)); return; }
-    if (typeof obj !== 'object') return;
-    const d = toDate(pick(obj, DATE_KEYS)), c = pick(obj, COST_KEYS);
-    if (d && c != null && isFinite(Number(c))) {
-      let usd = Number(c); if (obj.cost_cents != null && obj.cost_usd == null && obj.cost == null) usd = usd / 100;
-      out.push({ d, model: String(pick(obj, MODEL_KEYS) || 'Claude'), type: String(pick(obj, TYPE_KEYS) || 'cost'), usd });
-    }
-    Object.keys(obj).forEach(k => { const v = obj[k]; if (v && typeof v === 'object') harvest(v, out, depth + 1); });
-  }
   /* ★v0.2.4（2026-11-07 事業本部）：11/7 22:00 に「Failed to fetch (script.google.com)」で1回失敗すると、次の自動の読み直し（6時間後）まで止まっていた（読み直したら送れた＝一時的な失敗）。
      通信の失敗（返事が無い）だけ 30秒あけて最大3回送り直す。返事が来て中身が違う時は送り直さない（同じ物を何度も書かない） */
   async function post(payload) {
@@ -51,36 +32,55 @@
     }
     throw last || new Error('送れませんでした');
   }
-  async function handle(url, text) {
-    if (!text || text.length < 20) return;
-    let j = null; try { j = JSON.parse(text); } catch (_) { return; }
-    const rows = []; harvest(j, rows, 0);
-    const u = String(url || '');
-    if (!rows.length) { if (!rawSent && /cost|usage|billing|spend/i.test(u)) { rawSent = true; try { await post({ action: 'ai_actual_ingest', ver: VER, url: u, raw: text.slice(0, 60000) }); badge('🧾 形の確認用に応答を送りました（' + u.replace(/^https?:\/\/[^/]+/, '').slice(0, 60) + '）'); } catch (_) {} } return; }
-    const sig = JSON.stringify(rows).length + '|' + rows[0].d + '|' + rows[rows.length - 1].d + '|' + rows.length;
-    if (sig === sentSig) return; sentSig = sig;
-    const byDay = {}; rows.forEach(r => { byDay[r.d] = (byDay[r.d] || 0) + r.usd; });
-    const days = Object.keys(byDay).sort();
-    badge('🧾 送信中… ' + rows.length + '行・' + days.length + '日');
-    try {
-      const t = await post({ action: 'ai_actual_ingest', ver: VER, url: u, rows, raw: rawSent ? '' : text.slice(0, 20000) }); rawSent = true;
-      if (ccOk_(t)) badge('🧾 Console の実績を送りました：' + days[0] + '〜' + days[days.length - 1] + '・$' + rows.reduce((a, r) => a + r.usd, 0).toFixed(2) + '（' + new Date().toTimeString().slice(0, 5) + '）');
-      else badge('⚠ 送れませんでした（返事が違う）：' + t.slice(0, 80));
-    } catch (e) { badge('⚠ 送れませんでした：' + String(e && e.message || e).slice(0, 80)); }
+  function ccOk_(t) {
+    try { const j = JSON.parse(t); return !!(j && j.ok === true && typeof j.days === 'number'); }
+    catch (_) { return false; }
   }
-  /* ★v0.2.6（2026-11-21 05・全体レビュー 中17）：ok:true の文字だけでは、POST が GET に化けて doGet の ok が返った時も「送った」になる＝ai_actual_ingest の返事（days の数）まで見る */
-  function ccOk_(t) { try { const j = JSON.parse(t); return !!(j && j.ok === true && typeof j.days === 'number'); } catch (_) { return false; } }
-  /* fetch と XHR の両方を横取り（ページがどちらで取るか分からない） */
-  const of = window.fetch; window.fetch = async function (input, init) { const res = await of.apply(this, arguments); try { const u = typeof input === 'string' ? input : (input && input.url) || ''; if (/platform\.claude\.com|anthropic\.com|claude\.com/.test(u) && !/\.(js|css|png|svg|woff2?)(\?|$)/.test(u)) { res.clone().text().then(t => handle(u, t)).catch(() => {}); } } catch (_) {} return res; };
-  const oo = XMLHttpRequest.prototype.open, os = XMLHttpRequest.prototype.send;
-  XMLHttpRequest.prototype.open = function (m, u) { this.__ccu = String(u); return oo.apply(this, arguments); };
-  XMLHttpRequest.prototype.send = function () { const self = this; self.addEventListener('load', () => { try { handle(self.__ccu, self.responseText); } catch (_) {} }); return os.apply(this, arguments); };
-  /* ★v0.2.0 ページは Next.js の RSC で描くので JSON の応答が無い。代わりに「エクスポート」ボタンが作る CSV（blob）を横取りして、ファイルは落とさずに中身だけ読む。
-     URL.createObjectURL で blob を控え、download 付きの <a> の click を止めて中身を読む */
-  const blobs = new Map(); const ocu = URL.createObjectURL;
-  URL.createObjectURL = function (b) { const u = ocu.apply(this, arguments); try { if (b && (b.type || '').match(/csv|text|octet/)) blobs.set(u, b); } catch (_) {} return u; };
-  const oclick = HTMLAnchorElement.prototype.click;
-  HTMLAnchorElement.prototype.click = function () { try { const h = String(this.href || ''); if (this.download != null && this.download !== '' && h.startsWith('blob:') && blobs.has(h)) { const b = blobs.get(h); b.text().then(t => handleCsv(this.download, t)).catch(() => {}); return; } } catch (_) {} return oclick.apply(this, arguments); };
+  function validCostDate(date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const ms = Date.parse(date + 'T00:00:00.000Z');
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === date;
+  }
+  function officialCostFile(name) {
+    const match = /^claude_api_cost_(\d{4}_\d{2}_\d{2})_to_(\d{4}_\d{2}_\d{2})(?: \(\d+\))?\.csv$/i.exec(name || '');
+    if (!match) return null;
+    const first = match[1].replace(/_/g, '-'), last = match[2].replace(/_/g, '-');
+    return validCostDate(first) && validCostDate(last) && first <= last ? { first, last } : null;
+  }
+  function matchesSelectedCostRange(file, range) {
+    if (range === 'mtd') {
+      const today = new Date().toISOString().slice(0, 10);
+      return file.first === today.slice(0, 7) + '-01' && file.last <= today;
+    }
+    const [first, last] = range.split('~');
+    return !validCostDate(first) || !validCostDate(last) || (file.first === first && file.last === last);
+  }
+  // Console's Cost export produces a Blob and clicks a download link.
+  // Ordinary JSON responses and other Console downloads stay with the page.
+  const blobs = new Map(), originalObjectUrl = URL.createObjectURL, originalRevoke = URL.revokeObjectURL;
+  URL.createObjectURL = function (blob) {
+    const url = originalObjectUrl.apply(this, arguments);
+    if (isCostPage() && blob && /csv|text|octet/i.test(blob.type || '')) blobs.set(url, blob);
+    return url;
+  };
+  URL.revokeObjectURL = function (url) {
+    blobs.delete(url);
+    return originalRevoke.apply(this, arguments);
+  };
+  const originalAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    const href = String(this.href || ''), blob = blobs.get(href);
+    const file = blob && isCostPage() ? officialCostFile(this.download) : null;
+    const range = costRange();
+    if (!file || !matchesSelectedCostRange(file, range)) return originalAnchorClick.apply(this, arguments);
+    blobs.delete(href);
+    const wasAutomatic = pendingExport?.range === range;
+    if (wasAutomatic) clearPendingExport();
+    blob.text().then(text => handleCsv(text, file, range, wasAutomatic)).catch(() => {
+      if (wasAutomatic) recordAutomaticExport('csv_unreadable');
+      badge('⚠ 料金CSVを読めませんでした');
+    });
+  };
   function parseCsv(text) {
     const input = String(text || '').replace(/^\uFEFF/, '');
     const table = [];
@@ -114,32 +114,30 @@
       if (row.length !== head.length) return [];
       const date = row[iD];
       const amount = row[iC].trim();
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-          !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount)) return [];
-      const dateMs = Date.parse(date + 'T00:00:00.000Z');
+      if (!validCostDate(date) || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(amount)) return [];
       const usd = Number(amount);
-      if (!Number.isFinite(dateMs) || new Date(dateMs).toISOString().slice(0, 10) !== date ||
-          !Number.isFinite(usd)) return [];
+      if (!Number.isFinite(usd)) return [];
       rows.push({ d: date, model: row[iM], type: iT >= 0 ? (row[iT] || 'cost') : 'cost', usd });
     }
     return rows;
   }
-  let automaticExportRequested = false;
+  let pendingExport = null;
+  function clearPendingExport() {
+    if (pendingExport) clearTimeout(pendingExport.timer);
+    pendingExport = null;
+  }
   function recordAutomaticExport(status) {
     // 料金や認証情報を含まない実行段階だけを残す。
     try { localStorage.setItem('cc_last_auto_export', JSON.stringify({ at: Date.now(), ver: VER, status })); } catch (_) {}
   }
-  async function handleCsv(name, text) {
-    const wasAutomatic = automaticExportRequested;
-    automaticExportRequested = false;
+  async function handleCsv(text, file, range, wasAutomatic) {
     const rows = parseCsv(text);
-    if (!rows.length) {
+    if (!rows.length || rows.some(row => row.d < file.first || row.d > file.last)) {
       if (wasAutomatic) recordAutomaticExport('csv_invalid');
-      badge('⚠ 料金CSVの列・日付・金額を確認できません。取込しませんでした（' + String(name) + '）');
+      badge('⚠ 料金CSVの列・対象期間・金額を確認できません。取り込みは保留です');
       return;
     }
     const days = [...new Set(rows.map(r => r.d))].sort();
-    const range = costRange();
     if (wasAutomatic) recordAutomaticExport('sending');
     badge('🧾 送信中… ' + rows.length + '行・' + days.length + '日');
     try {
@@ -161,10 +159,18 @@
   /* ★v0.2.1 エクスポートのボタンは文字が無く aria-label だけ（実測）＝textContent では見つからなかった */
   function clickExport() {
     const button = [...document.querySelectorAll('button')].find(button =>
-      !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true' &&
+      button.getClientRects().length && !button.matches(':disabled') && button.getAttribute('aria-disabled') !== 'true' &&
       /エクスポート|Export/i.test([button.textContent, button.getAttribute('aria-label'), button.title].join(' ')));
     if (!button) return false;
-    automaticExportRequested = true;
+    clearPendingExport();
+    const attempt = { range: costRange(), timer: 0 };
+    pendingExport = attempt;
+    attempt.timer = setTimeout(() => {
+      if (pendingExport !== attempt) return;
+      pendingExport = null;
+      recordAutomaticExport('csv_not_received');
+      badge('⚠ エクスポート後に料金CSVを受け取れませんでした');
+    }, 45000);
     recordAutomaticExport('requested');
     button.click();
     return true;
@@ -175,9 +181,10 @@
     const receipt = JSON.parse(text);
     return receipt.days === expectedDays && !(receipt.skipped && receipt.skipped.length);
   }
+  function isCostPage() { return /\/cost\/?$/.test(location.pathname); }
   function costRange() { return new URLSearchParams(location.search).get('range') || 'mtd'; }
   function afterCsvSaved(range, days) {
-    if (!/\/cost/.test(location.pathname) || costRange() !== range) return;
+    if (!isCostPage() || costRange() !== range) return;
     const previous = prevMonthRange();
     const [first, last] = previous.split('~');
     try {
@@ -198,10 +205,11 @@
   }
   let scheduledCost = '', exportTimer = 0;
   function scheduleAutomaticExport() {
-    const route = /\/cost\/?$/.test(location.pathname) ? `${location.pathname}?range=${costRange()}` : '';
+    const route = isCostPage() ? `${location.pathname}?range=${costRange()}` : '';
     if (route === scheduledCost) return;
     scheduledCost = route;
     clearTimeout(exportTimer);
+    clearPendingExport();
     if (!route) return;
     try {
       if (costRange() === 'mtd') {
@@ -228,6 +236,6 @@
   // Console 内の移動では load が再発火しない。確定した履歴から表示中の範囲を照合する。
   window.navigation?.addEventListener('currententrychange', scheduleAutomaticExport);
   /* 6時間ごとに読み直す（コスト画面を開きっぱなしにしておく。タブが裏でも reload は効く） */
-  setInterval(() => { try { if (/\/cost/.test(location.pathname)) location.reload(); } catch (_) {} }, 6 * 3600 * 1000);
+  setInterval(() => { try { if (isCostPage()) location.reload(); } catch (_) {} }, 6 * 3600 * 1000);
   window.addEventListener('DOMContentLoaded', () => badge('🧾 Console の実績：コスト画面の読み込みを待っています（v' + VER + '）'));
 })();
