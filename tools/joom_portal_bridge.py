@@ -283,6 +283,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                 work[name] = {"records": fetch(store.database, store.store_id), "error": False}
             except (OSError, sqlite3.Error):
                 work[name] = {"records": [], "error": True}
+        work["dispatch"]["hub_tracking_supported"] = True
         self._json(200, {**snapshot, **work})
 
     def do_POST(self):

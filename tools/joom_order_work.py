@@ -33,13 +33,18 @@ DISPATCH_SCHEMA = """
         order_id TEXT NOT NULL,
         planned_on TEXT NOT NULL,
         packed INTEGER NOT NULL CHECK (packed IN (0, 1)),
+        hub_tracking TEXT NOT NULL DEFAULT '',
         revision INTEGER NOT NULL,
         updated_at TEXT NOT NULL,
         PRIMARY KEY (store_id, order_id)
     )
 """
 PURCHASE_DETAILS = ("supplier", "reference", "expected_on", "status", "cost_yen")
-DISPATCH_DETAILS = ("planned_on", "packed")
+DISPATCH_DETAILS = ("planned_on", "packed", "hub_tracking")
+DETAIL_MIGRATIONS = {
+    PURCHASE_TABLE: ("cost_yen", "INTEGER CHECK (cost_yen IS NULL OR cost_yen >= 0)"),
+    DISPATCH_TABLE: ("hub_tracking", "TEXT NOT NULL DEFAULT ''"),
+}
 
 
 class JoomWorkConflict(ValueError):
@@ -77,14 +82,21 @@ def save_purchase(database, store_id, data):
 
 
 def save_dispatch_plan(database, store_id, data):
-    order_id, revision = _order_revision(data, DISPATCH_DETAILS)
-    planned_on, packed = (data[key] for key in DISPATCH_DETAILS)
+    order_id, revision = _order_revision(data, DISPATCH_DETAILS[:-1], optional=("hub_tracking",))
+    planned_on, packed = (data[key] for key in DISPATCH_DETAILS[:-1])
     _validate_date(planned_on)
     if type(packed) is not bool:
         raise ValueError("Invalid packing status")
+    hub_tracking = data.get("hub_tracking", _UNCHANGED)
+    if hub_tracking is not _UNCHANGED:
+        if not isinstance(hub_tracking, str) or len(hub_tracking) > 100 or (
+            hub_tracking and not hub_tracking.isprintable()
+        ):
+            raise ValueError("Invalid hub tracking number")
+        hub_tracking = hub_tracking.strip()
     row = _save_record(
         database, store_id, order_id, revision, DISPATCH_TABLE, DISPATCH_SCHEMA, DISPATCH_DETAILS,
-        (planned_on, packed),
+        (planned_on, packed, hub_tracking),
     )
     return {**row, "packed": bool(row["packed"])}
 
@@ -95,15 +107,15 @@ def _record_fields(detail_fields):
 
 def _ensure_schema(connection, table, schema):
     connection.execute(schema)
-    if table != PURCHASE_TABLE:
-        return
-    if any(column[1] == "cost_yen" for column in connection.execute(f"PRAGMA table_info({table})")):
+    column_name, column_type = DETAIL_MIGRATIONS[table]
+    table_info = f"PRAGMA table_info({table})"
+    if any(column[1] == column_name for column in connection.execute(table_info)):
         return
     # Recheck after taking the write lock because another request may have migrated the table.
     if not connection.in_transaction:
         connection.execute("BEGIN IMMEDIATE")
-    if not any(column[1] == "cost_yen" for column in connection.execute(f"PRAGMA table_info({table})")):
-        connection.execute(f"ALTER TABLE {table} ADD COLUMN cost_yen INTEGER CHECK (cost_yen IS NULL OR cost_yen >= 0)")
+    if not any(column[1] == column_name for column in connection.execute(table_info)):
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column_name} {column_type}")
 
 
 def _read_records(database, store_id, table, schema, detail_fields):
@@ -132,8 +144,9 @@ def _save_record(database, store_id, order_id, revision, table, schema, detail_f
             f"SELECT {', '.join(fields[1:])} FROM {table} WHERE store_id = ? AND order_id = ?",
             (store_id, order_id),
         ).fetchone()
-        if table == PURCHASE_TABLE and details[-1] is _UNCHANGED:
-            details = (*details[:-1], previous[-3] if previous else None)
+        if details[-1] is _UNCHANGED:
+            default = None if table == PURCHASE_TABLE else ""
+            details = (*details[:-1], previous[-3] if previous else default)
         if previous and previous[:-2] == details:
             return dict(zip(fields, (order_id, *previous)))
         actual_revision = previous[-2] if previous else 0

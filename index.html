@@ -1661,6 +1661,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           <label>発送予定日 <input type="date" name="planned_on"></label>
           <label><input type="checkbox" name="packed"> 梱包済み</label>
         </div>
+        <div data-dispatch-hub-tracking hidden style="margin-top:8px">
+          <label>香港倉庫までの追跡番号 <input type="text" name="hub_tracking" maxlength="100" autocomplete="off"></label>
+        </div>
         <div style="display:flex;gap:8px;align-items:center;margin-top:10px">
           <button type="submit" class="smd-btn">発送予定を保存</button>
           <button type="button" class="smd-btn" data-dispatch-close>閉じる</button>
@@ -2166,7 +2169,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261214-033620';
+  const APP_BUILD = '20261214-084431';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -6825,7 +6828,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "キャンセル・未払いを表示しても、利益明細と国別の金額集計には含めません。": "Cancelled and unpaid orders stay out of profit and country totals when displayed.",
     "Joomでオンライン発行済みの発送ラベルを注文一覧から取得できます。": "Download Joom labels already created through Online Shipping from the order list.",
     "Joomの追跡番号と配送会社を注文一覧に表示します。": "Joom tracking numbers and carriers now appear in the order list.",
+    "Joomの発送予定から香港倉庫までの追跡番号を保存し、注文一覧で確認できます。": "Save tracking numbers to the Hong Kong hub from Joom dispatch plans and view them in the order list.",
     "Joomの発送予定": "Joom dispatch plan",
+    "香港倉庫までの追跡番号": "Tracking number to the Hong Kong hub",
     "発送予定日": "Planned dispatch date",
     "発送予定を保存": "Save dispatch plan",
     "Joomの発送予定と梱包状況を発送スケジュールに表示します。": "View Joom dispatch plans and packing status in the shipping schedule.",
@@ -18172,10 +18177,18 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const packing = order.dispatch?.packed === true ? joomLabel('梱包済み', 'Packed')
       : order.fulfillment_allowed && order.dispatch?.packed === false ? joomLabel('未梱包', 'Unpacked') : '—';
     const labelDownloading = joomLabelDownloads.has(JSON.stringify([order.store_id, order.order_id]));
-    const trackingCell = tracking
-      ? '<div class="ord-track" title="' + esc([tracking, provider].filter(Boolean).join(' · ')) + '">' +
-        esc(tracking) + (provider ? '<br><span class="smd-dim">' + esc(provider) + '</span>' : '') + '</div>'
-      : '<div class="ord-track">—</div>';
+    const hubTracking = order.dispatch?.hub_tracking;
+    const hubLabel = joomLabel('香港倉庫まで', 'To the Hong Kong hub');
+    const trackingDetails = [];
+    if (hubTracking) {
+      trackingDetails.push('<span class="smd-dim">' + esc(hubLabel) + '</span><br>' + esc(hubTracking));
+    }
+    if (tracking) {
+      trackingDetails.push(esc(tracking) + (provider ? '<br><span class="smd-dim">' + esc(provider) + '</span>' : ''));
+    }
+    const trackingCell = '<div class="ord-track" title="' +
+      esc([hubTracking && hubLabel + ': ' + hubTracking, tracking, provider].filter(Boolean).join(' · ')) +
+      '">' + (trackingDetails.join('<br>') || '—') + '</div>';
     const date = new Date(order.ordered_at).toLocaleString(i18nOn() ? 'en-GB' : 'ja-JP', {
       timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
     });
@@ -18365,6 +18378,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     shippingOption.hidden = !shippingOption.textContent;
     joomDispatchForm.elements.planned_on.value = selected.dispatch?.planned_on || '';
     joomDispatchForm.elements.packed.checked = !!selected.dispatch?.packed;
+    const hubTracking = joomDispatchForm.elements.hub_tracking;
+    hubTracking.disabled = !state.orders.joom.snapshot.dispatch.hub_tracking_supported;
+    hubTracking.value = selected.dispatch?.hub_tracking || '';
+    joomDispatchForm.querySelector('[data-dispatch-hub-tracking]').hidden = hubTracking.disabled;
     joomDispatchStatus.textContent = '';
     joomDispatchDialog.showModal();
   }
@@ -18379,16 +18396,19 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (!order || button.disabled || demoOn()) return;
     button.disabled = joomDispatchClose.disabled = true;
     joomDispatchStatus.textContent = joomLabel('保存中…', 'Saving…');
+    const hubTracking = joomDispatchForm.elements.hub_tracking;
+    const dispatch = {
+      order_id: order.order_id,
+      planned_on: joomDispatchForm.elements.planned_on.value,
+      packed: joomDispatchForm.elements.packed.checked,
+      revision: order.dispatch?.revision || 0
+    };
+    if (!hubTracking.disabled) dispatch.hub_tracking = hubTracking.value.trim();
     try {
       const response = await joomPortalFetch('/joom-dispatch', {
         method: 'POST', credentials: 'omit',
         headers: { 'Content-Type': 'application/json', 'X-GCS-Joom': 'dispatch' },
-        body: JSON.stringify({
-          order_id: order.order_id,
-          planned_on: joomDispatchForm.elements.planned_on.value,
-          packed: joomDispatchForm.elements.packed.checked,
-          revision: order.dispatch?.revision || 0
-        }),
+        body: JSON.stringify(dispatch),
         signal: AbortSignal.timeout(15000)
       });
       if (response.status === 409) {
@@ -18398,7 +18418,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       }
       if (!response.ok) throw new Error();
       const saved = await response.json();
-      if (saved.order_id !== order.order_id || !Number.isInteger(saved.revision)) throw new Error();
+      if (saved.order_id !== order.order_id || !Number.isInteger(saved.revision) ||
+          ('hub_tracking' in dispatch && saved.hub_tracking !== dispatch.hub_tracking)) throw new Error();
       const current = state.orders.joom.snapshot;
       if (current?.store_id === order.store_id && Array.isArray(current.dispatch?.records) && !current.dispatch.error) {
         current.dispatch.records = current.dispatch.records.filter(item => item.order_id !== order.order_id).concat(saved);
@@ -36136,6 +36157,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       'Joomの注文から仕入れ検索へ進み、発注番号と入荷状況を記録できます。',
       'Joomの発送予定と梱包状況を発送スケジュールに表示します。',
       'Joomの追跡番号と配送会社を注文一覧に表示します。',
+      'Joomの発送予定から香港倉庫までの追跡番号を保存し、注文一覧で確認できます。',
       'Joomでオンライン発行済みの発送ラベルを注文一覧から取得できます。',
       'Joomで最新の注文状態を確認してから、同じSKUの在庫を割り当てます。引当済みの在庫Noも確認できます。',
       '注文から在庫を割り当てるとき、別の画面で先に変更された紐付けを保護します。',
