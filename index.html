@@ -2169,7 +2169,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261214-084431';
+  const APP_BUILD = '20261215-222600';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -11700,7 +11700,22 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   Object.assign(I18N, {"国・注文番号": "Country / Order ID", "問い合わせの履歴と画面の写し": "Inquiry history and screen evidence", "店の情報をまとめて写す一覧": "Copy shop information in one place", "損失の参考集計と証拠の保全": "Provisional loss totals and preserved evidence", "件名なし": "No subject", "未確認": "Unconfirmed", "添付：": "Attachments:"});
   Object.assign(I18N, {'準備済み（画面は未確認）':'Prepared (screen not yet observed)'});
   Object.assign(I18N, {'店の連絡先を読込中':'Loading shop contact','店の情報を読込中':'Loading shop information','店の情報を読んでいます…':'Loading shop information…','接続枠を確認中…':'Checking connection budget…'});
+  Object.assign(I18N, {
+    'セット売りの提案': 'Bundle suggestions',
+    'Shopeeの出品在庫と単品価格から提案': 'Based on Shopee listing stock and individual prices',
+    '明細を準備': 'Prepare variation',
+    '単品価格の合計': 'Combined individual prices',
+    'ソフトの出品在庫なし': 'Game is out of stock',
+    '同じ店舗に対応コントローラーの出品なし': 'No matching controller in this shop',
+    'コントローラーの出品在庫なし': 'Controller is out of stock',
+    '既存カタログの明細枠が満杯': 'Variation limit reached',
+    '既存明細に画像の欠けあり': 'Existing variations are missing photos',
+    '明細の価格を確認できない': 'Variation price unavailable',
+    '国の価格上限超え': 'Country price limit exceeded',
+    '既存カタログの価格幅を確認': 'Check the catalog price range'
+  });
   const I18N_PAT = [
+    [/^確認が必要な候補 (\d+)件$/, '$1 suggestions need review'],
     [/^手で直した値段 (.+)$/, 'Your edited price $1'],   /* ★12/10 05-07 値付けの見直し */
     [/^🗑 いいねが (\d+) 付いているので消せません（いいねの付いた物は、押しても消さない決まり）$/, '🗑 Has $1 like(s) — cannot delete (items with likes are never deleted, even by hand)'],
     [/^🗑 注文が途中なので消せません（(.+)）＝取引完了後に削除できます$/, '🗑 An order is in progress ($1). You can delete after completion.'],
@@ -36084,6 +36099,9 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-15', items: [
+      '出品一覧にセット売りの提案を追加。ポケモン Let’s Go! とモンスターボール Plus の組み合わせを店舗ごとに照合し、在庫切れ、登録済み、明細枠、価格上限を確認してから明細の準備を開きます。'
+    ] },
     { date: '2026-12-14', items: [
       'Claude実費の自動取得が裏タブで止まった時は、料金画面に戻ると一度だけ再試行します。',
       'Joomの発送ラベル取得中は注文一覧を更新しても取得中の表示を保ちます。',
@@ -41742,12 +41760,12 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // キャッシュは openCatalogEditor._cache と共用（3分有効）。失敗しても黙って捨てる（本番の読込でリトライされる）。
   // ★同じ商品への取得は常に1本だけにする。先読みとクリックで2本走ると、Apps Scriptが
   //   同一ユーザーの要求を直列処理するため2本目が待たされ、タイムアウト→ブリッジ降格していた。
-  function getItemCached(cc, itemId, sid) {
+  function getItemCached(cc, itemId, sid, fresh = false) {
     openCatalogEditor._cache = openCatalogEditor._cache || new Map();
     openCatalogEditor._infl = openCatalogEditor._infl || new Map();
     const ck = cc + '|' + itemId;
     const hit = openCatalogEditor._cache.get(ck);
-    if (hit && Date.now() - hit.at < 180000) return Promise.resolve(hit.pi);
+    if (!fresh && hit && Date.now() - hit.at < 180000) return Promise.resolve(hit.pi);
     const infl = openCatalogEditor._infl.get(ck);
     if (infl) return infl;                                  // 実行中なら、その1本に相乗りする
     const p = openapiGetItemInfo(sid, itemId, 20000)
@@ -41921,7 +41939,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       close(); if (onDone) onDone();
     });
   }
-  function openCatalogEditor(cc, host, itemId, repName) {
+  function openCatalogEditor(cc, host, itemId, repName, bundle = null) {
     // 読取り・書込とも公式API化済（update_item/price/stock）。公式API設定があればライブ(ブリッジ)不要で開ける。バリエ名・明細SKUだけはブリッジ or Shopee編集ページが必要。
     if (state.mode !== 'live' && !(settings.openapiUrl && settings.writeToken)) { alert('カタログ編集には公式API設定（⚙️OpenAPI URL＋WRITE_TOKEN）か🟢ライブPCが必要です'); return; }
     const rg = regionByCc(cc) || { color: '#333', cur: '' };
@@ -41949,6 +41967,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
     // これでTampermonkey未応答でもエディタが詰まらず開ける（書込・属性選択肢は当面ブリッジ）。
     // itemIdはdataset由来で文字列のことがある。行のitem_idは数値なので Number/String 両方で解決（=== 不一致でsidCat=null→公式APIをスキップしてしまう不具合の回避）
     const sidCat = (typeof shopIdOfListing === 'function') ? (shopIdOfListing(cc, itemId) || shopIdOfListing(cc, Number(itemId)) || shopIdOfListing(cc, String(itemId))) : null;
+    if (bundle && String(sidCat || '') !== String(bundle.row.shop_id)) {
+      close();
+      toast('店舗が一致しません。出品一覧を更新してから開いてください', true);
+      return;
+    }
     // ★セッション内キャッシュ：同じ商品を開き直すときは即表示（保存や明細追加のたびに開き直すため効く）
     openCatalogEditor._cache = openCatalogEditor._cache || new Map();
     const ck = cc + '|' + itemId;
@@ -41957,7 +41980,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
         // ★getItemCached経由＝先読みが走っていればその1本に相乗りする（二重に投げない）。
         //   GASは稀に404(デプロイ伝播中)や一時エラーを返すので1回だけ即リトライ。
         for (let att = 0; att < 2; att++) {
-          try { return await getItemCached(cc, itemId, sidCat); }
+          try { return await getItemCached(cc, itemId, sidCat, !!bundle); }
           catch (e) {
             openCatalogEditor._lastErr = String((e && e.message) || e);
             if (att === 0) await new Promise(r2 => setTimeout(r2, 250));
@@ -43102,6 +43125,43 @@ grant all on public.tasks to anon, authenticated, service_role;`;
         { const wb = body.querySelector('.ed-usewitem'); if (wb && wIn) wb.addEventListener('click', () => { wIn.value = wb.dataset.w; priceTouched = false; recalc(); }); }
         if (pIn) pIn.addEventListener('input', () => { priceTouched = (pIn.value || '').trim() !== ''; recalc(); });
         recalc(); }
+      if (bundle) {
+        const note = document.createElement('p');
+        note.className = 'smd-dim';
+        const nameInput = body.querySelector('.ed-addname');
+        const addButton = body.querySelector('.ed-addvar');
+        const liveRange = bundlePriceRange(cc, models.map(model => Number(modelPrice(model))));
+        const currentGame = models.find(model => String(model.id) === String(bundle.model.id));
+        const issue = !nameInput || !addButton ? 'このカタログの明細構成では追加できません'
+          : models.length >= 100 ? '明細枠が満杯です'
+          : noImgList.length ? '既存明細の画像が ' + noImgList.length + ' 件不足しています'
+          : models.some(model => bundleContainsSet(modelName(model, tiers) || model.name, bundle.game)) ? '同じセットが登録されています'
+          : !currentGame || !(modelStock(currentGame) > 0) ? 'ソフトの明細が売り切れか、削除されています'
+          : !liveRange || bundle.total > liveRange.max + 1e-8 || bundle.total < liveRange.min - 1e-8
+            ? '最新の価格では、このカタログの価格幅に収まりません' : '';
+        note.textContent = issue
+          ? 'セット明細を追加できません。' + issue + '。'
+          : bundle.game.label + ' · 単品価格の合計 ' + cur + bundle.total.toLocaleString()
+            + '。セットの仕入額・梱包重量・在庫・写真を確認してから追加してください。';
+        if (nameInput && addButton) {
+          nameInput.parentElement.parentElement.before(note);
+          if (issue) addButton.disabled = true;
+          else {
+            nameInput.value = bundle.game.label;
+            nameInput.dispatchEvent(new Event('input'));
+            ['.ed-addwg', '.ed-addstock'].forEach(selector => { body.querySelector(selector).value = ''; });
+            addButton.addEventListener('click', event => {
+              const number = selector => Number(body.querySelector(selector).value);
+              const stock = number('.ed-addstock');
+              if (number('.ed-addcost') > 0 && number('.ed-addwg') > 0 && Number.isInteger(stock) && stock > 0
+                && body.querySelector('.ed-addimg').value.trim()) return;
+              event.stopImmediatePropagation();
+              toast('セットの仕入額・梱包重量・在庫・セット写真を入れてください', true);
+            }, true);
+            nameInput.scrollIntoView({ block: 'center' });
+          }
+        } else body.prepend(note);
+      }
       let pushOrder = null;
       // ---- 明細の並び替え：◀▶でDOMを入れ替え、「並び順を保存」でShopeeへ反映（tier_indexも再マップ） ----
       { const osBtn = body.querySelector('.ed-ordersave'), osMsg = body.querySelector('.ed-ordermsg');
@@ -62278,6 +62338,112 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     });
   }
   /* ★2026-10-23 本人「ここの入力のとこ、めっちゃ重くなってる」：どの段が重いかを測る（window.__lstMs に直近20回 [全体, 絞り込みまで, 一覧のHTMLまで]） */
+
+  const SHOPEE_BUNDLE_GAMES = [
+    { key: 'pikachu', label: 'Pikachu + Poké Ball Plus' },
+    { key: 'eevee', label: 'Eevee + Poké Ball Plus' }
+  ];
+  const bundleName = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu, '')
+    .toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const bundleGame = name => /\blets go\b/.test(name)
+    && SHOPEE_BUNDLE_GAMES.find(game => name.split(' ').includes(game.key));
+  const bundleBall = name => /\b(?:poke|monster) ball plus\b/.test(name);
+  function bundleContainsSet(name, game) {
+    const normalized = bundleName(name);
+    return bundleBall(normalized) && normalized.split(' ').includes(game.key)
+      && !/\b(?:case|pouch|cover|charger|protector|strap)\b/.test(normalized);
+  }
+  function bundlePriceRange(cc, prices) {
+    if (!prices.length || prices.some(price => !Number.isFinite(price) || price <= 0)) return null;
+    const ratio = SPREAD_LIMIT[cc] || 5;
+    const lowest = Math.min(...prices);
+    const highest = Math.max(...prices);
+    if (highest > lowest * ratio + 1e-8) return null;
+    const min = highest / ratio;
+    const max = Math.min(lowest * ratio, PRICE_CEIL[cc] || Infinity);
+    return min <= max ? { min, max } : null;
+  }
+  function shopeeBundleSuggestions(rows, visible) {
+    const stores = new Map();
+    for (const row of rows) {
+      if (!row.shop_id || !row.item_id || !row.cc || !/pokemon|pok.mon|ポケモン|pok[eé] ball plus|monster ball plus/i.test(row.name || '')) continue;
+      const title = bundleName(row.name);
+      let models = row.models;
+      if (typeof models === 'string') { try { models = JSON.parse(models); } catch (_) { models = null; } }
+      models = Array.isArray(models) ? models.filter(model => model && !model.ghost) : [];
+      const names = models.map(model => bundleName(model.n));
+      const key = row.cc + ':' + row.shop_id;
+      if (!stores.has(key)) stores.set(key, { games: [], balls: [], existing: new Set() });
+      const store = stores.get(key);
+      for (const game of SHOPEE_BUNDLE_GAMES) {
+        if (bundleContainsSet(row.name, game) || models.some(model => bundleContainsSet(model.n, game))) store.existing.add(game.key);
+      }
+      if (Number(row.status) !== 1) continue;
+      if (bundleBall(title)) {
+        const exact = names.findIndex(name => /^(?:poke|monster) ball plus$/.test(name));
+        if (exact >= 0) store.balls.push({ row, model: models[exact] });
+        else if (/^(?:MONSTER_BALL_PLUS_POKEMON|Y_N_SWITCH_POKEBALLPLUS)$/i.test(row.parent_sku || '') &&
+          !names.some(Boolean) && !/\b(?:case|pouch|cover|charger|cartridge|protector|strap|variation|lets go)\b/.test(title)) {
+          store.balls.push({ row, model: { stock: row.stock, price: row.price_min } });
+        }
+      }
+      if (!visible.has(row) || !/\bswitch\b/.test(title)) continue;
+      for (const [index, name] of names.entries()) {
+        const game = bundleGame(name);
+        if (game && !bundleBall(name) && !/\b(?:case|box|manual|cover|no game|empty|download code)\b/.test(name)) {
+          store.games.push({ row, game, model: models[index], models });
+        }
+      }
+    }
+    const suggestions = [];
+    for (const store of stores.values()) {
+      const ball = store.balls.sort((a, b) => (Number(b.model.stock) > 0) - (Number(a.model.stock) > 0)
+        || (Number(b.model.price) > 0) - (Number(a.model.price) > 0))[0];
+      const best = new Map();
+      for (const { row, game, model, models } of store.games) {
+        if (store.existing.has(game.key)) continue;
+        const gamePrice = Number(model.price);
+        const ballPrice = ball ? Number(ball.model.price) : 0;
+        const total = gamePrice > 0 && ballPrice > 0 ? Math.round((gamePrice + ballPrice) * 100) / 100 : null;
+        const range = bundlePriceRange(row.cc, models.map(m => Number(m.price)));
+        const reasons = [];
+        if (!(Number(model.stock) > 0)) reasons.push('ソフトの出品在庫なし');
+        if (!ball) reasons.push('同じ店舗に対応コントローラーの出品なし');
+        else if (!(Number(ball.model.stock) > 0)) reasons.push('コントローラーの出品在庫なし');
+        if (models.length >= 100) reasons.push('既存カタログの明細枠が満杯');
+        if (models.some(m => !m.img)) reasons.push('既存明細に画像の欠けあり');
+        if (total === null) reasons.push('明細の価格を確認できない');
+        else if (total > (PRICE_CEIL[row.cc] || Infinity)) reasons.push('国の価格上限超え');
+        else if (!range || total > range.max + 1e-8 || total < range.min - 1e-8) reasons.push('既存カタログの価格幅を確認');
+        const old = best.get(game.key);
+        if (!old || reasons.length < old.reasons.length) best.set(game.key, { row, game, model, ball, total, range, reasons });
+      }
+      suggestions.push(...best.values());
+    }
+    return suggestions.sort((a, b) => a.reasons.length - b.reasons.length);
+  }
+  function shopeeBundleSuggestionsHtml(suggestions) {
+    if (!suggestions.length) return '';
+    const ready = suggestions.filter(candidate => !candidate.reasons.length);
+    const blocked = suggestions.filter(candidate => candidate.reasons.length);
+    const money = (cc, amount) => (regionByCc(cc)?.cur || cc) + amount.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const cards = candidates => candidates.map(({ row, game, total, range, reasons }) =>
+      `<li style="display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:7px 0;border-top:1px solid var(--lst-scrollbg,#eee)">
+        <strong>${esc(row.cc)} · ${esc(game.label)}</strong>
+        <span class="smd-dim">${esc((state.accounts || []).find(a => String(a.shop_id) === String(row.shop_id))?.name || String(row.shop_id))}</span>
+        ${total === null ? '' : `<span>単品価格の合計 <b>${esc(money(row.cc, total))}</b></span>`}
+        ${reasons.length ? `<span style="color:#a85c0b">${esc(reasons.join('・'))}${range && total !== null && total > range.max ? '（カタログ上限 ' + esc(money(row.cc, range.max)) + '）' : ''}</span>`
+          : `<button type="button" class="smd-btn b-open lst-bundle-edit" data-cc="${av(row.cc)}" data-shop="${av(row.shop_id)}" data-id="${av(row.item_id)}" data-game="${av(game.key)}">明細を準備</button>`}
+      </li>`).join('');
+    return `<section aria-label="セット売りの提案" style="padding:10px 14px;margin-bottom:8px;border:1px solid var(--smd-line,#dedfe4);border-radius:8px">
+      <div style="display:flex;gap:6px 14px;align-items:baseline;flex-wrap:wrap;margin-bottom:5px">
+        <strong>セット売りの提案</strong><span class="smd-dim">Shopeeの出品在庫と単品価格から提案</span>
+      </div>
+      <ul style="margin:0;padding:0;list-style:none">${cards(ready)}</ul>
+      ${blocked.length ? `<details><summary style="cursor:pointer;color:#a85c0b;padding:3px 0">確認が必要な候補 ${blocked.length}件</summary><ul style="margin:0;padding:0;list-style:none">${cards(blocked)}</ul></details>` : ''}
+    </section>`;
+  }
+
   function drawListingStatus() { const t0 = performance.now(); window.__lstMk = {}; try { drawListingStatusInner(); } finally { const mk = window.__lstMk || {}; (window.__lstMs = window.__lstMs || []).push([Math.round(performance.now() - t0), Math.round((mk.f || t0) - t0), Math.round((mk.l || t0) - t0)]); if (window.__lstMs.length > 20) window.__lstMs.shift(); } }
   function drawListingStatusInner() {
     // 販売数の付け替え台帳を一度だけ読む（普段は空。詰め直し削除をした商品だけ入る）
@@ -62544,6 +62710,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (ccSel.length) { rows = rows.filter(r => ccSel.indexOf(r.cc) >= 0); T('ccs', '国 ' + ccSel.join('・') + 'だけ'); }
     // ★Product ID で探している時は他の絞り込みで消さない（本人が SC の Product ID を貼って 0件＝実は「PHだけ」「バリエーションだけ」が効いていた 2026-09-18）
     if (lst._idSearch && !rows.length) { rows = all.filter(lst._idSearch); trace.length = 0; trace.push({ id: 'q', label: 'IDで検索（国・明細/単品・状態などの絞り込みは無視）', n: rows.length, prev: all.length }); }
+    const bundleSuggestions = rows.length ? shopeeBundleSuggestions(all, new Set(rows)) : [];
     lst._trace = trace;
     // 🌏横並び（国横断）：同じタイトルで各国を束ねる
     let gridGroups = null;
@@ -62776,6 +62943,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <button id="lst-bump" class="smd-btn" data-guide-name="Bump に登録" data-guide="選んだ品を Bump（Shopee の上位表示）に登録します。外すまで、その店の枠が空くたびに（1店5品・4時間ごと）いつもの順より先に回ります。様子と外すボタンは一覧の上の「⬆ Bump」の表にあります。" style="font-size:11.5px;padding:3px 13px;border-color:#2b8a3e;color:#2b8a3e;font-weight:700${bulk.sel.size ? '' : ';display:none'}">⬆ 選んだ ${bulk.sel.size} 件を Bump に登録</button>
           <button id="lst-tobulk" class="smd-btn" style="font-size:11.5px;padding:3px 13px;border-color:#3b5bdb;color:#3b5bdb;font-weight:700${bulk.sel.size ? '' : ';display:none'}">🛠 選んだ ${bulk.sel.size} 件をまとめて編集</button>
         </span></div>
+      ${shopeeBundleSuggestionsHtml(bundleSuggestions)}
       <div id="lst-bumpmini"></div>
       <div id="lst-hbar" class="pf-topscroll" style="overflow-x:auto;overflow-y:hidden;height:12px;border:1px solid #e8e8e8;border-bottom:none;border-radius:10px 10px 0 0;background:#fafbfc" title="横スクロール（下の表と連動）"><div id="lst-hbar-in" style="height:1px"></div></div>
       ${lst.grid ? '<div id="lst-scroll" style="overflow-x:auto;overflow-y:auto;max-height:calc(100vh - 198px);border:1px solid #e8e8e8;border-radius:0 0 10px 10px;background:var(--lst-scrollbg)"><div id="lst-list"></div></div>' : `<div id="lst-hdrwrap" style="overflow:hidden;position:sticky;top:0;z-index:9;border:1px solid #e8e8e8;border-bottom:none;background:var(--lst-hdrbg)"><div style="min-width:${LMINW_GET()}px">
@@ -63182,6 +63350,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       /* ★2026-09-20 明細の「出品日・更新日」は開いた時に読む。呼び出しを書き忘れていて「📅 読み込み中…」のまま止まっていた */
       if (lst.open.has(k)) { try { const p2 = String(k).split(':');   /* 鍵は「国:item_id」 */ modelDatesLoad(p2[0], p2[1]).then(fresh => { if (fresh && lst.open.has(k)) lstRedrawKeep(k); }).catch(() => {}); } catch (_) {} }
       lstRedrawKeep(k);
+    }));
+    host.querySelectorAll('.lst-bundle-edit').forEach(button => button.addEventListener('click', () => {
+      const { cc, shop, id, game } = button.dataset;
+      const candidate = bundleSuggestions.find(x => x.row.cc === cc && String(x.row.shop_id) === shop
+        && String(x.row.item_id) === id && x.game.key === game && !x.reasons.length);
+      const sellerHost = regionByCc(cc)?.host;
+      if (candidate && sellerHost) openCatalogEditor(cc, sellerHost, id, candidate.row.name, candidate);
     }));
     document.querySelectorAll('#lst-list .lst-edit').forEach(el => {
       el.addEventListener('click', () => { if (!el.dataset.host) { alert('この国のホスト不明で編集できません'); return; } openCatalogEditor(el.dataset.cc, el.dataset.host, el.dataset.id, el.dataset.name); });
