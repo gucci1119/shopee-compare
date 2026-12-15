@@ -15,7 +15,9 @@ function section(source, start, end) {
   return source.slice(a, b);
 }
 const acct = vm.runInNewContext(section(portal, '  const FIN_ADJ_SELECT =', '  function pfDepFrom(')
-  + '\n({ finAdjustedReceipt, finShopeeReceipt, finCancelResult, finReturns })', {
+  + '\n({ finAdjustedReceipt, finShopeeReceipt, finCancelResult, finReturns, finSlsPayouts, finNormalSaleRatios, finOpportunityForOrder })', {
+  ordStatusKey: s => String(s).toLowerCase(),
+  jstDate: ms => new Date(ms + 9 * 3600000).toISOString().slice(0,10),
   RET_PAID: /^(ACCEPTED|CLOSED|COMPLETED|REFUND_PAID)$/i,
   stageGuess_: raw => raw === 'Unpaid Order' ? { stage: '発送前', guess: false }
     : raw === 'Failed Delivery' ? { stage: '日本を出た後', guess: true } : { stage: '', guess: false }
@@ -99,6 +101,49 @@ test('buyer refunds are tracked independently and repeat records do not multiply
   const refunds = acct.finReturns(rows);
   assert.equal(refunds.size,1);
   assert.equal(refunds.get('BR:1'),100);
+});
+
+test('SLS+ payouts exclude unrelated credits and deduplicate repeated statements', () => {
+  const common = {cc:'PH',order_sn:'261115AAA',amount:650,payout_time:1796043200,kind:'compensation'};
+  const paid = {...common,module:'JPCB SLS+ payment',scenario:'JPCB SLS+ payment'};
+  const duplicate = {...paid};
+  const later = {...paid,amount:120,payout_time:1796129600};
+  const freight = {...common,module:'Subsidy',scenario:'Refund Reverse shipping fee',amount:315};
+  const older = {...common,order_sn:'260210AAA',module:'Non-Receipt',scenario:'Compensation for non-receipt parcel - Add:KRJP'};
+  const result = acct.finSlsPayouts([paid,duplicate,later,freight,older]);
+  assert.equal(result.get('PH:261115AAA').amount,770);
+  assert.equal(result.get('PH:260210AAA').amount,650);
+  assert.equal(result.get('PH:261115AAA').at,1796129600000);
+});
+
+test('lost profit includes positive-margin returns and does not add compensation twice', () => {
+  const order = {cc:'PH',sn:'261115AAA',order_date:'2026-11-15',total:400};
+  const income = {amount:300,amount_initial:300,amount_initial_at:'2026-11-16T00:00:00Z',
+    finance_adjusted:'150',finance_adjustment:'-150',synced_at:'2026-12-05T00:00:00Z'};
+  const payout = {amount:50,at:Date.parse('2026-12-04T00:00:00Z')};
+  const date = Date.parse('2026-11-25T00:00:00Z');
+  const ratios = new Map();
+  const result = (inc, meta, purchaseCost) => acct.finOpportunityForOrder(order,inc,null,date,null,payout,null,meta,purchaseCost,2.5,ratios,false);
+  assert.equal(result(income,null,250).amount,375);
+  assert.equal(result(income,{kind:'back'},250).amount,125);
+  assert.equal(result(income,{kind:'back'},null),null);
+  assert.equal(result({...income,synced_at:'2026-12-01T00:00:00Z'},null,null),null);
+  const noPayout = acct.finOpportunityForOrder(order,{...income,finance_adjusted:'0'},null,date,null,null,null,null,null,2.5,ratios,false);
+  assert.equal(noPayout.amount,750);
+});
+
+test('historic order estimates use the ordinary country rate when no early receipt is available', () => {
+  const orders = Array.from({length:10},(_,i)=>({cc:'MY',sn:'260115'+i,order_date:'2026-01-15',status:'Completed',total:100}));
+  const income = Object.fromEntries(orders.map((o,i)=>['MY:'+o.sn,{amount:i===9?20:70}]));
+  const ratios = acct.finNormalSaleRatios(orders,income,key=>key.endsWith('9'));
+  assert.equal(ratios.get('2026-01:MY'),.7);
+  const order = {cc:'MY',sn:'260205AAA',order_date:'2026-02-05',total:150};
+  const received = {amount:25,amount_initial:36,amount_initial_at:'2026-05-01T00:00:00Z',finance_adjusted:'25'};
+  const date=Date.parse('2026-03-01T00:00:00Z');
+  const res=acct.finOpportunityForOrder(order,received,null,date,null,null,null,null,null,40,ratios,false);
+  assert.equal(res.modeled,true);
+  assert.equal(res.amount,3200);
+  assert.equal(acct.finOpportunityForOrder(order,received,{deposit_init:65},date,null,null,null,null,null,40,ratios,false).amount,1600);
 });
 
 test('Shipper pickup statuses need warehouse or later logistics evidence', () => {
