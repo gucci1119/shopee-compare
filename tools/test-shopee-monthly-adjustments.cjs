@@ -1,0 +1,96 @@
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const root = path.resolve(__dirname, '..');
+const portal = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const gas = fs.readFileSync(process.env.SLS_GAS_CANDIDATE || path.join(root, 'shopee-openapi-sync.gs'), 'utf8');
+function section(source, start, end) {
+  const a = source.indexOf(start);
+  const b = source.indexOf(end, a + 1);
+  assert(a >= 0 && b > a, start);
+  return source.slice(a, b);
+}
+const acct = vm.runInNewContext(section(portal, '  const FIN_ADJ_SELECT =', '  function pfDepFrom(')
+  + '\n({ finAdjustedReceipt, finShopeeReceipt, finCancelResult })', {
+  stageGuess_: raw => raw === 'Unpaid Order' ? { stage: '発送前', guess: false }
+    : raw === 'Failed Delivery' ? { stage: '日本を出た後', guess: true } : { stage: '', guess: false }
+});
+const backend = vm.runInNewContext(
+  section(gas, 'var ESCROW_ADJ_KEYS_ =', '/* 入金明細の fees')
+  + section(gas, 'function slsProfitScanProof_', 'function slsProfitScanSync_')
+  + '\n({ escrowAdj_, slsProfitScanProof_ })'
+);
+
+test('an explicit zero and negative adjusted receipt replace the old escrow amount', () => {
+  assert.equal(acct.finShopeeReceipt({ amount: 120, finance_adjusted: '0' }), 0);
+  assert.equal(acct.finShopeeReceipt({ amount: 120, finance_adjusted: '-28.50' }), -28.5);
+  assert.equal(acct.finShopeeReceipt({ amount: -28.5, finance_adjusted: '110.03' }), 110.03);
+  assert.equal(acct.finShopeeReceipt({ amount: 120, finance_adjusted: null }), 120);
+  assert.equal(acct.finShopeeReceipt({ amount: 120, finance_adjusted: '' }), 120);
+  assert.equal(backend.escrowAdj_({ escrow_amount_after_adjustment: 0 }).escrow_amount_after_adjustment, 0);
+  assert(!Object.hasOwn(backend.escrowAdj_({}), 'escrow_amount_after_adjustment'));
+});
+
+test('a scanned cancellation uses the official net receipt once; a recovered item has no lost cost', () => {
+  const order = { cancel_reason: 'Failed Delivery' };
+  const scan = { stage: 'スキャン後' };
+  const base = { amount: 80, finance_adjusted: '20' };
+  const net = acct.finCancelResult(order, null, scan, null, 1, 5000, base, 100);
+  assert.equal(net.loss, 3000);
+  assert.equal(net.pending, false);
+  const fullLoss = acct.finCancelResult(order, null, scan, null, 1, 5000, { finance_adjusted: '0' }, 100);
+  assert.equal(fullLoss.loss, 5000);
+  assert.equal(fullLoss.pending, false);
+  const recovered = acct.finCancelResult(order, null, scan, { kind: 'back' }, 1, 5000, { finance_adjusted: '0' }, 100);
+  assert.equal(recovered.loss, 0);
+  const before = acct.finCancelResult({ cancel_reason: 'Unpaid Order' }, null, null, null, 1, 5000, null, 100);
+  assert.equal(before.loss, 0);
+  assert.equal(before.pending, false);
+  const unverified = acct.finCancelResult(order, null, null, null, 1, 5000, null, 100);
+  assert.equal(unverified.loss, 0);
+  assert.equal(unverified.pending, true);
+  const awaiting = acct.finCancelResult(order, null, scan, null, 1, 5000, { amount: 20 }, 100);
+  assert.equal(awaiting.loss, 5000);
+  assert.equal(awaiting.pending, true);
+});
+
+test('Shipper pickup statuses need warehouse or later logistics evidence', () => {
+  const evidence = (status, description) => [{ logistics_status: status, description, update_time: 5 }];
+  const stage = (status, description) => backend.slsProfitScanProof_(evidence(status, description)).stage;
+  assert.equal(stage('ORDER_CREATED','Your order is being prepared for shipment.'),'');
+  assert.equal(stage('ORDER_CREATED','Recebemos o seu pedido no nosso armazém e estamos preparando para envio.'),'');
+  assert.equal(stage('PICKED_UP','Parcel was picked up from seller'), '');
+  assert.equal(stage('PICKED_UP','[Japan] Parcel has arrived at  sorting centre'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','[Japão] O pedido chegou ao centro de triagem'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','Parcel has arrived at the delivery hub : Mercedes Hub'), 'スキャン後');
+});
+
+test('the follow-up sync keeps a later adjustment even when base escrow is unchanged', () => {
+  const fn = section(gas, 'function recheckEscrowForReturns(', '// 手動用：注文同期');
+  const writes = [];
+  const run = vm.runInNewContext(fn + '\nrecheckEscrowForReturns', {
+    bgAllowed_:()=>true, syncGate_:()=>true, escCursorGet_:()=>'', escCursorPut_:()=>{},
+    Utilities:{formatDate:()=> '260601'}, now_:()=>100,
+    listTokens_:()=>[{shop_id:1}],
+    sbSelectAll_: table=>({
+      returns:[{cc:'BR',order_sn:'260803AAAAABCD'}],
+      app_kv:[],
+      income:[{cc:'BR',sn:'260803AAAAABCD',amount:120,shop_id:1,adj:{escrow_amount_after_adjustment:0}}]
+    })[table],
+    callShop_:()=>({response:{order_income:{escrow_amount:120,escrow_amount_after_adjustment:45}}}),
+    escrowBundle_:()=>null, escIncPart_:(_, value)=>value,
+    escrowAdj_:backend.escrowAdj_, ESCROW_ADJ_KEYS_:['escrow_amount_after_adjustment'],
+    escIncUpsert_:rows=>writes.push(...rows), Logger:{log:()=>{}}, ufPersist_:()=>{}
+  });
+  const result = run(2);
+  assert.equal(result.moved,1);
+  assert.equal(writes.length,1);
+  assert.equal(writes[0].adj.escrow_amount_after_adjustment,45);
+  assert.equal(writes[0].amount,120);
+  assert(!Object.hasOwn(writes[0],'amount_at'));
+});
+

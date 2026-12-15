@@ -8,7 +8,7 @@
 var HOST = 'https://partner.shopeemobile.com';
 /* ★2026-09-25 配備の版ズレ検知。3台（本体/2台目/3台目）の /exec が返す src をポータルが並べ、そろっていなければ警告する。
    このファイルを変えたら必ず上げる（chk.sh が HEAD と同じなら NG にする）。トリガーも /exec も【配備した版】で動くため、保存だけでは反映されない */
-var SRC_VER = '20261214-0224'
+var SRC_VER = '20261215-2310'
 var SHMSG_STEP_MIN = 30;   /* 発送のお知らせの見張り：SR が1回3件を取りに行く間隔（分）。SR の『3件ちょうどなら5分後に次』が入ったら 5 に */
 /* ★2026-11-07 01 商品部の調べ：出品を写した時に、写した元の出品番号が親SKUに残っている物がある（437件・BR Red Dead の親SKU が PH の GBC の出品番号 等）。出品は書き換えない（sold・いいね）。
    親SKUで品を束ねる所では「数字だけ・9〜12桁」の親SKUを品の印にしない（ポータルの pskuItemIdLike・pskuMark と同じ） */
@@ -769,7 +769,7 @@ function doGetInner_(e) {
       var irCb = String(p.callback || 'cb').replace(/[^\w$.]/g, ''), irOut;
       try {
         var irWt = P_().getProperty('WRITE_TOKEN'); if (!irWt || p.token !== irWt) throw new Error('WRITE_TOKEN不正');
-        if (p.action === 'income_refresh_returns') irOut = Object.assign({ ok: true, action: p.action }, refreshIncomeAfterReturn_(parseInt(p.n, 10) || 40, 270, String(p.dry || '') === '1'));
+        if (p.action === 'income_refresh_returns') irOut = Object.assign({ ok: true, action: p.action }, refreshIncomeAfterReturn_(parseInt(p.n, 10) || 40, 270, String(p.dry || '') === '1', { since: p.since, until: p.until, before: p.recheck_before }));
         else { var adCc = String(p.cc || '').toUpperCase(); if (!/^[A-Z]{2}$/.test(adCc)) throw new Error('cc（国）が要ります（6分に収めるため1国ずつ）');
           irOut = { ok: true, action: p.action, cc: adCc, rows: backfillAdjustments(Math.max(30, Math.min(1095, parseInt(p.days, 10) || 330)), 40, [adCc]) }; }
         ufPersist_();
@@ -8748,7 +8748,7 @@ var ESCROW_ADJ_KEYS_ = ['seller_lost_compensation', 'seller_return_refund', 'drc
   'fsf_seller_protection_fee_claim_amount', 'rsf_seller_protection_fee_claim_amount', 'lff_seller_protection_fee_amount', 'shipping_seller_protection_fee_amount', 'delivery_seller_protection_fee_premium_amount'];
 function escrowAdj_(inc) {
   var o = { at: new Date().toISOString() };
-  ESCROW_ADJ_KEYS_.forEach(function (k) { var v = parseFloat((inc || {})[k]); if (!isNaN(v) && v !== 0) o[k] = Math.round(v * 100) / 100; });
+  ESCROW_ADJ_KEYS_.forEach(function (k) { var v = parseFloat((inc || {})[k]); if (isFinite(v) && (v !== 0 || k === 'escrow_amount_after_adjustment')) o[k] = Math.round(v * 100) / 100; });
   return o;
 }
 /* 入金明細の fees を作る所を1つに（★2026-11-05：backfillEscrow が短い形で fees を丸ごと書き、original_price・voucher_seller・ams_commission と bundle を消していた） */
@@ -8897,8 +8897,62 @@ function backfillEscrowUnchanged(limitN) {
    取り込んだ後に返金・補償が付いても DB の額が古いままだった（BR 260703N0E9EJ83）。
    対象＝income に行があり、①注文がキャンセル（tab 600）か返品の行がある、かつ ②adj がまだ無い か adj.at が返品の更新より前。
    1回 lim 件まで・deadlineSec で切る（quota-guard：bgAllowed_ を毎件見る）。額が変わったら amount と amount_at、いつも fees・adj を書く（amount_initial は触らない） */
-function refreshIncomeAfterReturn_(lim, deadlineSec, dry) {
+// A tracking number, or PICKED_UP by itself, can precede the Japanese SLS warehouse.
+function slsProfitScanProof_(rows) {
+  var events = (rows || []).filter(function (event) {
+    return event && !/^(?:ORDER_CREATED|ORDER_CANCELLED|CANCELLED)$/i.test(String(event.logistics_status || ''));
+  });
+  for (var i = 0; i < events.length; i++) {
+    var event = events[i], text = String(event.description || '').normalize('NFKD')
+      .replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+    if (/\[(?:japan|japao|jp)\]/.test(text) &&
+        /sorting cent(?:re|er)|export customs|centro de triagem|centro logistico|alfandega de exportacao/.test(text)) {
+      return { stage: 'スキャン後', scanAt: Number(event.update_time) || null };
+    }
+    if (/日本.*(?:仕分|倉庫).*?(?:到着|受付|受け付け|出発)|(?:import customs|alfandega de importacao|delivery attempt was unsuccessful|arrived at the delivery hub)/i.test(text)) {
+      return { stage: 'スキャン後', scanAt: Number(event.update_time) || null };
+    }
+  }
+  return { stage: '', scanAt: null };
+}
+function slsProfitScanSync_(byShop, deadline, limit) {
+  var cutoff = Utilities.formatDate(new Date(Date.now() - 180 * 86400000), 'Asia/Tokyo', 'yyyy-MM-dd');
+  var seen = {};
+  (sbSelectAll_('app_kv', 'select=k,v&k=like.sls_profit_scan_*&order=k.asc') || []).forEach(function (r) {
+    if (r && r.v) seen[r.k] = r.v;
+  });
+  var rows = sbSelectAll_('orders', 'select=cc,sn,shop_id,tracking,cancel_reason&tab=eq.600&tracking=not.is.null&order_date=gte.' +
+    cutoff + '&order=order_date.desc,sn.desc') || [];
+  var at = now_(), out = [], asked = 0;
+  var targets = rows.filter(function (r) {
+    if (!r.tracking || !/^[A-Z0-9]{10,24}$/.test(String(r.sn || '')) ||
+        !/^[A-Z]{2}$/.test(String(r.cc || '')) || !byShop[String(r.shop_id)]) return false;
+    var old = seen['sls_profit_scan_' + r.cc + '_' + r.sn] || {};
+    return !old.stage && (!old.checkedAt || at - old.checkedAt >= 14 * 86400);
+  });
+  for (var i = 0; i < targets.length && asked < limit && now_() < deadline && bgAllowed_(); i++) {
+    var r = targets[i]; asked++;
+    try {
+      var response = callShop_(Number(r.shop_id), '/api/v2/logistics/get_tracking_info', { order_sn: r.sn }, 'get');
+      var events = (response.response || {}).tracking_info;
+      if (!Array.isArray(events) || !events.length) continue;
+      var proof = slsProfitScanProof_(events);
+      out.push({ k: 'sls_profit_scan_' + r.cc + '_' + r.sn,
+        v: { cc: r.cc, sn: r.sn, stage: proof.stage, scanAt: proof.scanAt, checkedAt: at }, updated_at: new Date().toISOString() });
+    } catch (e) { Logger.log('SLS tracking lookup failed: ' + String(e).slice(0, 100)); }
+  }
+  if (out.length) sbUpsert_('app_kv', out, 'k');
+  return { asked: asked, verified: out.filter(function (r) { return !!r.v.stage; }).length };
+}
+function refreshIncomeAfterReturn_(lim, deadlineSec, dry, history) {
   lim = Math.max(1, Math.min(300, lim || 40));
+  history = history || {};
+  var since = String(history.since || ''), until = String(history.until || '');
+  var before = Number(history.before) || 0;
+  if (before && (!/^\d{6}$/.test(since) || !/^\d{6}$/.test(until) || since >= until || before > now_())) {
+    throw new Error('Invalid income history window');
+  }
+  var inWindow = function (sn) { return !before || (String(sn).slice(0, 6) >= since && String(sn).slice(0, 6) < until); };
   var toks = listTokens_(), byShop = {}; toks.forEach(function (t) { byShop[String(t.shop_id)] = t; });
   var incs = sbSelectAll_('income', 'select=cc,sn,amount,shop_id,adj&order=sn.asc') || [];
   var im = {}; incs.forEach(function (x) { im[x.cc + ':' + x.sn] = x; });
@@ -8910,19 +8964,30 @@ function refreshIncomeAfterReturn_(lim, deadlineSec, dry) {
   /* ★2026-11-07 02 の調べ（95件）：返品のある注文の半分（91件）は income に行が無かった＝補償（入金の調整）が入ったか・損が無いかが判らない。
      返品のある注文と、配送失敗・紛失のキャンセルで income に行が無い物は、注文表から店を引いて取り直し、行を足す（_new） */
   (sbSelectAll_('orders', 'select=cc,sn,shop_id,status,cancel_reason&or=(cancel_reason.ilike.*Failed%20Delivery*,cancel_reason.ilike.*parcel%20has%20been%20lost*)') || []).forEach(function (o) { var k = o.cc + ':' + o.sn; if (!(k in want)) want[k] = 0; newOk[k] = 1; });
+  // Posted adjustments can arrive months after the return or cancellation was finalized.
+  var adjCutoff = now_() - 45 * 86400;
+  (sbSelectAll_('order_adjustments', 'select=cc,order_sn,payout_time,kind&payout_time=gte.' + adjCutoff +
+    '&payout_time=lte.' + now_() + '&order=payout_time.desc') || []).forEach(function (r) {
+    if (!r.order_sn) return;
+    var k = r.cc + ':' + r.order_sn;
+    if (!(k in want) && r.kind !== 'compensation') return;
+    want[k] = Math.max(want[k] || 0, Number(r.payout_time) || 0);
+    if (r.kind === 'compensation') newOk[k] = 1;
+  });
   var missK = Object.keys(newOk).filter(function (k) { return !im[k]; });
   if (missK.length) {
     var missSn = missK.map(function (k) { return k.split(':')[1]; });
     for (var mi = 0; mi < missSn.length; mi += 80) {
       (sbSelectAll_('orders', 'select=cc,sn,shop_id,status&sn=in.(' + missSn.slice(mi, mi + 80).map(encodeURIComponent).join(',') + ')') || []).forEach(function (o) {
-        var k = o.cc + ':' + o.sn; if (missK.indexOf(k) < 0 || !o.shop_id || !byShop[String(o.shop_id)]) return;
+        var k = o.cc + ':' + o.sn; if (!inWindow(o.sn) || missK.indexOf(k) < 0 || !o.shop_id || !byShop[String(o.shop_id)]) return;
         targets.push({ cc: o.cc, sn: o.sn, shop_id: String(o.shop_id), amount: null, adj: null, _new: true, _st: String(o.status || '') });
       });
     }
   }
   Object.keys(want).forEach(function (k) { var cur = im[k]; if (!cur || !cur.shop_id || !byShop[String(cur.shop_id)]) return;
     var at = cur.adj && cur.adj.at ? Date.parse(cur.adj.at) / 1000 : 0;
-    if (!cur.adj || (want[k] && at < want[k])) targets.push(cur); });
+    if (!inWindow(cur.sn)) return;
+    if (!cur.adj || (want[k] && at < want[k]) || (before && newOk[k] && at < before)) targets.push(cur); });
   var res = { targets: targets.length, done: 0, moved: 0, errs: 0, lost: 0, examples: [] };
   if (dry) return res;
   var deadline = now_() + (deadlineSec || 150), out = [], outN = [], now2 = new Date().toISOString();
@@ -8950,8 +9015,14 @@ function refreshIncomeAfterReturn_(lim, deadlineSec, dry) {
   [outA, outB, outN].forEach(function (grp) { for (var k2 = 0; k2 < grp.length; k2 += 100) sbUpsert_('income', grp.slice(k2, k2 + 100), 'cc,sn'); });
   try { ufPersist_(); } catch (eU) {}
   res.left = Math.max(0, targets.length - res.done);
+  if (!before && now_() < deadline && bgAllowed_()) {
+    try { res.tracking = slsProfitScanSync_(byShop, deadline, 8); }
+    catch (eTrack) { Logger.log('SLS tracking reconciliation failed: ' + String(eTrack).slice(0, 100)); }
+  }
+  try { ufPersist_(); } catch (eProofUf) {}
   return res;
 }
+
 function syncEscrowAll(force) {
   if (!coreAllowed_()) { Logger.log('syncEscrowAll skip: urlfetch予約枠(手動用)を確保'); return [{ skipped: 'uf_budget' }]; }   /* ★入金は業務の血流 */
   /* ★2026-09-21 本人「無駄遣いで減らせるところは減らしてほしい」
@@ -11375,8 +11446,15 @@ function recheckEscrowForReturns(limitN) {
     var k = (r.cc || '') + ':' + (r.order_sn || '');
     if (!r.order_sn || seen[k]) return; seen[k] = 1; targets.push(r);
   });
+  (sbSelectAll_('app_kv', 'select=v&k=like.sls_profit_scan_*&order=k.asc') || []).forEach(function (row) {
+    var proof = row.v || {}, k = proof.cc + ':' + proof.sn;
+    if (!proof.stage || !proof.sn || String(proof.sn).slice(0, 6) < _cutR || seen[k]) return;
+    seen[k] = 1;
+    targets.push({ cc: proof.cc, order_sn: proof.sn });
+  });
+  targets.sort(function (a, b) { return String(a.order_sn).localeCompare(String(b.order_sn)); });
   targets = targets.filter(function (r) { return String(r.order_sn) > _cur; }).concat(targets.filter(function (r) { return String(r.order_sn) <= _cur; }));   /* 続きの位置から（終わりまで行ったら頭へ） */
-  var incs = sbSelectAll_('income', 'select=cc,sn,amount,shop_id&sn=gte.' + _cutR + '&order=sn.asc') || [];   /* ★2026-11-15 05：対象（180日）の分だけ読む */
+  var incs = sbSelectAll_('income', 'select=cc,sn,amount,shop_id,adj&sn=gte.' + _cutR + '&order=sn.asc') || [];   /* ★2026-11-15 05：対象（180日）の分だけ読む */
   var im = {};
   incs.forEach(function (x) { im[x.cc + ':' + x.sn] = x; });
   var deadline = now_() + 150, out = [], now2 = new Date().toISOString();   // 2分半で切り上げ（日次の実行時間枠を守る）
@@ -11391,11 +11469,16 @@ function recheckEscrowForReturns(limitN) {
     var inc = ((e.response || {}).order_income) || {};
     var amt = parseFloat(inc.escrow_amount); if (isNaN(amt)) continue;
     done++;
-    if (amt === parseFloat(cur.amount)) continue;
+    var adj = escrowAdj_(inc), oldAdj = cur.adj || {};
+    var amountMoved = amt !== parseFloat(cur.amount);
+    var adjustedMoved = ESCROW_ADJ_KEYS_.some(function (k) { return adj[k] !== oldAdj[k]; });
+    if (!amountMoved && !adjustedMoved) continue;
     moved++;
     /* ★2026-11-15 05：書く項目を refreshIncomeAfterReturn_（11/7）とそろえる（手数料 fees・fee_total・bundle も）。前は amount と adj だけ＝adj.at が新しくなるので、
        11/7 の取り直しが「済み」と見て対象から外し、手数料が返品前のまま残る筋道があった。返事に無い項目は入れない（05 レビュー（8）） */
-    out.push(escIncPart_(inc, { cc: t.cc, sn: t.order_sn, amount: amt, amount_at: now2, bundle: escrowBundle_(inc), adj: escrowAdj_(inc), synced_at: now2 }));
+    var update = { cc: t.cc, sn: t.order_sn, amount: amt, bundle: escrowBundle_(inc), adj: adj, synced_at: now2 };
+    if (amountMoved) update.amount_at = now2;
+    out.push(escIncPart_(inc, update));
   }
   if (out.length) escIncUpsert_(out);
   if (_lastSn) escCursorPut_('recheck_esc_cursor', _lastSn);
