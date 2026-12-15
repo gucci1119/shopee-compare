@@ -77,6 +77,19 @@ test('canceled orders carrying estimated positive sale proceeds contribute no re
   assert.equal(Math.round(settlement.loss), -733);
 });
 
+test('dispatch before scanning keeps the purchase cost in stock', () => {
+  const order = {cancel_reason: 'Unpaid Order'};
+  const expected = {amount: 120, finance_adjusted: '120'};
+  const shipped = acct.finCancelResult(order, {stage: '日本国内'}, null, null, 1, 5000, expected, 122, '2026-12-15T00:00:00Z');
+  assert.equal(Math.abs(shipped.loss), 0);
+  assert.equal(shipped.pending, false);
+  assert.equal(shipped.stage, '日本国内');
+  const unresolved = acct.finCancelResult(order, null, null, null, 1, 5000, expected, 122, '2026-12-15T00:00:00Z');
+  assert.equal(Math.abs(unresolved.loss), 0);
+  assert.equal(unresolved.pending, true);
+  assert.equal(unresolved.stage, '');
+});
+
 test('buyer refunds are tracked independently and repeat records do not multiply the order', () => {
   const rows = [
     {cc:'BR',order_sn:'1',refund_amount:100,status:'ACCEPTED'},

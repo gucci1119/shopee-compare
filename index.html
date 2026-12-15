@@ -2169,7 +2169,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261215-233800';
+  const APP_BUILD = '20261215-234800';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -26725,7 +26725,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           sbGetAll('orders', 'select=cc,sn,total,order_date,order_ts,tab,items,tracking,cancel_reason&order=order_date.desc'),   /* ★2026-11-17 items＝注文の個数（在庫が一部だけ紐付いた注文を利益明細と同じに扱う） */
           // ★buyer_paid も取る。orders.total は空のことがあり、売上が黙って落ちる。
           sbGetAll('income', 'select=cc,sn,amount,buyer_paid' + FIN_ADJ_SELECT),
-          sbGetAll('costs', 'select=cc,sn,cost,deposit'),
+          sbGetAll('costs', 'select=cc,sn,cost,deposit,self_transit_at'),
           sbGetAll('inventory', 'select=shopee_sn,price&shopee_sn=not.is.null'),
           sbGetAll('expenses', 'select=id,ymd,amount,category,memo'),
           sbGetAll('app_kv', 'select=k,v&k=eq.plan_cfg').catch(e => { console.warn('[plan] plan_cfg を読めませんでした', e); return null; }),   // ★2026-10-24 読めなかった＝null（行が無い＝[] と分ける）
@@ -26785,7 +26785,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const cost = returnMeta[key]?.kind === 'back' ? 0 : originalCost == null ? null : Number(originalCost);
       if (o.tab === 600) {
         const c = finCancelResult(o, financeIssues.get(key), dispatch[key], returnMeta[key],
-          invItemsBySn[o.sn]?.length || 0, cost, inc, rate);
+          invItemsBySn[o.sn]?.length || 0, cost, inc, rate, cm?.self_transit_at);
         m.cancelLoss = (m.cancelLoss || 0) + c.loss;
         m.eventLoss = (m.eventLoss || 0) + Math.max(0, c.loss);
         m.review = (m.review || 0) + Number(c.pending);
@@ -69542,10 +69542,17 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   const finMetaItems = rows => rows?.[0]?.v?.items || {};
   const finScanItems = rows => Object.fromEntries((rows || []).filter(row => row.v?.sn && row.v?.cc)
     .map(row => [finOrderKey(row.v), row.v]));
-  function finCancelResult(order, issue, scan, ret, invCount, cost, income, rate) {
+  function finCancelStage(order, issue, scan, ret, invCount, dispatchedAt) {
+    if (issue?.stage) return issue.stage;
+    if (ret?.kind === 'lost' || scan?.stage === 'スキャン後') return '日本を出た後';
+    if (scan?.stage === '発送前' || scan?.stage === '日本国内') return scan.stage;
+    // A dispatch timestamp alone cannot establish that the cancellation preceded a warehouse scan.
+    if (dispatchedAt) return '';
     const guess = stageGuess_(order.cancel_reason, order, invCount);
-    const stage = issue?.stage || (ret?.kind === 'lost' || scan?.stage === 'スキャン後' ? '日本を出た後'
-      : (scan?.stage === '発送前' || scan?.stage === '日本国内' ? scan.stage : !guess.guess ? guess.stage : ''));
+    return guess.guess ? '' : guess.stage;
+  }
+  function finCancelResult(order, issue, scan, ret, invCount, cost, income, rate, dispatchedAt) {
+    const stage = finCancelStage(order, issue, scan, ret, invCount, dispatchedAt);
     const adjusted = finCanceledReceipt(income);
     const receipt = adjusted == null || !(rate > 0) ? 0 : adjusted * rate;
     if (ret?.kind === 'back' || stage === '発送前' || stage === '日本国内') {
@@ -69854,7 +69861,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   function pfCancelFinance(o) {
     const key = finOrderKey(o), its = pf.invMap?.get(o.sn) || [];
     return finCancelResult(o, pf.issueMap?.get(key), pf.finDispatch?.[key],
-      pf.finReturnMeta?.[key], its.length, pfCost(o), pf.incMap?.get(key), ordRate(o));
+      pf.finReturnMeta?.[key], its.length, pfCost(o), pf.incMap?.get(key), ordRate(o), pf.costMap?.get(key)?.self_transit_at);
   }
   function pfMonthCancelLoss() {
     let loss = 0, n = 0, undecided = 0, eventLoss = 0;
@@ -70612,16 +70619,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   //   ★段階の判定は ↩️返品・キャンセル管理の order_issues.stage を【唯一の正】として共有する。
   //     ここで別のキーを作ると同じ情報が2箇所に散って必ず食い違うので、絶対に増やさない。
   const PF_STAGES = ['発送前', '日本国内', '日本を出た後'];
+  const PF_STAGE_LABEL = { '発送前': '発送前', '日本国内': '発送済・倉庫スキャン前', '日本を出た後': '倉庫スキャン後' };
   const PF_STAGE_COLOR = { '発送前': '#6b7280', '日本国内': '#1a73e8', '日本を出た後': '#d93025' };
   // 理由からの推定（返品ページの inferStage と同じルール。手動設定があればそちらが優先）
   // ★推定は stageGuess_ に1本化した（返品ページと式が違って食い違っていた・2026-09-06）
-  const pfStageOf = (o, invCnt) => {
-    const iss = (pf.issueMap && pf.issueMap.get(o.cc + ':' + o.sn)) || null;
-    if (iss && iss.stage) return { stage: iss.stage, guess: false };
-    if (pf.finDispatch?.[finOrderKey(o)]?.stage === 'スキャン後') return { stage: '日本を出た後', guess: false };
-    return stageGuess_(o.cancel_reason, o, Number(invCnt) || 0);
-  };
-
   async function pfSetStage(cc, sn, stage) {
     if (!(await saveIssue(cc, sn, { stage: stage || null }))) return;
     pf.issueMap = pf.issueMap || new Map();
@@ -70635,21 +70636,21 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const cans = (pf.orders || []).filter(o => o.tab === 600);
     if (!cans.length) return '';
     const per = {}, need = [];
-    let lostJpy = 0, lostN = 0, unknownN = 0, guessOutN = 0;
+    let lostJpy = 0, lostN = 0, unknownN = 0;
     cans.forEach(o => {
       const its = (pf.invMap && pf.invMap.get(o.sn)) || [];
       const cost = its.reduce((t, i) => t + (Number(i.price) || 0), 0);
-      const { stage, guess } = pfStageOf(o, its.length);
+      const finance = pfCancelFinance(o);
+      const stage = finance.stage;
+      const dispatched = !!pf.costMap?.get(finOrderKey(o))?.self_transit_at;
       const t = per[o.cc] = per[o.cc] || { n: 0, '発送前': 0, '日本国内': 0, '日本を出た後': 0, unknown: 0, lostJpy: 0 };
       t.n++;
       if (stage) t[stage]++; else { t.unknown++; unknownN++; }
-      const finance = pfCancelFinance(o);
-      if (stage === '日本を出た後' && guess) guessOutN++;
       t.lostJpy += finance.loss;
       lostJpy += finance.loss;
       lostN += Number(finance.counted);
       // 仕入 or 伝票の形跡があるもの＝損失になりうるので必ず仕分け対象に出す。推定だけの行も確定させたいので出す
-      if (its.length || o.tracking || !stage || guess) need.push({ o, its, cost, stage, guess });
+      if (its.length || o.tracking || !stage || dispatched) need.push({ o, its, cost, stage, dispatched });
     });
     const rows = REGIONS.filter(rg => per[rg.cc]).map(rg => {
       const t = per[rg.cc];
@@ -70658,28 +70659,27 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         `<td style="text-align:right;color:#1a73e8">${t['日本国内']}</td>` +
         `<td style="text-align:right;color:#d93025;font-weight:700">${t['日本を出た後']}</td>` +
         `<td style="text-align:right;color:#e8710a">${t.unknown || ''}</td>` +
-        `<td style="text-align:right;color:#d93025">${t.lostJpy ? '−' + fmtJpy(t.lostJpy) : '—'}</td></tr>`;
+        `<td style="text-align:right;color:#d93025">${t.lostJpy ? (t.lostJpy > 0 ? '−' : '+') + fmtJpy(Math.abs(t.lostJpy)) : '—'}</td></tr>`;
     }).join('');
     const list = need.length ? need.map(x => {
       const rg = regionByCc(x.o.cc) || { color: '#333' };
-      const btn = k => `<button class="smd-btn pf-cank" data-cc="${x.o.cc}" data-sn="${esc(x.o.sn)}" data-k="${k}" style="font-size:10px;padding:1px 7px;${(!x.guess && x.stage === k) ? `background:${PF_STAGE_COLOR[k]};color:#fff;border-color:${PF_STAGE_COLOR[k]};font-weight:700` : ''}">${k}</button>`;
+      const btn = k => `<button class="smd-btn pf-cank" data-cc="${x.o.cc}" data-sn="${esc(x.o.sn)}" data-k="${k}" style="font-size:10px;padding:1px 7px;${(x.stage === k) ? `background:${PF_STAGE_COLOR[k]};color:#fff;border-color:${PF_STAGE_COLOR[k]};font-weight:700` : ''}">${PF_STAGE_LABEL[k]}</button>`;
       return `<tr><td><b style="color:${rg.color}">${x.o.cc}</b></td>` +
         `<td style="font-size:10.5px;word-break:break-all">${esc(x.o.sn)}</td>` +
         `<td style="font-size:11px;min-width:200px">${itemCellHtml(x.o.items, { cc: x.o.cc, shop: x.o.shopId || x.o.shop_id || '', size: 32, maxW: '240px' })}</td>` +   /* ★2026-11-07 写真・カタログ名・明細名（2品以上は全品） */
         `<td style="font-size:10.5px">${esc(x.o.cancel_reason || '—')}</td>` +
         `<td style="font-size:10.5px">${x.its.length ? x.its.length + '件 ' + fmtJpy(x.cost) : '<span class="smd-dim">仕入紐付けなし</span>'}${x.o.tracking ? '<br><span style="color:#1a73e8">伝票発行済</span>' : ''}</td>` +
-        `<td style="white-space:nowrap">${PF_STAGES.map(btn).join(' ')}${x.guess ? '<span title="キャンセル理由からの推定。ボタンを押して確定してください" style="color:#e8710a;font-size:10px;margin-left:4px">推定</span>' : ''}</td></tr>`;
+        `<td style="white-space:nowrap">${PF_STAGES.map(btn).join(' ')}${!x.stage && x.dispatched ? '<span style="color:#e8710a;font-size:10px;margin-left:4px">発送記録あり・スキャン確認待ち</span>' : ''}</td></tr>`;
     }).join('') : `<tr><td colspan="6" class="smd-dim" style="font-size:11.5px">仕分けが必要なキャンセルはありません</td></tr>`;
     return `<div class="tool-card" style="margin:10px 0 0;max-width:960px">` +
       `<div style="font-weight:700;margin-bottom:4px">🚫 キャンセルの内訳と損失 <span class="smd-dim" style="font-weight:400;font-size:11px">（${cans.length}件・上の売上/粗利からは除外されています）</span></div>` +
-      `<div class="smd-dim" style="font-size:11.5px;margin-bottom:8px">キャンセルは売上・粗利から除外していますが、<b>仕入れて発送した後のキャンセルは仕入額がまるごと損失</b>になります。` +
-      `<b>発送前</b>＝仕入も発送もしていない（損失なし）／<b style="color:#1a73e8">日本国内</b>＝荷物が戻る＝在庫に復活（損失なし）／<b style="color:#d93025">日本を出た後</b>＝戻らない＝仕入額が損失（SLS+半額保証の対象）。` +
+      `<div class="smd-dim" style="font-size:11.5px;margin-bottom:8px">キャンセルの損益は、倉庫スキャンと補償の記録で判断します。` +
+      `<b>発送前と、発送済でも倉庫スキャン前</b>は商品原価の損失なし。<b>倉庫スキャン後の配送失敗</b>は仕入れ値から確認できた補償を差し引きます。配達後の返品・返金は注文の調整後入金に反映します。` +
       `段階は<b>↩️返品・キャンセル管理と同じデータ</b>なので、どちらで直しても両方に反映されます。` +
       (unknownN ? `<br><b style="color:#e8710a">未判定 ${unknownN}件</b> — 下で段階を押して確定してください（未判定の分は損失に計上されていません）。` : '') +
-      (guessOutN ? `<br><b style="color:#e8710a">推定で「日本を出た後」 ${guessOutN}件</b> — 段階を押して確定するまで損失に入れていません。` : '') +
       `</div>` +
-      `<table class="pf-table"><tr><th>国</th><th style="text-align:right">キャンセル</th><th style="text-align:right">発送前</th><th style="text-align:right">日本国内</th><th style="text-align:right">日本を出た後</th><th style="text-align:right">未判定</th><th style="text-align:right">損失(仕入額)</th></tr>${rows}` +
-      `<tr class="pf-total"><td>合計</td><td style="text-align:right">${cans.length}</td><td colspan="4" style="text-align:right">日本を出た後 ${lostN}件</td><td style="text-align:right;color:#d93025">${lostJpy ? '−' + fmtJpy(lostJpy) : '—'}</td></tr></table>` +
+      `<table class="pf-table"><tr><th>国</th><th style="text-align:right">キャンセル</th><th style="text-align:right">発送前</th><th style="text-align:right">発送済・倉庫スキャン前</th><th style="text-align:right">倉庫スキャン後</th><th style="text-align:right">未判定</th><th style="text-align:right">補償等を含む損益</th></tr>${rows}` +
+      `<tr class="pf-total"><td>合計</td><td style="text-align:right">${cans.length}</td><td colspan="4" style="text-align:right">損益に反映 ${lostN}件</td><td style="text-align:right;color:#d93025">${lostJpy ? (lostJpy > 0 ? '−' : '+') + fmtJpy(Math.abs(lostJpy)) : '—'}</td></tr></table>` +
       `<div style="font-weight:700;font-size:12.5px;margin:12px 0 4px">要仕分け（${need.length}件）</div>` +
       `<table class="pf-table"><tr><th>国</th><th>Order ID</th><th>商品（写真・カタログ名・明細名）</th><th>キャンセル理由</th><th>仕入・伝票</th><th>段階（押して確定）</th></tr>${list}</table></div>`;
   }
