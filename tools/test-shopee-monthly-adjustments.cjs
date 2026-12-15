@@ -94,3 +94,30 @@ test('the follow-up sync keeps a later adjustment even when base escrow is uncha
   assert(!Object.hasOwn(writes[0],'amount_at'));
 });
 
+
+test('missing tracking responses do not prevent later canceled orders from being checked', () => {
+  const rows = [
+    {cc:'PH',sn:'261201AAAAAAA',shop_id:1,tracking:'TN1',cancel_reason:'buyer cancel'},
+    {cc:'PH',sn:'261201AAAAAAB',shop_id:1,tracking:null,cancel_reason:'Failed Delivery [system]'}
+  ];
+  const saved = new Map(), requested = [];
+  const sandbox = {
+    Utilities:{ formatDate: ()=>'2026-06-01' },
+    sbSelectAll_: name => name === 'app_kv' ? [...saved.values()] : rows,
+    sbUpsert_: (_, updated) => updated.forEach(r=>saved.set(r.k,r)),
+    now_:()=>1000, bgAllowed_:()=>true, Logger:{log:()=>{}},
+    callShop_: (_,__,q) => {
+      requested.push(q.order_sn);
+      return {response:{tracking_info:q.order_sn===rows[0].sn ? [] : [
+        {logistics_status:'PICKED_UP',description:'[Japan] Parcel has arrived at sorting centre',update_time:4}
+      ]}};
+    }
+  };
+  const run = vm.runInNewContext(section(gas, 'function slsProfitScanProof_', 'function refreshIncomeAfterReturn_')
+    + '\nslsProfitScanSync_', sandbox);
+  assert.equal(run({1:{}},2000,1).verified,0);
+  assert.equal(run({1:{}},2000,1).verified,1);
+  assert.deepEqual(requested,rows.map(o=>o.sn));
+  assert.equal(saved.get('sls_profit_scan_PH_261201AAAAAAB').v.stage,'スキャン後');
+});
+

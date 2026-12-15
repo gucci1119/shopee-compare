@@ -8,7 +8,7 @@
 var HOST = 'https://partner.shopeemobile.com';
 /* ★2026-09-25 配備の版ズレ検知。3台（本体/2台目/3台目）の /exec が返す src をポータルが並べ、そろっていなければ警告する。
    このファイルを変えたら必ず上げる（chk.sh が HEAD と同じなら NG にする）。トリガーも /exec も【配備した版】で動くため、保存だけでは反映されない */
-var SRC_VER = '20261215-2310'
+var SRC_VER = '20261215-2325'
 var SHMSG_STEP_MIN = 30;   /* 発送のお知らせの見張り：SR が1回3件を取りに行く間隔（分）。SR の『3件ちょうどなら5分後に次』が入ったら 5 に */
 /* ★2026-11-07 01 商品部の調べ：出品を写した時に、写した元の出品番号が親SKUに残っている物がある（437件・BR Red Dead の親SKU が PH の GBC の出品番号 等）。出品は書き換えない（sold・いいね）。
    親SKUで品を束ねる所では「数字だけ・9〜12桁」の親SKUを品の印にしない（ポータルの pskuItemIdLike・pskuMark と同じ） */
@@ -8921,25 +8921,31 @@ function slsProfitScanSync_(byShop, deadline, limit) {
   (sbSelectAll_('app_kv', 'select=k,v&k=like.sls_profit_scan_*&order=k.asc') || []).forEach(function (r) {
     if (r && r.v) seen[r.k] = r.v;
   });
-  var rows = sbSelectAll_('orders', 'select=cc,sn,shop_id,tracking,cancel_reason&tab=eq.600&tracking=not.is.null&order_date=gte.' +
-    cutoff + '&order=order_date.desc,sn.desc') || [];
+  var rows = sbSelectAll_('orders', 'select=cc,sn,shop_id,tracking,cancel_reason&tab=eq.600' +
+    '&or=(tracking.not.is.null,cancel_reason.ilike.*Failed%20Delivery*,cancel_reason.ilike.*parcel%20has%20been%20lost*)' +
+    '&order_date=gte.' + cutoff + '&order=order_date.desc,sn.desc') || [];
   var at = now_(), out = [], asked = 0;
   var targets = rows.filter(function (r) {
-    if (!r.tracking || !/^[A-Z0-9]{10,24}$/.test(String(r.sn || '')) ||
-        !/^[A-Z]{2}$/.test(String(r.cc || '')) || !byShop[String(r.shop_id)]) return false;
+    if (!(r.tracking || /failed delivery|parcel has been lost/i.test(String(r.cancel_reason || ''))) ||
+        !/^[A-Z0-9]{10,24}$/.test(String(r.sn || '')) || !/^[A-Z]{2}$/.test(String(r.cc || '')) ||
+        !byShop[String(r.shop_id)]) return false;
     var old = seen['sls_profit_scan_' + r.cc + '_' + r.sn] || {};
-    return !old.stage && (!old.checkedAt || at - old.checkedAt >= 14 * 86400);
+    var wait = old.retrySoon ? 86400 : 14 * 86400;
+    return !old.stage && (!old.checkedAt || at - old.checkedAt >= wait);
   });
   for (var i = 0; i < targets.length && asked < limit && now_() < deadline && bgAllowed_(); i++) {
     var r = targets[i]; asked++;
+    var events = null;
     try {
       var response = callShop_(Number(r.shop_id), '/api/v2/logistics/get_tracking_info', { order_sn: r.sn }, 'get');
-      var events = (response.response || {}).tracking_info;
-      if (!Array.isArray(events) || !events.length) continue;
-      var proof = slsProfitScanProof_(events);
-      out.push({ k: 'sls_profit_scan_' + r.cc + '_' + r.sn,
-        v: { cc: r.cc, sn: r.sn, stage: proof.stage, scanAt: proof.scanAt, checkedAt: at }, updated_at: new Date().toISOString() });
+      events = (response.response || {}).tracking_info;
     } catch (e) { Logger.log('SLS tracking lookup failed: ' + String(e).slice(0, 100)); }
+    // A missing or expired history must not occupy the first slots of every run.
+    var hasHistory = Array.isArray(events) && events.length > 0;
+    var proof = slsProfitScanProof_(hasHistory ? events : []);
+    out.push({ k: 'sls_profit_scan_' + r.cc + '_' + r.sn,
+      v: { cc: r.cc, sn: r.sn, stage: proof.stage, scanAt: proof.scanAt, checkedAt: at, retrySoon: !hasHistory },
+      updated_at: new Date().toISOString() });
   }
   if (out.length) sbUpsert_('app_kv', out, 'k');
   return { asked: asked, verified: out.filter(function (r) { return !!r.v.stage; }).length };
@@ -8965,6 +8971,14 @@ function refreshIncomeAfterReturn_(lim, deadlineSec, dry, history) {
      返品のある注文と、配送失敗・紛失のキャンセルで income に行が無い物は、注文表から店を引いて取り直し、行を足す（_new） */
   (sbSelectAll_('orders', 'select=cc,sn,shop_id,status,cancel_reason&or=(cancel_reason.ilike.*Failed%20Delivery*,cancel_reason.ilike.*parcel%20has%20been%20lost*)') || []).forEach(function (o) { var k = o.cc + ':' + o.sn; if (!(k in want)) want[k] = 0; newOk[k] = 1; });
   // Posted adjustments can arrive months after the return or cancellation was finalized.
+  (sbSelectAll_('app_kv', 'select=v&k=like.sls_profit_scan_*&order=k.asc') || []).forEach(function (row) {
+    var proof = row.v || {};
+    if (proof.stage !== 'スキャン後' || !proof.sn || !proof.cc) return;
+    var key = proof.cc + ':' + proof.sn;
+    if (!(key in want)) return;
+    want[key] = Math.max(want[key] || 0, Number(proof.checkedAt) || 0);
+    newOk[key] = 1;
+  });
   var adjCutoff = now_() - 45 * 86400;
   (sbSelectAll_('order_adjustments', 'select=cc,order_sn,payout_time,kind&payout_time=gte.' + adjCutoff +
     '&payout_time=lte.' + now_() + '&order=payout_time.desc') || []).forEach(function (r) {
