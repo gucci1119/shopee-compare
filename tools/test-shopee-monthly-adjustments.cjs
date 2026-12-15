@@ -155,6 +155,13 @@ test('Shipper pickup statuses need warehouse or later logistics evidence', () =>
   assert.equal(stage('PICKED_UP','[Japan] Parcel has arrived at  sorting centre'), 'スキャン後');
   assert.equal(stage('PICKED_UP','[Japão] O pedido chegou ao centro de triagem'), 'スキャン後');
   assert.equal(stage('PICKED_UP','Parcel has arrived at the delivery hub : Mercedes Hub'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','[Nhật Bản] Đơn hàng đã đến kho'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','[Nhật Bản] Đơn hàng đã xuất kho quốc tế'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','[ประเทศญี่ปุ่น] พัสดุถึงศูนย์คัดเเยกสินค้า: Japan'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','[ประเทศญี่ปุ่น] พัสดุออกจากศูนย์คัดแยกสินค้า: Japan'), 'スキャン後');
+  assert.equal(stage('PICKED_UP','[Nhật Bản] Người bán đang chuẩn bị hàng'), '');
+  assert.equal(stage('PICKED_UP','Đơn hàng đã đến kho'), '');
+  assert.equal(stage('CANCELED','[Nhật Bản] Đơn hàng đã đến kho'), '');
 });
 
 test('the follow-up sync keeps a later adjustment even when base escrow is unchanged', () => {

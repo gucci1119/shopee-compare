@@ -8,7 +8,7 @@
 var HOST = 'https://partner.shopeemobile.com';
 /* ★2026-09-25 配備の版ズレ検知。3台（本体/2台目/3台目）の /exec が返す src をポータルが並べ、そろっていなければ警告する。
    このファイルを変えたら必ず上げる（chk.sh が HEAD と同じなら NG にする）。トリガーも /exec も【配備した版】で動くため、保存だけでは反映されない */
-var SRC_VER = '20261215-2325'
+var SRC_VER = '20261216-0015'
 var SHMSG_STEP_MIN = 30;   /* 発送のお知らせの見張り：SR が1回3件を取りに行く間隔（分）。SR の『3件ちょうどなら5分後に次』が入ったら 5 に */
 /* ★2026-11-07 01 商品部の調べ：出品を写した時に、写した元の出品番号が親SKUに残っている物がある（437件・BR Red Dead の親SKU が PH の GBC の出品番号 等）。出品は書き換えない（sold・いいね）。
    親SKUで品を束ねる所では「数字だけ・9〜12桁」の親SKUを品の印にしない（ポータルの pskuItemIdLike・pskuMark と同じ） */
@@ -8900,13 +8900,17 @@ function backfillEscrowUnchanged(limitN) {
 // A tracking number, or PICKED_UP by itself, can precede the Japanese SLS warehouse.
 function slsProfitScanProof_(rows) {
   var events = (rows || []).filter(function (event) {
-    return event && !/^(?:ORDER_CREATED|ORDER_CANCELLED|CANCELLED)$/i.test(String(event.logistics_status || ''));
+    return event && !/^(?:ORDER_CREATED|ORDER_CANCELLED|CANCELLED|CANCELED)$/i.test(String(event.logistics_status || ''));
   });
   for (var i = 0; i < events.length; i++) {
     var event = events[i], text = String(event.description || '').normalize('NFKD')
-      .replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+      .replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/đ/g, 'd').trim();
     if (/\[(?:japan|japao|jp)\]/.test(text) &&
         /sorting cent(?:re|er)|export customs|centro de triagem|centro logistico|alfandega de exportacao/.test(text)) {
+      return { stage: 'スキャン後', scanAt: Number(event.update_time) || null };
+    }
+    // Exact lines observed in the Vietnamese and Thai official carrier histories.
+    if (/\[nhat ban\].*(?:da den kho|da xuat kho quoc te)|\[ประเทศญี่ปุ่น\].*พัสดุ(?:ถึง|ออกจาก)ศูนย์คัด[แเ]+ยกสินค้า/.test(text)) {
       return { stage: 'スキャン後', scanAt: Number(event.update_time) || null };
     }
     if (/日本.*(?:仕分|倉庫).*?(?:到着|受付|受け付け|出発)|(?:import customs|alfandega de importacao|delivery attempt was unsuccessful|arrived at the delivery hub)/i.test(text)) {
