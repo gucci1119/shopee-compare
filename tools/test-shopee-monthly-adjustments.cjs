@@ -15,7 +15,8 @@ function section(source, start, end) {
   return source.slice(a, b);
 }
 const acct = vm.runInNewContext(section(portal, '  const FIN_ADJ_SELECT =', '  function pfDepFrom(')
-  + '\n({ finAdjustedReceipt, finShopeeReceipt, finCancelResult })', {
+  + '\n({ finAdjustedReceipt, finShopeeReceipt, finCancelResult, finReturns })', {
+  RET_PAID: /^(ACCEPTED|CLOSED|COMPLETED|REFUND_PAID)$/i,
   stageGuess_: raw => raw === 'Unpaid Order' ? { stage: '発送前', guess: false }
     : raw === 'Failed Delivery' ? { stage: '日本を出た後', guess: true } : { stage: '', guess: false }
 });
@@ -38,7 +39,7 @@ test('an explicit zero and negative adjusted receipt replace the old escrow amou
 test('a scanned cancellation uses the official net receipt once; a recovered item has no lost cost', () => {
   const order = { cancel_reason: 'Failed Delivery' };
   const scan = { stage: 'スキャン後' };
-  const base = { amount: 80, finance_adjusted: '20' };
+  const base = { amount: -6, finance_adjusted: '20', finance_adjustment: '26' };
   const net = acct.finCancelResult(order, null, scan, null, 1, 5000, base, 100);
   assert.equal(net.loss, 3000);
   assert.equal(net.pending, false);
@@ -56,6 +57,35 @@ test('a scanned cancellation uses the official net receipt once; a recovered ite
   const awaiting = acct.finCancelResult(order, null, scan, null, 1, 5000, { amount: 20 }, 100);
   assert.equal(awaiting.loss, 5000);
   assert.equal(awaiting.pending, true);
+});
+
+test('canceled orders carrying estimated positive sale proceeds contribute no revenue', () => {
+  const estimates = [
+    {amount: 111.53, finance_adjusted: '111.53', finance_adjustment: null},
+    {amount: 111.53, finance_adjusted: '111.53', finance_adjustment: '0'},
+    {amount: 120, finance_adjusted: '125', finance_adjustment: '5'}
+  ];
+  for (const income of estimates) {
+    const before = acct.finCancelResult({cancel_reason: 'Unpaid Order'}, null, null, null, 0, null, income, 122);
+    assert.equal(Math.abs(before.loss), 0);
+    const after = acct.finCancelResult({cancel_reason: 'Failed Delivery'}, null, {stage: 'スキャン後'}, null, 1, 5000, income, 122);
+    assert.equal(after.loss, 5000);
+    assert.equal(after.pending, true);
+  }
+  const settlement = acct.finCancelResult({cancel_reason: 'Failed Delivery'}, null, {stage: 'スキャン後'}, null, 1, 5000,
+    {amount: -206, finance_adjusted: '2340', finance_adjustment: '2546'}, 2.45);
+  assert.equal(Math.round(settlement.loss), -733);
+});
+
+test('buyer refunds are tracked independently and repeat records do not multiply the order', () => {
+  const rows = [
+    {cc:'BR',order_sn:'1',refund_amount:100,status:'ACCEPTED'},
+    {cc:'BR',order_sn:'1',refund_amount:100,status:'COMPLETED'},
+    {cc:'BR',order_sn:'2',refund_amount:300,status:'CANCELLED'}
+  ];
+  const refunds = acct.finReturns(rows);
+  assert.equal(refunds.size,1);
+  assert.equal(refunds.get('BR:1'),100);
 });
 
 test('Shipper pickup statuses need warehouse or later logistics evidence', () => {
