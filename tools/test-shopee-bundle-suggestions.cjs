@@ -244,6 +244,8 @@ test('starts with ten slots and hands off an existing item and supplier product 
   assert.equal(lst.bundleKit.slots[1].cost, 1200);
   assert.match(host.innerHTML, /2 \/ 10 点/);
   assert.doesNotMatch(host.innerHTML, /data-kit-draft disabled/);
+  assert.match(host.innerHTML, /data-kit-publish disabled/);
+  assert.match(host.innerHTML, /購入可能を確認/);
   assert.throws(() => validLink('https://jp.mercari.com.example.org/item/1'));
   const markup = host.innerHTML;
   const draftButton = element('[data-kit-draft]');
@@ -273,6 +275,89 @@ test('starts with ten slots and hands off an existing item and supplier product 
   await pending;
   assert.equal(lst.bundleKit.results.length, 0);
   assert.doesNotMatch(host.innerHTML, /Late cable/);
+});
+
+test('a mixed set publishes once, verifies the official result and keeps costs and sourcing links private', async () => {
+  const start = html.indexOf('  function bundleKitLink(');
+  const end = html.indexOf('  function renderBundleKit(', start);
+  const catalog = { cc: 'PH', shop_id: '100', item_id: '201', name: 'Game' };
+  const game = { type: 'listing', row: catalog, model: { id: '1', n: 'Game' }, title: 'Game', img: 'game', cost: 3000 };
+  const accessory = { type: 'supplier', url: 'https://jp.mercari.com/item/m123', title: 'Accessory', img: 'accessory',
+    cost: 400, sourceConfirmed: true };
+  const listing = { cc: 'PH', shop_id: '100' };
+  const request = { title: 'Game + Accessory · 2-Item Set', price: 6900, weight: 0.42,
+    category: { id: 101087, shopId: '100' }, condition: 'USED' };
+  let stock = 0, lostResponse = false, advertised = null, listingSyncs = 0;
+  const store = new Map();
+  const writes = [];
+  const load = (cc, id, shop, fresh) => {
+    assert.equal(cc, 'PH');
+    assert.equal(shop, '100');
+    assert.equal(fresh, true);
+    return id === '201' ? { item_status: 'NORMAL', std_tier_variation_list: [{}],
+      model_list: [{ id: '1', name: 'Game', img: 'game', stock }] } : advertised;
+  };
+  const publish = vm.runInNewContext(html.slice(start, end) + '\npublishBundleKit', {
+    URL, PRICE_CEIL: {}, settings: { writeToken: 'fixture', openapiUrl: 'https://example.invalid/' },
+    lst: { byCc: { PH: [catalog] } }, bundlePartKey: part => part.row.item_id + ':' + part.model.id,
+    bundleName: name => name.toLowerCase(), regionByCc: () => ({buyer:'shopee.ph'}),
+    localStorage: { getItem: key => store.get(key) }, lsSet(key, value) { store.set(key, value); return true; },
+    navigator: { locks: { request(name, fn) { assert.equal(name, 'smdBundlePublish:100'); return fn(); } } },
+    shopeeWriteGuard() {}, ensureListings() {}, loadCatFull: async () => ({101087: {hc: 0}}),
+    getItemCached: async (...args) => load(...args), modelName: model => model.name, modelStock: model => model.stock,
+    openapiFetchMeta: async () => ({status: 200, title: 'Accessory', image: 'accessory'}),
+    itemImgUrl_: id => 'https://cdn.example/' + id, openapiUploadImage: async () => 'https://cdn.example/cover',
+    shopeeBundleCover: async images => {
+      assert.deepEqual([...images], ['https://cdn.example/game', 'https://cdn.example/accessory']);
+      return 'data:image/jpeg;base64,AA==';
+    },
+    async openapiAddItem(input) {
+      writes.push(input);
+      advertised = { item_status: 'NORMAL', name: input.name, base_price: input.price,
+        weight: {value: input.weight}, category_path: [input.category_id], condition: input.condition,
+        base_stock: input.stock, image_ids: ['cover-id'], description: input.desc,
+        created_at: Math.floor(Date.now() / 1000) };
+      if (lostResponse) throw new Error('network timeout');
+      return { item_id: '987', shop_id: '100', image_ids: ['cover-id'] };
+    },
+    autoSku: () => 'BUNDLE_GAME_ACCESSORY', logAct() {},
+    async gasCall(input) {
+      if (input.action === 'listings_now') {
+        listingSyncs++;
+        return {shops: 1, log: [{shop_id: '100', cc: 'PH'}]};
+      }
+      assert.equal(input.action, 'update_item');
+      assert.equal(input.item_id, '987');
+    },
+    async listingsFromDb(fresh) {
+      assert(fresh);
+      return {PH: [{shop_id:'100', item_id:'987', name:advertised.name}]};
+    },
+    setTimeout,
+  });
+  const report = () => {};
+  await assert.rejects(publish([game, accessory], listing, request, report), /在庫切れ/);
+  assert.equal(writes.length, 0);
+  assert.equal(store.size, 0);
+  stock = 2;
+  await assert.rejects(publish([game, {...accessory, sourceConfirmed: false}], listing, request, report), /購入できる/);
+  assert.equal(await publish([game, accessory], listing, request, report), '987');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].publish, 1);
+  assert.equal(writes[0].stock, 1);
+  assert.match(writes[0].images, /^https:\/\/cdn\.example\/cover\n/);
+  assert.doesNotMatch(writes[0].desc, /mercari|3000|400/);
+  assert.match([...store.values()][0], /mercari/);
+  await assert.rejects(publish([game, accessory], listing, {...request, price: 7000}, report), /出品処理済み/);
+  assert.equal(writes.length, 1);
+
+  store.clear();
+  lostResponse = true;
+  await assert.rejects(publish([game, accessory], listing, request, report), /確認だけ行います/);
+  assert.equal(writes.length, 2);
+  assert.equal(await publish([game, accessory], listing, request, report), '987');
+  assert.equal(listingSyncs, 1);
+  assert.equal(writes.length, 2);
 });
 
 
