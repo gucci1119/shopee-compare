@@ -278,19 +278,22 @@ test('starts with ten slots and hands off an existing item and supplier product 
 
 test('transfers photos and the existing price into the composer and restores saved bundle drafts', async () => {
   const take = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
-  const listState = {}, lst = {}, settings = {};
+  const listState = { bundleSources: [] }, lst = {}, settings = {};
+  const sources = {};
   const renders = [];
   const { handoff, restore, draft } = vm.runInNewContext(
     take('  async function openBundleKitDraft(', '  async function shopeeBundleCover(')
-    + take('  function listDraftState()', '  function listSyncForm()')
-    + take('  function listApplyState(', '  // 単品/バリエ モードの表示制御')
+    + take('  function bundleKitLink(', '  function renderBundleKit(')
+    + take('  function listDraftState()', '  // 単品/バリエ モードの表示制御')
     + '\n({handoff: openBundleKitDraft, restore: listApplyState, draft: listDraftState})', {
-      listState, lst, settings, REGIONS: [{ cc: 'PH' }, { cc: 'BR' }],
+      listState, lst, settings, URL, REGIONS: [{ cc: 'PH' }, { cc: 'BR' }],
       itemImgUrl_: path => 'https://cdn.example/' + path,
       shopeeBundleCover: async () => 'data:image/jpeg;base64,AA==',
+      document: { getElementById: id => id === 'li-bundle-sources' ? sources : null },
+      listTitle: () => '', esc: String, av: String, T: String, signed: String,
       llShopFamSafe: id => 'shop-' + id,
       renderListPage() {}, saveSettings() {}, listDraftDropdown() {}, listAutoSave() {},
-      catMigrate() {}, listSyncForm() {}, listVarsRender() {}, listImgPrev() {}, liApplyModeUI() {},
+      catMigrate() {}, listVarsRender() {}, listImgPrev() {}, liApplyModeUI() {},
       listRefresh() {
         const override = listState.overrides.PH || {};
         const pictures = (override.images || '').trim() ? override.images.split('\n') : listState.catImgs;
@@ -311,7 +314,18 @@ test('transfers photos and the existing price into the composer and restores sav
   assert.equal(renders.at(-1).price, 6127);
   restore({ overrides: { PH: { images: ['https://cdn.example/first', 'https://cdn.example/second'] } } });
   assert.deepEqual(Array.from(renders.at(-1).pictures), ['https://cdn.example/first', 'https://cdn.example/second']);
-  await handoff([{ title: 'Game', img: 'game' }, { title: 'Supplier item', img: 'ball', cost: 1800 }], { cc: 'PH', shop_id: '100' }, null);
+  const source = { type: 'supplier', title: 'Supplier item', img: 'ball', cost: 1800, url: 'https://jp.mercari.com/item/m123' };
+  await handoff([{ title: 'Game', img: 'game' }, source], { cc: 'PH', shop_id: '100' }, null);
   assert.equal(renders.at(-1).price, undefined);
   assert.equal(listState.costJpy, 0);
+  const saved = JSON.parse(JSON.stringify(draft()));
+  assert.deepEqual(saved.bundleSources, [{ title: source.title, url: source.url, cost: source.cost }]);
+  assert.doesNotMatch(saved.descExtra, /mercari/);
+  restore({});
+  assert.equal(sources.hidden, true);
+  restore({ ...saved, bundleSources: [...saved.bundleSources, { title: 'Invalid supplier', url: 'https://jp.mercari.com.example.org/item/m123' }] });
+  assert.equal(sources.hidden, false);
+  assert.match(sources.innerHTML, /https:\/\/jp\.mercari\.com\/item\/m123/);
+  assert.match(sources.innerHTML, /¥1800/);
+  assert.doesNotMatch(sources.innerHTML, /Invalid supplier/);
 });

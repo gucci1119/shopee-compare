@@ -2215,7 +2215,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261217-013248';
+  const APP_BUILD = '20261217-025600';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36308,7 +36308,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-17', items: [
+      'セットの出品下書きに仕入れ先のリンクと商品ごとの仕入れ目安を保存し、出品画面で確認できます。',
       '📦 <b>利益明細の仕入れ照合</b>：分割後も仕入れ元のセット名しか残っていない在庫は、セットの一部だけが注文に含まれる場合、商品行に推測で置かず「注文共通（明細未照合）」に表示します。個別の商品名かSKUで照合できる在庫は商品行に表示します。',
+    ], itemsEn: [
+      'Bundle drafts retain the supplier links and each item’s estimated cost in the listing editor.',
+      'Profit details show split inventory at the order level when it cannot be matched to a specific order line.',
     ] },
     { date: '2026-12-16', items: [
       '📋 <b>出品一覧の明細が縦に広がる表示を修正しました。</b> 並べ替えや列の非表示が明細にも反映され、各明細の項目が同じ段に揃います。JAN設定と個別操作は同じ列から開けます。',
@@ -63184,6 +63188,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     photos.splice(9);
     const descExtra = 'Set contents (' + parts.length + ' items):\n' + parts.map((part, i) => (i + 1) + '. ' + part.title).join('\n');
+    const bundleSources = parts.filter(part => part.type === 'supplier' && part.url)
+      .map(({ title, url, cost }) => ({ title, url, cost }));
     const selectedPrice = Number.isFinite(price) && price > 0 ? Math.round(price * 100) / 100 : null;
     const overrides = listing?.cc ? { [listing.cc]: { title, vars: selectedPrice === null ? {} : { 0: { price: selectedPrice } } } } : {};
     const familyByCountry = Object.fromEntries(REGIONS.map(region => [region.cc, region.cc === listing?.cc
@@ -63199,7 +63205,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     lst.tab = 'composer';
     renderListPage();
-    listApplyState({ name: title, titleOverride: title, mode: 'single', descExtra, catImgs: photos, overrides,
+    listApplyState({ name: title, titleOverride: title, mode: 'single', descExtra, bundleSources, catImgs: photos, overrides,
       apiFamByCc: familyByCountry, apiCondition: 'USED',
       costJpy: parts.every(part => part.cost > 0) ? parts.reduce((sum, part) => sum + part.cost, 0) : 0 });
     listDraftDropdown();
@@ -66121,6 +66127,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     varTier: '', variations: [], // [{opt, cost(仕入円), stock, img}]
     mode: 'single', // 'single'(単品) | 'variation'(バリエーション)。variations配列と連動
     descExtra: '',
+    bundleSources: [],
     watchSrcUrl: '', // ♾️無在庫: 在庫監視する仕入元URL（任意）。入れて出品すると作成後に自動で在庫監視へ紐付け
     officialCategories: {}, // 公式末端カテゴリは別の下書きや再読込に引き継がない
     overrides: {}, // 国別上書き { [cc]: { title, images, vars: { [i]: { name, price, stock, image, off } } } }
@@ -66600,6 +66607,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
             <select id="li-fontsize" class="li" style="font-size:11px;padding:3px 6px;width:auto"><option value="0.85">小</option><option value="1">標準</option><option value="1.15">大</option><option value="1.3">特大</option></select>
           </span>
         </div>
+        <section id="li-bundle-sources" class="tool-card" style="max-width:none;padding:8px 12px;box-shadow:none" hidden></section>
         <div id="li-secnav" style="position:sticky;top:0;z-index:15;background:#fff;border:1px solid #e6e0f5;border-radius:8px;padding:6px 10px;margin-bottom:8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;box-shadow:0 2px 6px rgba(0,0,0,.06)">
           <b style="font-size:11px;color:#7b52c4">ジャンプ:</b>
           <button class="smd-btn li-jump" data-t="li-sec1" style="font-size:11px;padding:2px 8px">1.商品</button>
@@ -67147,7 +67155,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   // ---- コンポーザー下書き（ポータル内の一時保存） ----
   function listDraftState() {
     const s = listState;
-    return { name: s.name, hardware: s.hardware, jpseries: s.jpseries, parentSku: s.parentSku, titleOverride: s.titleOverride || '', category: s.category, catImgs: (s.catImgs || []).slice(), roiPct: s.roiPct, weightG: s.weightG, dimW: s.dimW, dimH: s.dimH, dimD: s.dimD, varTier: s.varTier, descExtra: s.descExtra, watchSrcUrl: s.watchSrcUrl || '', costJpy: s.costJpy, mode: s.mode || ((s.variations && s.variations.length) ? 'variation' : 'single'), overrides: JSON.parse(JSON.stringify(s.overrides || {})), variations: (s.variations || []).map(v => ({ opt: v.opt, sku: v.sku, cost: v.cost, stock: v.stock, img: v.img, weightG: v.weightG != null ? v.weightG : null, srcUrl: v.srcUrl || null })), apiFamily: s.apiFamily || '', apiFamByCc: Object.assign({}, s.apiFamByCc || {}), apiCondition: s.apiCondition || 'USED' };
+    return { name: s.name, hardware: s.hardware, jpseries: s.jpseries, parentSku: s.parentSku, titleOverride: s.titleOverride || '', category: s.category, catImgs: (s.catImgs || []).slice(), roiPct: s.roiPct, weightG: s.weightG, dimW: s.dimW, dimH: s.dimH, dimD: s.dimD, varTier: s.varTier, descExtra: s.descExtra, bundleSources: s.bundleSources.map(source => ({ ...source })), watchSrcUrl: s.watchSrcUrl || '', costJpy: s.costJpy, mode: s.mode || ((s.variations && s.variations.length) ? 'variation' : 'single'), overrides: JSON.parse(JSON.stringify(s.overrides || {})), variations: (s.variations || []).map(v => ({ opt: v.opt, sku: v.sku, cost: v.cost, stock: v.stock, img: v.img, weightG: v.weightG != null ? v.weightG : null, srcUrl: v.srcUrl || null })), apiFamily: s.apiFamily || '', apiFamByCc: Object.assign({}, s.apiFamByCc || {}), apiCondition: s.apiCondition || 'USED' };
   }
   function listSyncForm() {
     const sv = (id, val) => { const el = document.getElementById(id); if (el) el.value = (val == null ? '' : val); };
@@ -67155,6 +67163,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     sv('li-cat', listState.category); sv('li-psku', listState.parentSku); sv('li-desc', listState.descExtra); sv('li-vtier', listState.varTier);
     sv('li-roi', listState.roiPct); sv('li-weight', listState.weightG); sv('li-dw', listState.dimW || ''); sv('li-dh', listState.dimH || ''); sv('li-dd', listState.dimD || ''); sv('li-cost', listState.costJpy || '');
     sv('li-title', listTitle());
+    const sources = document.getElementById('li-bundle-sources');
+    if (sources) {
+      sources.hidden = !listState.bundleSources.length;
+      sources.innerHTML = sources.hidden ? '' : `<b>${T('セットの仕入れ先', 'Bundle suppliers')}</b>
+        <ul style="margin:4px 0 0;padding-inline-start:18px;overflow-wrap:anywhere">${listState.bundleSources.map(({ title, url, cost }) =>
+          `<li><a href="${av(url)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>${cost > 0 ? ` <span class="smd-dim">¥${signed(cost)}</span>` : ''}</li>`).join('')}</ul>`;
+    }
   }
   function listApplyState(st) {
     st = st || {};
@@ -67166,6 +67181,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       name: st.name || '', hardware: st.hardware || '', jpseries: st.jpseries || '', parentSku: st.parentSku || '', titleOverride: st.titleOverride || '', category: st.category || '', images: st.images || '', uploadImgs: st.uploadImgs || [], catImgs: st.catImgs || [],
       roiPct: st.roiPct != null ? st.roiPct : null, weightG: st.weightG != null ? st.weightG : null, dimW: st.dimW || 0, dimH: st.dimH || 0, dimD: st.dimD || 0,
       varTier: st.varTier || '', descExtra: st.descExtra || '', watchSrcUrl: st.watchSrcUrl || '', costJpy: st.costJpy || 0, overrides,
+      bundleSources: (Array.isArray(st.bundleSources) ? st.bundleSources : []).slice(0, 10).flatMap(source => {
+        if (!source?.title || !source.url) return [];
+        try { return [{ title: String(source.title), url: bundleKitLink(source.url), cost: Number(source.cost) || 0 }]; }
+        catch (_) { return []; }
+      }),
       variations: (st.variations || []).map(v => ({ opt: v.opt || '', sku: v.sku || '', cost: v.cost || 0, stock: v.stock != null ? v.stock : 1, img: v.img || '', weightG: v.weightG != null ? v.weightG : null, srcUrl: v.srcUrl || null })),
       mode: st.mode || ((st.variations && st.variations.length) ? 'variation' : 'single'),
       // 出品先アカウント（全体/国別）と条件は、下書きに入っていれば復元・無ければ現状維持（リロードで選択が消えないように）
