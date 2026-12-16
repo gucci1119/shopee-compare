@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.5
+// @version      1.1.6
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページと編集ページを往復し、販売ページの写真をメルカリ・Googleで画像検索する。

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.5
+// @version      1.1.6
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
 // @description  自店のShopee販売ページと編集ページを往復し、販売ページの写真をメルカリ・Googleで画像検索する。
@@ -33,7 +33,7 @@
    - 1.0.1（11/13 00 事業本部）：第3店舗（TW・SG・MY・PH・TH。BR・VN には無い）の店番号を足した＝shop3/publish_product.py の S3・ledger.jsonl の shop_id と同じ。 */
 (function () {
     'use strict';
-    const VER = '1.1.5';
+    const VER = '1.1.6';
     /* 国ごとの Seller Center（ポータルの REGIONS と同じ。VN は banhang） */
     const SC_HOST = {
         'shopee.ph': 'seller.shopee.ph', 'shopee.sg': 'seller.shopee.sg', 'shopee.com.my': 'seller.shopee.com.my',
@@ -160,11 +160,11 @@
         let photo;
         try { photo = new URL(raw, location.href); } catch (_) { return ''; }
         const cdn = /(?:^|\.)(?:susercontent\.com|shopeemobile\.com)$|^(?:img\.sp\.mms|cf)\.shopee\.(?:com(?:\.(?:br|my|sg|tw|vn|th))?|co\.th|sg|tw|ph|vn)$/i;
-        if (photo.protocol !== 'https:' || photo.port || photo.username || photo.password
-            || !cdn.test(photo.hostname) || !/^\/file\/[a-z0-9._-]+$/i.test(photo.pathname)) return '';
+        const file = photo.pathname.match(/^\/file\/([a-z0-9._-]+)(?:@[a-z0-9._,-]+)?$/i);
+        if (photo.protocol !== 'https:' || photo.port || photo.username || photo.password || !cdn.test(photo.hostname) || !file) return '';
         photo.search = '';
         photo.hash = '';
-        photo.pathname = photo.pathname.replace(/_tn$/i, '');
+        photo.pathname = '/file/' + file[1].replace(/_tn$/i, '');
         return photo.href;
     }
 
