@@ -275,3 +275,43 @@ test('starts with ten slots and hands off an existing item and supplier product 
   assert.doesNotMatch(host.innerHTML, /Late cable/);
 });
 
+
+test('transfers photos and the existing price into the composer and restores saved bundle drafts', async () => {
+  const take = (start, end) => html.slice(html.indexOf(start), html.indexOf(end, html.indexOf(start)));
+  const listState = {}, lst = {}, settings = {};
+  const renders = [];
+  const { handoff, restore, draft } = vm.runInNewContext(
+    take('  async function openBundleKitDraft(', '  async function shopeeBundleCover(')
+    + take('  function listDraftState()', '  function listSyncForm()')
+    + take('  function listApplyState(', '  // 単品/バリエ モードの表示制御')
+    + '\n({handoff: openBundleKitDraft, restore: listApplyState, draft: listDraftState})', {
+      listState, lst, settings, REGIONS: [{ cc: 'PH' }, { cc: 'BR' }],
+      itemImgUrl_: path => 'https://cdn.example/' + path,
+      shopeeBundleCover: async () => 'data:image/jpeg;base64,AA==',
+      llShopFamSafe: id => 'shop-' + id,
+      renderListPage() {}, saveSettings() {}, listDraftDropdown() {}, listAutoSave() {},
+      catMigrate() {}, listSyncForm() {}, listVarsRender() {}, listImgPrev() {}, liApplyModeUI() {},
+      listRefresh() {
+        const override = listState.overrides.PH || {};
+        const pictures = (override.images || '').trim() ? override.images.split('\n') : listState.catImgs;
+        renders.push({ pictures: pictures.slice(), price: override.vars?.[0]?.price });
+      },
+    });
+  const parts = [{ title: 'Game', img: 'game', price: 3469 }, { title: 'Accessory', img: 'ball', price: 2658 }];
+  await handoff(parts, { cc: 'PH', shop_id: '100' }, 6127);
+  assert.equal(lst.tab, 'composer');
+  assert.equal(listState.apiFamByCc.PH, 'shop-100');
+  assert.equal(listState.apiFamByCc.BR, '__skip__');
+  assert.match(listState.descExtra, /1\. Game\n2\. Accessory/);
+  assert.deepEqual(Array.from(renders.at(-1).pictures), [
+    'data:image/jpeg;base64,AA==', 'https://cdn.example/game', 'https://cdn.example/ball',
+  ]);
+  assert.equal(renders.at(-1).price, 6127);
+  restore(draft());
+  assert.equal(renders.at(-1).price, 6127);
+  restore({ overrides: { PH: { images: ['https://cdn.example/first', 'https://cdn.example/second'] } } });
+  assert.deepEqual(Array.from(renders.at(-1).pictures), ['https://cdn.example/first', 'https://cdn.example/second']);
+  await handoff([{ title: 'Game', img: 'game' }, { title: 'Supplier item', img: 'ball', cost: 1800 }], { cc: 'PH', shop_id: '100' }, null);
+  assert.equal(renders.at(-1).price, undefined);
+  assert.equal(listState.costJpy, 0);
+});
