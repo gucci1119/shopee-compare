@@ -2205,7 +2205,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261216-191745';
+  const APP_BUILD = '20261216-195250';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -62746,6 +62746,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       units.set(key, count);
       return count > (part.type === 'supplier' ? 1 : Number(part.model.stock));
     });
+    const canOpenDraft = () => !draft.opening && chosen.length >= 2 && chosen.every(part => part.title) && !over;
     const storeLabel = (id, row) => row.cc + ' · ' + (acctLabel(id) || id);
     const thumb = part => part?.img ? `<img class="zimg" width="36" height="36" src="${av(itemImgUrl_(part.img))}" alt="${av(part.title)}" loading="lazy">` : '';
     const parts = Array.from({length: maxSlots}, (_, i) => {
@@ -62775,9 +62776,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         <footer class="bundle-foot">
           ${chosen.length < 2 ? '<span class="smd-dim">2点以上を選択</span>' : ''}
           ${price == null ? '' : `<span>単品売価の合計 <b>${esc((regionByCc(cc)?.cur || cc) + signed(price))}</b></span>`}
-          ${cost > 0 ? `<span>仕入れ目安 <b>¥${signed(cost)}</b></span>` : ''}
-          ${over ? `<span class="smd-dim">在庫数を超えています（${esc(over.title)}）</span>` : ''}
-          <button type="button" class="smd-btn b-open" data-kit-draft${chosen.length >= 2 && chosen.every(part => part.title) && !over ? '' : ' disabled'}>出品画面に引き継ぐ</button>
+          <span data-kit-total-cost${cost > 0 ? '' : ' hidden'}>仕入れ目安 <b>¥${signed(cost)}</b></span>
+          ${over ? `<span class="smd-dim">在庫数を超えています（<span data-kit-over-title>${esc(over.title)}</span>）</span>` : ''}
+          <button type="button" class="smd-btn b-open" data-kit-draft${canOpenDraft() ? '' : ' disabled'}>出品画面に引き継ぐ</button>
         </footer>
       </section>
       <section class="bundle-pane bundle-pane-search" aria-label="商品を選ぶ">
@@ -62826,6 +62827,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       host.querySelector(draft.mode === 'url' ? '[data-kit-url]' : '[data-kit-query]').focus();
     });
     host.querySelector('[data-kit-shop]').onchange = event => {
+      draft.seq = (draft.seq || 0) + 1;
       draft.shop = event.target.value;
       draft.slots = [];
       draft.results = [];
@@ -62834,6 +62836,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       redraw();
     };
     host.querySelectorAll('[data-slot]').forEach(button => button.onclick = () => {
+      draft.seq = (draft.seq || 0) + 1;
       draft.index = Number(button.dataset.slot);
       draft.results = [];
       draft.message = '';
@@ -62844,13 +62847,23 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       draft.index = Number(button.dataset.clearSlot);
       choose(draft.index, null);
     });
-    host.querySelectorAll('[data-kit-title]').forEach(input => input.onchange = () => {
-      draft.slots[Number(input.dataset.kitTitle)].title = input.value.trim();
-      redraw();
+    const draftButton = host.querySelector('[data-kit-draft]');
+    host.querySelectorAll('[data-kit-title]').forEach(input => input.oninput = () => {
+      const index = Number(input.dataset.kitTitle);
+      const part = draft.slots[index];
+      part.title = input.value.trim();
+      const slot = host.querySelector(`[data-slot="${index}"]`);
+      slot.title = part.title || '商品名未入力';
+      slot.querySelector('b').textContent = slot.title;
+      if (part === over) host.querySelector('[data-kit-over-title]').textContent = part.title;
+      draftButton.disabled = !canOpenDraft();
     });
-    host.querySelectorAll('[data-kit-cost]').forEach(input => input.onchange = () => {
+    host.querySelectorAll('[data-kit-cost]').forEach(input => input.oninput = () => {
       draft.slots[Number(input.dataset.kitCost)].cost = Math.max(0, Math.round(Number(input.value) || 0));
-      redraw();
+      const total = chosen.reduce((sum, part) => sum + (part.cost || 0), 0);
+      const costSummary = host.querySelector('[data-kit-total-cost]');
+      costSummary.hidden = total === 0;
+      costSummary.querySelector('b').textContent = '¥' + signed(total);
     });
     const query = host.querySelector('[data-kit-query]'), link = host.querySelector('[data-kit-url]');
     query.oninput = () => { draft.query = query.value; };
@@ -62900,10 +62913,20 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     link.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); search('url'); } };
     host.querySelectorAll('[data-kit-search]').forEach(button => button.onclick = () => search(button.dataset.kitSearch));
     host.querySelectorAll('[data-kit-pick]').forEach(button => button.onclick = () => choose(draft.index, draft.results[Number(button.dataset.kitPick)]));
-    host.querySelector('[data-kit-draft]').onclick = async event => {
-      event.currentTarget.disabled = true;
-      try { await openBundleKitDraft(chosen, current); }
-      catch (error) { draft.message = error.message || String(error); redraw(); }
+    draftButton.onclick = async () => {
+      if (!canOpenDraft()) return;
+      draft.opening = true;
+      draftButton.disabled = true;
+      try {
+        await openBundleKitDraft(chosen.map(part => ({ ...part })), current);
+      } catch (error) {
+        draft.message = error.message || String(error);
+        draft.opening = false;
+        redraw();
+      } finally {
+        draft.opening = false;
+        draftButton.disabled = !canOpenDraft();
+      }
     };
   }
 

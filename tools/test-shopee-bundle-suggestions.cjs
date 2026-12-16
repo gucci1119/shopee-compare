@@ -193,14 +193,21 @@ test('starts with ten slots and hands off an existing item and supplier product 
   const state = {accounts: []}, lst = {};
   const elements = new Map();
   const element = key => {
-    if (!elements.has(key)) elements.set(key, { focus() {} });
+    if (!elements.has(key)) elements.set(key, { focus() {}, querySelector: selector => element(key + ' ' + selector) });
     return elements.get(key);
   };
   const searches = ['listing', 'supplier', 'url'].map(kind => ({dataset: {kitSearch: kind}}));
   const modes = ['listing', 'supplier', 'url'].map(mode => ({dataset: {kitMode: mode}}));
+  const slots = ['0', '1'].map(slot => ({dataset: {slot}}));
+  const inputTitle = {dataset: {kitTitle: '1'}};
+  const inputCost = {dataset: {kitCost: '1'}};
+  const handoffs = [];
+  let finishSupplierSearch;
   const pick = {dataset: {kitPick: '0'}};
-  const host = { innerHTML: '', querySelector: element, querySelectorAll: key =>
-    key === '[data-kit-search]' ? searches : key === '[data-kit-mode]' ? modes : key === '[data-kit-pick]' ? [pick] : [],
+  const host = { innerHTML: '', querySelector: element, querySelectorAll: key => ({
+    '[data-kit-search]': searches, '[data-kit-mode]': modes, '[data-kit-pick]': [pick],
+    '[data-slot]': slots, '[data-kit-title]': [inputTitle], '[data-kit-cost]': [inputCost],
+  }[key] || []),
   };
   const start = html.indexOf('  function bundleKitParts(');
   const end = html.indexOf('  async function openBundleKitDraft(', start);
@@ -214,7 +221,8 @@ test('starts with ten slots and hands off an existing item and supplier product 
       assert.match(url, /mercari\.com/);
       return {title: 'Memory card', price: 1200, image: 'photo'};
     },
-    srcFetchDeals: async () => ({deals: [{name: 'Cable', url: 'https://jp.mercari.com/item/m99', price: 500}]}),
+    srcFetchDeals: () => new Promise(resolve => { finishSupplierSearch = resolve; }),
+    openBundleKitDraft: async (parts, shop) => { handoffs.push({parts, shop}); },
   });
   draw(host, [software()]);
   assert.equal((host.innerHTML.match(/data-slot="/g) || []).length, 10);
@@ -237,5 +245,33 @@ test('starts with ten slots and hands off an existing item and supplier product 
   assert.match(host.innerHTML, /2 \/ 10 点/);
   assert.doesNotMatch(host.innerHTML, /data-kit-draft disabled/);
   assert.throws(() => validLink('https://jp.mercari.com.example.org/item/1'));
+  const markup = host.innerHTML;
+  const draftButton = element('[data-kit-draft]');
+  inputTitle.value = '';
+  inputTitle.oninput();
+  assert.equal(draftButton.disabled, true);
+  inputTitle.value = '  Memory card 128 MB  ';
+  inputTitle.oninput();
+  inputCost.value = '1400';
+  inputCost.oninput();
+  assert.equal(draftButton.disabled, false);
+  assert.equal(host.innerHTML, markup);
+  assert.equal(element('[data-slot="1"] b').textContent, 'Memory card 128 MB');
+  assert.equal(element('[data-kit-total-cost] b').textContent, '¥' + (1400).toLocaleString());
+  await Promise.all([draftButton.onclick(), draftButton.onclick()]);
+  assert.equal(handoffs.length, 1);
+  assert.equal(handoffs[0].parts[1].title, 'Memory card 128 MB');
+  assert.equal(handoffs[0].parts[1].cost, 1400);
+  assert.equal(handoffs[0].shop.shop_id, '100');
+
+  modes[1].onclick();
+  slots[1].onclick();
+  const pending = searches[1].onclick();
+  slots[0].onclick();
+  slots[1].onclick();
+  finishSupplierSearch({deals: [{name: 'Late cable', url: 'https://jp.mercari.com/item/m99', price: 500}]});
+  await pending;
+  assert.equal(lst.bundleKit.results.length, 0);
+  assert.doesNotMatch(host.innerHTML, /Late cable/);
 });
 
