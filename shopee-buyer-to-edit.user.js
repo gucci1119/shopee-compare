@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         【Shopee】✏️ 商品ページから編集へ
 // @namespace    gcs-shopee-buyer-to-edit
-// @version      1.1.4
+// @version      1.1.5
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-buyer-to-edit.user.js
-// @description  自店のShopee販売ページとSeller Centerの商品編集ページを同じ商品で往復する。
+// @description  自店のShopee販売ページと編集ページを往復し、販売ページの写真をメルカリ・Googleで画像検索する。
 // @author       グッチー
 // @match        https://shopee.ph/*
 // @match        https://shopee.sg/*
@@ -29,11 +29,11 @@
 /* 2026-11-13 本人「このページから商品編集ページに飛べるようになるのも作れる？」「各国のね」（00 事業本部経由・05 が作った）。
    - 2026-12-12：Seller Center の Product Details にも同じ商品の販売ページへ戻るボタンを出す。
    - 自店の店番号を確認できる商品だけに出す。ほかの店の商品には出さない。
-   - 押した時だけ開く。自店の商品と店舗の組だけ端末内に保持する。外部通信はしない。
+   - 画像検索は押した時に、選択中の明細または現在の商品画像の公開URLを検索先へ渡す。自店の商品と店舗の組だけを端末内に保持する。
    - 1.0.1（11/13 00 事業本部）：第3店舗（TW・SG・MY・PH・TH。BR・VN には無い）の店番号を足した＝shop3/publish_product.py の S3・ledger.jsonl の shop_id と同じ。 */
 (function () {
     'use strict';
-    const VER = '1.1.4';
+    const VER = '1.1.5';
     /* 国ごとの Seller Center（ポータルの REGIONS と同じ。VN は banhang） */
     const SC_HOST = {
         'shopee.ph': 'seller.shopee.ph', 'shopee.sg': 'seller.shopee.sg', 'shopee.com.my': 'seller.shopee.com.my',
@@ -54,6 +54,7 @@
     const buyerSite = sellerSite || host;
     if (!Object.hasOwn(SC_HOST, buyerSite)) return;
     const BTN_ID = 'gcs-b2e-btn';
+    const SEARCH_ID = 'gcs-b2e-image-search';
     const TIP = sellerSite ? '同じ商品のShopee販売ページを開きます' : '同じ商品をSeller Centerの編集ページで開きます';
     const PRODUCT_LINKS = 'a[href*="/product/"], a[href*="-i."]';
     const CACHE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
@@ -154,25 +155,116 @@
         b.style.cssText = 'display:inline-block;margin:6px 0 6px 0;padding:6px 12px;border-radius:6px;background:#ee4d2d;color:#fff;font-size:14px;font-weight:600;text-decoration:none;cursor:pointer;line-height:1.3;z-index:2147483000;';
         return b;
     }
+
+    function publicProductPhoto(raw) {
+        let photo;
+        try { photo = new URL(raw, location.href); } catch (_) { return ''; }
+        const cdn = /(?:^|\.)(?:susercontent\.com|shopeemobile\.com)$|^(?:img\.sp\.mms|cf)\.shopee\.(?:com(?:\.(?:br|my|sg|tw|vn|th))?|co\.th|sg|tw|ph|vn)$/i;
+        if (photo.protocol !== 'https:' || photo.port || photo.username || photo.password
+            || !cdn.test(photo.hostname) || !/^\/file\/[a-z0-9._-]+$/i.test(photo.pathname)) return '';
+        photo.search = '';
+        photo.hash = '';
+        photo.pathname = photo.pathname.replace(/_tn$/i, '');
+        return photo.href;
+    }
+
+    function elementPhoto(element) {
+        if (!element) return '';
+        const img = element.matches('img') ? element : element.querySelector('img');
+        const direct = publicProductPhoto(img?.currentSrc || img?.src);
+        if (direct) return direct;
+        for (const node of [element, ...element.querySelectorAll('[style*="background-image"]')]) {
+            const image = getComputedStyle(node).backgroundImage.match(/^url\(["']?([^"')]+)["']?\)$/);
+            const photo = image && publicProductPhoto(image[1]);
+            if (photo) return photo;
+        }
+        return '';
+    }
+
+    function activeProductPhoto(heading) {
+        const selectedSelector = 'button[aria-pressed="true"], button[aria-checked="true"], button[aria-selected="true"], button[class*="variation"][class*="selected"]';
+        const origin = heading.getBoundingClientRect();
+        for (let scope = heading.parentElement; scope && scope !== document.body; scope = scope.parentElement) {
+            for (const option of scope.querySelectorAll(selectedSelector)) {
+                if (!option.getClientRects().length) continue;
+                const photo = elementPhoto(option);
+                if (photo) return photo;
+            }
+            const hero = [...scope.querySelectorAll('img, [style*="background-image"]')]
+                .map(node => ({node, rect:node.getBoundingClientRect()}))
+                .filter(({rect}) => rect.width >= 160 && rect.height >= 160 && rect.top >= origin.top - 620 && rect.top <= origin.top + 520)
+                .sort((a,b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height);
+            for (const {node} of hero) {
+                const photo = elementPhoto(node);
+                if (photo) return photo;
+            }
+        }
+        return '';
+    }
+
+    function placeImageSearch(edit, heading, ids) {
+        if (sellerSite) return;
+        if (edit.nextElementSibling?.id === SEARCH_ID) return;
+        const bar = document.createElement('span');
+        bar.id = SEARCH_ID;
+        bar.style.cssText = 'display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 4px 8px;vertical-align:middle;';
+        const notice = document.createElement('span');
+        notice.setAttribute('role', 'status');
+        notice.style.cssText = 'font:12px sans-serif;color:#9a3412;';
+        for (const [name, mercari] of [['メルカリ画像検索', true], ['Google画像検索', false]]) {
+            const link = document.createElement('a');
+            link.textContent = name;
+            link.href = '#';
+            link.target = '_blank';
+            link.rel = mercari ? 'noopener' : 'noopener noreferrer';
+            link.referrerPolicy = mercari ? 'origin' : 'no-referrer';
+            link.style.cssText = 'padding:6px 9px;border:1px solid #d6d9df;border-radius:6px;background:#fff;color:#293241;font:600 13px/1.3 sans-serif;text-decoration:none;white-space:nowrap;';
+            const update = event => {
+                const now = readIds();
+                const photo = now?.item === ids.item && now.shop === ids.shop && heading.isConnected && activeProductPhoto(heading);
+                if (!photo) {
+                    event.preventDefault();
+                    link.href = '#';
+                    notice.textContent = '商品画像の表示を待ってから押してください。';
+                    return;
+                }
+                notice.textContent = '';
+                link.href = mercari
+                    ? 'https://jp.mercari.com/#' + new URLSearchParams({ 'gcs-shopee-photo': photo })
+                    : 'https://lens.google.com/uploadbyurl?' + new URLSearchParams({ url: photo, hl: 'ja' });
+            };
+            link.addEventListener('click', update);
+            link.addEventListener('auxclick', update);
+            bar.appendChild(link);
+        }
+        bar.appendChild(notice);
+        edit.after(bar);
+    }
+
     function place() {
         const ids = readIds();
         const old = document.getElementById(BTN_ID);
         const own = ids && OWN_SHOPS[buyerSite].includes(ids.shop);
-        if (!own) { old?.remove(); return; }
+        if (!own) { old?.remove(); document.getElementById(SEARCH_ID)?.remove(); return; }
 
         const anchor = findAnchor(ids);
         if (anchor && !ids.remembered && (!sellerSite || anchor.matches('.eds-breadcrumb'))) rememberProduct(ids);
         const sameProduct = old && old.dataset.item === ids.item && old.dataset.shop === ids.shop;
+        if (!sameProduct || !anchor) document.getElementById(SEARCH_ID)?.remove();
         if (!sameProduct) old?.remove();
         const button = sameProduct ? old : makeBtn(ids);
         if (anchor) {
-            if (anchor.nextElementSibling === button && button.style.position !== 'fixed') return;
+            if (anchor.nextElementSibling === button && button.style.position !== 'fixed') {
+                placeImageSearch(button, anchor, ids);
+                return;
+            }
             button.style.position = '';
             button.style.top = '';
             button.style.right = '';
             button.style.boxShadow = '';
             button.style.marginLeft = sellerSite ? '12px' : '';
             anchor.insertAdjacentElement('afterend', button);
+            placeImageSearch(button, anchor, ids);
             return;
         }
         if (button.style.position === 'fixed' && button.isConnected) return;
@@ -184,7 +276,7 @@
         document.body.appendChild(button);
     }
     const anchorSelector = sellerSite ? '.eds-breadcrumb, h1' : 'h1';
-    const changedSelector = `${anchorSelector}, #${BTN_ID}`;
+    const changedSelector = `${anchorSelector}, #${BTN_ID}, #${SEARCH_ID}`;
     let queued = false;
     function schedulePlacement() {
         if (queued) return;
