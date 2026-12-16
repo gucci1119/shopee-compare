@@ -61,6 +61,43 @@ test('a scanned cancellation uses the official net receipt once; a recovered ite
   assert.equal(awaiting.pending, true);
 });
 
+test('a recognized payout stays outside profit until cancellation cost or delivery is confirmed', () => {
+  const order = { cancel_reason: 'Failed Delivery' };
+  const scan = { stage: 'スキャン後' };
+  const payout = { amount: 0, finance_adjusted: '270307', finance_adjustment: '270307' };
+  const rate = 0.006;
+  const receipt = 270307 * rate;
+
+  const incomplete = acct.finCancelResult(order, null, scan, null, 0, null, payout, rate);
+  assert.equal(incomplete.loss, 0);
+  assert.equal(incomplete.pendingReceipt, receipt);
+  assert.equal(incomplete.pending, true);
+  assert.equal(incomplete.counted, false);
+
+  const unknownStage = acct.finCancelResult(order, null, null, null, 1, 600, payout, rate);
+  assert.equal(unknownStage.loss, 0);
+  assert.equal(unknownStage.pendingReceipt, receipt);
+  assert.equal(unknownStage.pending, true);
+
+  const confirmed = acct.finCancelResult(order, null, scan, null, 1, 600, payout, rate);
+  assert.equal(confirmed.loss, 600 - receipt);
+  assert.equal(confirmed.pendingReceipt, 0);
+  assert.equal(confirmed.pending, false);
+  const zeroCost = acct.finCancelResult(order, null, scan, null, 1, 0, payout, rate);
+  assert.equal(zeroCost.loss, -receipt);
+  assert.equal(zeroCost.pendingReceipt, 0);
+
+  const recovered = acct.finCancelResult(order, null, scan, { kind: 'back' }, 0, null, payout, rate);
+  assert.equal(recovered.loss, -receipt);
+  assert.equal(recovered.pendingReceipt, 0);
+  const debit = acct.finCancelResult(order, null, scan, null, 0, null,
+    { amount: 0, finance_adjusted: '-20000', finance_adjustment: '-20000' }, rate);
+  assert.equal(debit.loss, 120);
+  assert.equal(debit.pendingReceipt, 0);
+  assert.equal(debit.counted, true);
+  assert.equal(debit.pending, true);
+});
+
 test('canceled orders carrying estimated positive sale proceeds contribute no revenue', () => {
   const estimates = [
     {amount: 111.53, finance_adjusted: '111.53', finance_adjustment: null},
