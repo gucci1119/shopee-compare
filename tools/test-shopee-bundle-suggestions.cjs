@@ -189,7 +189,7 @@ test('one-click publishing checks both source items and verifies the written mod
   assert.equal(writes.length, 1);
 });
 
-test('lets a set use up to ten slots and mix an existing item with an imported supplier product', async () => {
+test('starts with ten slots and hands off an existing item and supplier product once two slots are ready', async () => {
   const state = {accounts: []}, lst = {};
   const elements = new Map();
   const element = key => {
@@ -197,9 +197,10 @@ test('lets a set use up to ten slots and mix an existing item with an imported s
     return elements.get(key);
   };
   const searches = ['listing', 'supplier', 'url'].map(kind => ({dataset: {kitSearch: kind}}));
+  const modes = ['listing', 'supplier', 'url'].map(mode => ({dataset: {kitMode: mode}}));
   const pick = {dataset: {kitPick: '0'}};
   const host = { innerHTML: '', querySelector: element, querySelectorAll: key =>
-    key === '[data-kit-search]' ? searches : key === '[data-kit-pick]' ? [pick] : [],
+    key === '[data-kit-search]' ? searches : key === '[data-kit-mode]' ? modes : key === '[data-kit-pick]' ? [pick] : [],
   };
   const start = html.indexOf('  function bundleKitParts(');
   const end = html.indexOf('  async function openBundleKitDraft(', start);
@@ -208,7 +209,7 @@ test('lets a set use up to ten slots and mix an existing item with an imported s
     lst, state, URL, esc: String, av: String, hrefOk: String, itemImgUrl_: String,
     bulkModels: row => row.models || [], bundleName: value => String(value || '').toLowerCase(),
     bundlePartKey: part => part.row.item_id + ':' + (part.model.id || part.model.n),
-    regionByCc: () => ({cur:'₱'}), sourcingKeyword: () => '', mercariImg: () => '',
+    regionByCc: () => ({cur:'₱'}), acctLabel: () => 'PH main store', sourcingKeyword: () => '', mercariImg: () => '',
     openapiFetchMeta: async url => {
       assert.match(url, /mercari\.com/);
       return {title: 'Memory card', price: 1200, image: 'photo'};
@@ -216,23 +217,25 @@ test('lets a set use up to ten slots and mix an existing item with an imported s
     srcFetchDeals: async () => ({deals: [{name: 'Cable', url: 'https://jp.mercari.com/item/m99', price: 500}]}),
   });
   draw(host, [software()]);
-  assert.match(host.innerHTML, /10点/);
-  element('[data-kit-count]').onchange({target: {value: '10'}});
+  assert.equal((host.innerHTML.match(/data-slot="/g) || []).length, 10);
   assert.match(host.innerHTML, /0 \/ 10 点/);
-  element('[data-kit-count]').onchange({target: {value: '2'}});
+  assert.match(host.innerHTML, /data-kit-draft disabled/);
   const q = element('[data-kit-query]');
   q.value = 'eevee';
   q.oninput();
   await searches[0].onclick();
   pick.onclick();
   assert.equal(lst.bundleKit.slots[0].type, 'listing');
+  modes[2].onclick();
+  assert.match(host.innerHTML, /data-kit-mode="url" class="on"/);
   const link = element('[data-kit-url]');
   link.value = 'https://jp.mercari.com/item/m12345';
   link.oninput();
   await searches[2].onclick();
   assert.equal(lst.bundleKit.slots[1].title, 'Memory card');
   assert.equal(lst.bundleKit.slots[1].cost, 1200);
-  assert.match(host.innerHTML, /2 \/ 2 点/);
+  assert.match(host.innerHTML, /2 \/ 10 点/);
+  assert.doesNotMatch(host.innerHTML, /data-kit-draft disabled/);
   assert.throws(() => validLink('https://jp.mercari.com.example.org/item/1'));
 });
 
