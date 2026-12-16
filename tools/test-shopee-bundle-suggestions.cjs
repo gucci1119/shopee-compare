@@ -30,9 +30,9 @@ const accessory = (cc = 'PH') => ({
   ]
 });
 
-test('suggests each Switch game once, including when search hides the accessory', () => {
+test('suggests each Switch game once using inventory from the same shop', () => {
   const game = software();
-  const candidates = suggest([game, accessory()], new Set([game]));
+  const candidates = suggest([game, accessory()]);
   assert.equal(candidates.length, 2);
   for (const row of candidates) {
     assert.equal(row.total, 5663);
@@ -51,7 +51,7 @@ test('excludes GO Plus, cases, other stores and existing sets', () => {
   const pouch = { ...accessory(), parent_sku: 'MONSTER_BALL_PLUS_POKEMON',
     name: 'Hard pouch for Monster Ball Plus', models: [], stock: 4, price_min: 850 };
   const existing = { ...game, item_id: '202', name: 'Pokémon Pikachu and Poké Ball Plus', models: [], status: 8 };
-  const candidates = suggest([game, goOnly, otherStore, pouch, existing], new Set([game]));
+  const candidates = suggest([game, goOnly, otherStore, pouch, existing]);
   assert.equal(candidates.length, 1);
   assert.equal(candidates[0].game.key, 'eevee');
   assert(candidates[0].reasons.includes('同じ店舗に対応コントローラーの出品なし'));
@@ -63,7 +63,7 @@ test('blocks missing photos, zero stock and the applicable local price limits', 
   const brBall = accessory('BR');
   br.models[1].img = '';
   brBall.models[0].stock = 0;
-  const failures = suggest([br, brBall], new Set([br]))[0].reasons;
+  const failures = suggest([br, brBall])[0].reasons;
   assert(failures.includes('コントローラーの出品在庫なし'));
   assert(failures.includes('既存明細に画像の欠けあり'));
   assert(failures.includes('既存カタログの価格幅を確認'));
@@ -71,30 +71,49 @@ test('blocks missing photos, zero stock and the applicable local price limits', 
   const vnBall = accessory('VN');
   vn.models.forEach(model => { model.price *= 200; });
   vnBall.models[0].price = 400000;
-  assert(suggest([vn, vnBall], new Set([vn]))[0].reasons.includes('国の価格上限超え'));
+  assert(suggest([vn, vnBall])[0].reasons.includes('国の価格上限超え'));
 });
 
-test('blocks full catalogs and ignores results excluded by current filters', () => {
+test('blocks full catalogs and shows a clear empty state', () => {
   const game = software();
   game.models.push(...Array.from({ length: 97 }, (_, i) => ({ n: 'Game ' + i, price: 2000, img: 'game' })));
-  assert(suggest([game, accessory()], new Set([game]))[0].reasons.includes('既存カタログの明細枠が満杯'));
-  assert.equal(suggest([game, accessory()], new Set()).length, 0);
+  assert(suggest([game, accessory()])[0].reasons.includes('既存カタログの明細枠が満杯'));
+  assert.match(render(suggest([])), /role="status">候補はありません/);
 });
 
-test('shows the entry point with no visible suggestions and can include other listings', () => {
+test('opens the independent mode and prepares the selected variation despite listing filters', async () => {
+  assert.match(html, /\['list'[^\n]+\n\s*\['bundle', 'セット売りの提案', \['bundle'\]\]/);
+  assert.match(html, /else if \(tab === 'bundle'\) renderShopeeBundleSuggestions\(\)/);
   const game = software();
-  const listings = [game, accessory()];
-  const filtered = render(suggest(listings, new Set()), true, false);
-  assert.match(filtered, /セット売りの提案/);
-  assert.match(filtered, /現在の絞り込みに候補はありません/);
-  assert.match(filtered, /id="lst-bundle-scope"[^>]*aria-pressed="false"/);
-  assert.doesNotMatch(filtered, /lst-bundle-edit/);
-
-  const expanded = render(suggest(listings, new Set(listings)), true, true);
-  assert.match(expanded, /id="lst-bundle-scope"[^>]*aria-pressed="true"/);
-  assert.equal((expanded.match(/class="[^"]*lst-bundle-edit/g) || []).length, 2);
-  const withoutFilters = render([], false, false);
-  assert.match(withoutFilters, /セット売りの提案/);
-  assert.doesNotMatch(withoutFilters, /lst-bundle-scope/);
+  const events = [];
+  const button = {
+    dataset: { cc: 'PH', shop: '100', id: '200', game: 'eevee' },
+    addEventListener(event, fn) { assert.equal(event, 'click'); events.push(fn); },
+  };
+  const host = { innerHTML: '', querySelectorAll: selector => {
+    assert.equal(selector, '.lst-bundle-edit');
+    return [button];
+  } };
+  const lst = { tab: 'bundle', loaded: false, acct: 'another-shop', search: 'unrelated' };
+  const opened = [];
+  const renderStart = html.indexOf('  async function renderShopeeBundleSuggestions()');
+  const renderEnd = html.indexOf('  function drawListingStatusInner()', renderStart);
+  assert(renderStart > 0 && renderEnd > renderStart);
+  const openMode = vm.runInNewContext(html.slice(renderStart, renderEnd) + '\nrenderShopeeBundleSuggestions', {
+    document: { getElementById: id => { assert.equal(id, 'list-bundle'); return host; } },
+    lst, state: { marketplaceMode: 'shopee' }, ensureListings: async () => {
+      lst.byCc = { PH: [game, accessory()] };
+      lst.loaded = true;
+    },
+    accountTargets: () => [{cc:'PH'}], shopeeBundleSuggestions: suggest, shopeeBundleSuggestionsHtml: render,
+    regionByCc: () => ({ host: 'seller.shopee.ph' }), openCatalogEditor: (...args) => opened.push(args),
+  });
+  await openMode();
+  assert.match(host.innerHTML, /セット売りの提案/);
+  assert.equal((host.innerHTML.match(/class="[^"]*lst-bundle-edit/g) || []).length, 2);
+  events[0]();
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][2], '200');
+  assert.equal(opened[0][4].game.key, 'eevee');
 });
 
