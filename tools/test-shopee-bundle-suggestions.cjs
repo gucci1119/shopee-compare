@@ -94,7 +94,7 @@ test('opens the independent mode and prepares the selected variation despite lis
     addEventListener(event, fn) { assert.equal(event, 'click'); events.push(fn); },
   };
   const host = { innerHTML: '', querySelectorAll: selector => {
-    if (selector === '.lst-bundle-part') return [];
+    if (selector === '.lst-bundle-part' || selector === '.lst-bundle-publish') return [];
     assert.equal(selector, '.lst-bundle-edit');
     return [button];
   } };
@@ -115,6 +115,7 @@ test('opens the independent mode and prepares the selected variation despite lis
   await openMode();
   assert.match(host.innerHTML, /セット売りの提案/);
   assert.equal((host.innerHTML.match(/class="[^"]*lst-bundle-edit/g) || []).length, 2);
+  assert.equal((host.innerHTML.match(/class="[^"]*lst-bundle-publish/g) || []).length, 2);
   events[0]();
   assert.equal(opened.length, 1);
   assert.equal(opened[0][2], '200');
@@ -133,5 +134,53 @@ test('recalculates the same shop bundle and replaces the photo when an alternati
   assert.equal(result.balls.length, 2);
   assert.match(render([result]), /cdn\.example\/other-ball/);
   assert.doesNotMatch(render([result]), /203:Monster Ball Plus/);
+});
+
+test('one-click publishing checks both source items and verifies the written model without retrying an ambiguous write', async () => {
+  const source = software();
+  const controller = accessory();
+  controller.models[0].id = 'ball-1';
+  const suggestion = suggest([source, controller]).find(candidate => candidate.game.key === 'eevee');
+  const asLive = model => ({
+    id: model.id, name: model.n, img: model.img, stock: model.stock, price: model.price,
+  });
+  const primary = { item_status: 'NORMAL', std_tier_variation_list: [{}], model_list: source.models.map(asLive) };
+  const ballInfo = { item_status: 'NORMAL', std_tier_variation_list: [{}], model_list: controller.models.map(asLive) };
+  const start = html.indexOf('  async function publishShopeeBundleSuggestion(');
+  const end = html.indexOf('  async function renderShopeeBundleSuggestions()', start);
+  assert(start > 0 && end > start);
+  const writes = [];
+  const photos = [];
+  let found = false;
+  const publish = vm.runInNewContext(html.slice(start, end) + '\npublishShopeeBundleSuggestion', {
+    settings: { writeToken: 'fixture', openapiUrl: 'https://example.invalid/' },
+    guardWriteCountries: async () => ({ok: true}), getItemCached: async (cc, item, shop, fresh) => {
+      assert.equal(cc, 'PH');
+      assert.equal(shop, '100');
+      assert(fresh);
+      if (item === '201') return ballInfo;
+      assert.equal(item, '200');
+      return found ? { ...primary, model_list: [...primary.model_list, { name: 'Eevee + Poké Ball Plus', img: 'published-image', price: 5663, stock: 1 }] } : primary;
+    },
+    modelName: model => model.name, modelStock: model => model.stock, modelPrice: model => model.price,
+    bundleGame: name => name.includes('eevee') ? { key: 'eevee' } : null,
+    bundleContainsSet: name => name === 'Eevee + Poké Ball Plus',
+    bundleName: value => value.toLowerCase(), bundleBall: name => name.includes('ball plus'),
+    bundlePriceRange: () => ({ min: 1000, max: 5890 }), autoSku: () => 'BUNDLE_EEVEE',
+    shopeeBundlePhoto: async images => { photos.push([...images]); return 'combined-photo'; },
+    openapiAddVariation: async (...args) => { writes.push(args); found = true; throw new Error('response lost'); },
+  });
+  const output = await publish(suggestion, () => {});
+  assert.equal(output.already, false);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][2].price, 5663);
+  assert.equal(writes[0][2].stock, 1);
+  assert.deepEqual(photos[0], ['eevee', 'ball']);
+  assert.equal((await publish(suggestion, () => {})).already, true);
+  assert.equal(writes.length, 1);
+  ballInfo.model_list[0].stock = 0;
+  found = false;
+  await assert.rejects(publish(suggestion, () => {}), /在庫切れ/);
+  assert.equal(writes.length, 1);
 });
 
