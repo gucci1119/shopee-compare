@@ -11,7 +11,8 @@ assert(start > 0 && end > start);
 const { suggest, render } = vm.runInNewContext(html.slice(start, end)
   + '\n({ suggest: shopeeBundleSuggestions, render: shopeeBundleSuggestionsHtml })', {
   SPREAD_LIMIT: { BR: 4 }, PRICE_CEIL: { VN: 909090 },
-  esc: String, av: String, regionByCc: () => ({ cur: '₱' }), state: { accounts: [] }
+  esc: String, av: String, itemImgUrl_: id => 'https://cdn.example/' + id,
+  regionByCc: () => ({ cur: '₱' }), state: { accounts: [] }
 });
 
 const software = (cc = 'PH') => ({
@@ -25,7 +26,7 @@ const software = (cc = 'PH') => ({
 const accessory = (cc = 'PH') => ({
   cc, shop_id: '100', item_id: '201', status: 1, name: 'Used Monster Ball Plus / Pokémon GO Plus / Pokémon GO Plus +',
   models: [
-    { n: 'Monster Ball Plus', price: 2658, stock: 3 },
+    { n: 'Monster Ball Plus', price: 2658, stock: 3, img: 'ball' },
     { n: 'Pokémon GO Plus +', price: 500, stock: 10 }
   ]
 });
@@ -42,6 +43,8 @@ test('suggests each Switch game once using inventory from the same shop', () => 
   const markup = render(candidates);
   assert.equal((markup.match(/class="[^"]*lst-bundle-edit/g) || []).length, 2);
   assert.match(markup, /data-id="200".*data-game="eevee"/);
+  assert.match(markup, /cdn\.example\/eevee/);
+  assert.match(markup, /cdn\.example\/ball/);
 });
 
 test('excludes GO Plus, cases, other stores and existing sets', () => {
@@ -91,6 +94,7 @@ test('opens the independent mode and prepares the selected variation despite lis
     addEventListener(event, fn) { assert.equal(event, 'click'); events.push(fn); },
   };
   const host = { innerHTML: '', querySelectorAll: selector => {
+    if (selector === '.lst-bundle-part') return [];
     assert.equal(selector, '.lst-bundle-edit');
     return [button];
   } };
@@ -115,5 +119,19 @@ test('opens the independent mode and prepares the selected variation despite lis
   assert.equal(opened.length, 1);
   assert.equal(opened[0][2], '200');
   assert.equal(opened[0][4].game.key, 'eevee');
+});
+
+test('recalculates the same shop bundle and replaces the photo when an alternative is selected', () => {
+  const first = accessory();
+  const second = { ...accessory(), item_id: '202', models: [{ n: 'Monster Ball Plus', price: 2770, stock: 1, img: 'other-ball' }] };
+  const otherShop = { ...second, shop_id: '102', item_id: '203' };
+  const rows = [software(), first, second, otherShop];
+  const selections = new Map([['PH:100:eevee', { ball: '202:Monster Ball Plus' }]]);
+  const result = suggest(rows, selections).find(candidate => candidate.game.key === 'eevee');
+  assert.equal(result.total, 5775);
+  assert.equal(result.ball.row.item_id, '202');
+  assert.equal(result.balls.length, 2);
+  assert.match(render([result]), /cdn\.example\/other-ball/);
+  assert.doesNotMatch(render([result]), /203:Monster Ball Plus/);
 });
 

@@ -2171,7 +2171,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261216-114600';
+  const APP_BUILD = '20261216-115500';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -11718,6 +11718,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     'セット売りの提案': 'Bundle suggestions',
     '対象は Pokémon Let’s Go! とモンスターボール Plus': 'Covers Pokémon Let’s Go! and Poké Ball Plus',
     '候補はありません。': 'There are no suggestions.',
+    '明細写真なし': 'No variation photo',
+    'カタログ写真': 'Catalog photo',
+    'ゲームソフト': 'Game',
+    'モンスターボール Plus': 'Poké Ball Plus',
     '明細を準備': 'Prepare variation',
     '単品価格の合計': 'Combined individual prices',
     'ソフトの出品在庫なし': 'Game is out of stock',
@@ -62500,7 +62504,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const max = Math.min(lowest * ratio, PRICE_CEIL[cc] || Infinity);
     return min <= max ? { min, max } : null;
   }
-  function shopeeBundleSuggestions(rows) {
+  const bundlePartKey = ({ row, model }) => String(row.item_id) + ':' + String(model.id ?? model.n ?? '');
+  function shopeeBundleSuggestions(rows, selections = new Map()) {
     const stores = new Map();
     for (const row of rows) {
       if (!row.shop_id || !row.item_id || !row.cc || !/pokemon|pok.mon|ポケモン|pok[eé] ball plus|monster ball plus/i.test(row.name || '')) continue;
@@ -62521,7 +62526,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (exact >= 0) store.balls.push({ row, model: models[exact] });
         else if (/^(?:MONSTER_BALL_PLUS_POKEMON|Y_N_SWITCH_POKEBALLPLUS)$/i.test(row.parent_sku || '') &&
           !names.some(Boolean) && !/\b(?:case|pouch|cover|charger|cartridge|protector|strap|variation|lets go)\b/.test(title)) {
-          store.balls.push({ row, model: { stock: row.stock, price: row.price_min } });
+          store.balls.push({ row, model: { stock: row.stock, price: row.price_min, img: row.image } });
         }
       }
       if (!/\bswitch\b/.test(title)) continue;
@@ -62533,29 +62538,34 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       }
     }
     const suggestions = [];
-    for (const store of stores.values()) {
-      const ball = store.balls.sort((a, b) => (Number(b.model.stock) > 0) - (Number(a.model.stock) > 0)
-        || (Number(b.model.price) > 0) - (Number(a.model.price) > 0))[0];
-      const best = new Map();
-      for (const { row, game, model, models } of store.games) {
-        if (store.existing.has(game.key)) continue;
-        const gamePrice = Number(model.price);
-        const ballPrice = ball ? Number(ball.model.price) : 0;
-        const total = gamePrice > 0 && ballPrice > 0 ? Math.round((gamePrice + ballPrice) * 100) / 100 : null;
-        const range = bundlePriceRange(row.cc, models.map(m => Number(m.price)));
-        const reasons = [];
-        if (!(Number(model.stock) > 0)) reasons.push('ソフトの出品在庫なし');
-        if (!ball) reasons.push('同じ店舗に対応コントローラーの出品なし');
-        else if (!(Number(ball.model.stock) > 0)) reasons.push('コントローラーの出品在庫なし');
-        if (models.length >= 100) reasons.push('既存カタログの明細枠が満杯');
-        if (models.some(m => !m.img)) reasons.push('既存明細に画像の欠けあり');
-        if (total === null) reasons.push('明細の価格を確認できない');
-        else if (total > (PRICE_CEIL[row.cc] || Infinity)) reasons.push('国の価格上限超え');
-        else if (!range || total > range.max + 1e-8 || total < range.min - 1e-8) reasons.push('既存カタログの価格幅を確認');
-        const old = best.get(game.key);
-        if (!old || reasons.length < old.reasons.length) best.set(game.key, { row, game, model, ball, total, range, reasons });
+    for (const [storeKey, store] of stores) {
+      store.balls.sort((a, b) => (Number(b.model.stock) > 0) - (Number(a.model.stock) > 0)
+        || (Number(b.model.price) > 0) - (Number(a.model.price) > 0));
+      for (const game of SHOPEE_BUNDLE_GAMES) {
+        const choices = store.games.filter(entry => entry.game.key === game.key);
+        if (!choices.length || store.existing.has(game.key)) continue;
+        const key = storeKey + ':' + game.key;
+        const selection = selections.get(key) || {};
+        const ball = store.balls.find(part => bundlePartKey(part) === selection.ball) || store.balls[0];
+        const candidates = choices.map(({ row, model, models }) => {
+          const gamePrice = Number(model.price);
+          const ballPrice = ball ? Number(ball.model.price) : 0;
+          const total = gamePrice > 0 && ballPrice > 0 ? Math.round((gamePrice + ballPrice) * 100) / 100 : null;
+          const range = bundlePriceRange(row.cc, models.map(m => Number(m.price)));
+          const reasons = [];
+          if (!(Number(model.stock) > 0)) reasons.push('ソフトの出品在庫なし');
+          if (!ball) reasons.push('同じ店舗に対応コントローラーの出品なし');
+          else if (!(Number(ball.model.stock) > 0)) reasons.push('コントローラーの出品在庫なし');
+          if (models.length >= 100) reasons.push('既存カタログの明細枠が満杯');
+          if (models.some(m => !m.img)) reasons.push('既存明細に画像の欠けあり');
+          if (total === null) reasons.push('明細の価格を確認できない');
+          else if (total > (PRICE_CEIL[row.cc] || Infinity)) reasons.push('国の価格上限超え');
+          else if (!range || total > range.max + 1e-8 || total < range.min - 1e-8) reasons.push('既存カタログの価格幅を確認');
+          return { row, game, model, ball, total, range, reasons };
+        }).sort((a, b) => a.reasons.length - b.reasons.length);
+        const best = candidates.find(part => bundlePartKey(part) === selection.game) || candidates[0];
+        suggestions.push({ ...best, key, games: choices, balls: store.balls });
       }
-      suggestions.push(...best.values());
     }
     return suggestions.sort((a, b) => a.reasons.length - b.reasons.length);
   }
@@ -62563,13 +62573,33 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const ready = suggestions.filter(candidate => !candidate.reasons.length);
     const blocked = suggestions.filter(candidate => candidate.reasons.length);
     const money = (cc, amount) => (regionByCc(cc)?.cur || cc) + amount.toLocaleString(undefined, { maximumFractionDigits: 2 });
-    const cards = candidates => candidates.map(({ row, game, total, range, reasons }) =>
-      `<li style="display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;padding:7px 0;border-top:1px solid var(--lst-scrollbg,#eee)">
+    const part = (current, choices, label, field, key) => {
+      const selected = current ? bundlePartKey(current) : '';
+      const img = current?.model.img || current?.row.image;
+      const caption = !img ? '明細写真なし' : current.model.img ? '' : 'カタログ写真';
+      return `<div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1 1 220px">
+        ${img ? `<img class="zimg" src="${av(itemImgUrl_(img))}" alt="${av(label)}" loading="lazy" referrerpolicy="no-referrer" width="64" height="64" style="border-radius:6px;object-fit:contain;background:#f4f5f6;cursor:zoom-in">` : ''}
+        <div style="min-width:0"><strong>${esc(label)}</strong>
+          ${choices.length > 1 ? `<select class="lst-bundle-part" aria-label="${av(label)}" data-field="${field}" data-key="${av(key)}" style="display:block;max-width:100%">
+            ${choices.map(choice => { const value = bundlePartKey(choice); return `<option value="${av(value)}"${value === selected ? ' selected' : ''}>${esc(choice.row.name)} · ${esc(money(choice.row.cc, Number(choice.model.price) || 0))}</option>`; }).join('')}
+          </select>` : ''}
+          ${caption ? `<div class="smd-dim">${caption}</div>` : ''}
+        </div>
+      </div>`;
+    };
+    const cards = candidates => candidates.map(({ row, game, model, ball, total, range, reasons, key, games, balls }) =>
+      `<li style="padding:10px 0;border-top:1px solid var(--lst-scrollbg,#eee)">
+        <div style="display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;margin-bottom:8px">
         <strong>${esc(row.cc)} · ${esc(game.label)}</strong>
         <span class="smd-dim">${esc((state.accounts || []).find(a => String(a.shop_id) === String(row.shop_id))?.name || String(row.shop_id))}</span>
         ${total === null ? '' : `<span>単品価格の合計 <b>${esc(money(row.cc, total))}</b></span>`}
         ${reasons.length ? `<span style="color:#a85c0b">${esc(reasons.join('・'))}${range && total !== null && total > range.max ? '（カタログ上限 ' + esc(money(row.cc, range.max)) + '）' : ''}</span>`
           : `<button type="button" class="smd-btn b-open lst-bundle-edit" data-cc="${av(row.cc)}" data-shop="${av(row.shop_id)}" data-id="${av(row.item_id)}" data-game="${av(game.key)}">明細を準備</button>`}
+        </div>
+        <div style="display:flex;gap:12px;flex-wrap:wrap">
+          ${part({ row, model }, games, 'ゲームソフト', 'game', key)}
+          ${part(ball, balls, 'モンスターボール Plus', 'ball', key)}
+        </div>
       </li>`).join('');
     return `<section aria-label="セット売りの提案" style="padding:10px 14px;margin-bottom:8px;border:1px solid var(--smd-line,#dedfe4);border-radius:8px">
       <div style="display:flex;gap:6px 14px;align-items:baseline;flex-wrap:wrap;margin-bottom:5px">
@@ -62593,8 +62623,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     if (lst.tab !== 'bundle' || state.marketplaceMode === 'joom') return;
     const rows = accountTargets().flatMap(region => lst.byCc[region.cc] || []);
-    const suggestions = shopeeBundleSuggestions(rows);
+    const selections = lst.bundleSelections || (lst.bundleSelections = new Map());
+    const suggestions = shopeeBundleSuggestions(rows, selections);
     host.innerHTML = shopeeBundleSuggestionsHtml(suggestions);
+    host.querySelectorAll('.lst-bundle-part').forEach(select => select.addEventListener('change', () => {
+      const { field, key } = select.dataset;
+      selections.set(key, { ...selections.get(key), [field]: select.value });
+      renderShopeeBundleSuggestions();
+    }));
     host.querySelectorAll('.lst-bundle-edit').forEach(button => button.addEventListener('click', () => {
       const { cc, shop, id, game } = button.dataset;
       const candidate = suggestions.find(x => x.row.cc === cc && String(x.row.shop_id) === shop
