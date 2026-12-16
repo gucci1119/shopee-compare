@@ -93,8 +93,12 @@ test('opens the independent mode and prepares the selected variation despite lis
     dataset: { cc: 'PH', shop: '100', id: '200', game: 'eevee' },
     addEventListener(event, fn) { assert.equal(event, 'click'); events.push(fn); },
   };
-  const host = { innerHTML: '', querySelectorAll: selector => {
-    if (selector === '.lst-bundle-part' || selector === '.lst-bundle-publish') return [];
+  const kit = {};
+  const host = { innerHTML: '', querySelector: selector => {
+    assert.equal(selector, '[data-bundle-kit]');
+    return kit;
+  }, querySelectorAll: selector => {
+    if (selector === '.lst-bundle-part' || selector === '.lst-bundle-publish' || selector === '.lst-bundle-kit-seed') return [];
     assert.equal(selector, '.lst-bundle-edit');
     return [button];
   } };
@@ -110,6 +114,7 @@ test('opens the independent mode and prepares the selected variation despite lis
       lst.loaded = true;
     },
     accountTargets: () => [{cc:'PH'}], shopeeBundleSuggestions: suggest, shopeeBundleSuggestionsHtml: render,
+    renderBundleKit: (target, rows) => { assert.equal(target, kit); assert.equal(rows.length, 2); },
     regionByCc: () => ({ host: 'seller.shopee.ph' }), openCatalogEditor: (...args) => opened.push(args),
   });
   await openMode();
@@ -182,5 +187,52 @@ test('one-click publishing checks both source items and verifies the written mod
   found = false;
   await assert.rejects(publish(suggestion, () => {}), /在庫切れ/);
   assert.equal(writes.length, 1);
+});
+
+test('lets a set use up to ten slots and mix an existing item with an imported supplier product', async () => {
+  const state = {accounts: []}, lst = {};
+  const elements = new Map();
+  const element = key => {
+    if (!elements.has(key)) elements.set(key, { focus() {} });
+    return elements.get(key);
+  };
+  const searches = ['listing', 'supplier', 'url'].map(kind => ({dataset: {kitSearch: kind}}));
+  const pick = {dataset: {kitPick: '0'}};
+  const host = { innerHTML: '', querySelector: element, querySelectorAll: key =>
+    key === '[data-kit-search]' ? searches : key === '[data-kit-pick]' ? [pick] : [],
+  };
+  const start = html.indexOf('  function bundleKitParts(');
+  const end = html.indexOf('  async function openBundleKitDraft(', start);
+  assert(start > 0 && end > start);
+  const {draw, validLink} = vm.runInNewContext(html.slice(start, end) + '\n({draw:renderBundleKit,validLink:bundleKitLink})', {
+    lst, state, URL, esc: String, av: String, hrefOk: String, itemImgUrl_: String,
+    bulkModels: row => row.models || [], bundleName: value => String(value || '').toLowerCase(),
+    bundlePartKey: part => part.row.item_id + ':' + (part.model.id || part.model.n),
+    regionByCc: () => ({cur:'₱'}), sourcingKeyword: () => '', mercariImg: () => '',
+    openapiFetchMeta: async url => {
+      assert.match(url, /mercari\.com/);
+      return {title: 'Memory card', price: 1200, image: 'photo'};
+    },
+    srcFetchDeals: async () => ({deals: [{name: 'Cable', url: 'https://jp.mercari.com/item/m99', price: 500}]}),
+  });
+  draw(host, [software()]);
+  assert.match(host.innerHTML, /10点/);
+  element('[data-kit-count]').onchange({target: {value: '10'}});
+  assert.match(host.innerHTML, /0 \/ 10 点/);
+  element('[data-kit-count]').onchange({target: {value: '2'}});
+  const q = element('[data-kit-query]');
+  q.value = 'eevee';
+  q.oninput();
+  await searches[0].onclick();
+  pick.onclick();
+  assert.equal(lst.bundleKit.slots[0].type, 'listing');
+  const link = element('[data-kit-url]');
+  link.value = 'https://jp.mercari.com/item/m12345';
+  link.oninput();
+  await searches[2].onclick();
+  assert.equal(lst.bundleKit.slots[1].title, 'Memory card');
+  assert.equal(lst.bundleKit.slots[1].cost, 1200);
+  assert.match(host.innerHTML, /2 \/ 2 点/);
+  assert.throws(() => validLink('https://jp.mercari.com.example.org/item/1'));
 });
 

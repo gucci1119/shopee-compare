@@ -2171,7 +2171,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261216-120300';
+  const APP_BUILD = '20261216-121800';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -11726,6 +11726,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     'モンスターボール Plus': 'Poké Ball Plus',
     'セットを1点出品': 'Publish one bundle',
     '出品を確認中…': 'Verifying the listing…',
+    'セットを作る': 'Build a bundle',
+    'おすすめの組み合わせ': 'Suggested combinations',
+    'この候補で組む': 'Start with this combination',
+    '既存出品の候補': 'Find existing listings',
+    '仕入れ候補': 'Find supplier listings',
+    'リンクから追加': 'Add from link',
+    '出品画面に引き継ぐ': 'Open listing draft',
     '明細を準備': 'Prepare variation',
     '単品価格の合計': 'Combined individual prices',
     'ソフトの出品在庫なし': 'Game is out of stock',
@@ -36231,10 +36238,10 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   const CHANGELOG = [
     { date: '2026-12-16', items: [
       '注文ごとの利益明細で、まとめ買いの仕入れ品をSKUと商品名で照合します。照合できない在庫は注文共通欄で確認できます。',
-      '出品管理の上部に「セット売りの提案」を追加しました。出品一覧の絞り込みを変えずに候補を確認できます。'
+      '出品管理の「セット売りの提案」で、2〜10点の既存出品や仕入れ候補を選んで出品下書きに引き継げます。'
     ], itemsEn: [
       'Order profit details match inventory to bundled order lines by SKU and title. Unmatched inventory is shown at the order level.',
-      'Bundle suggestions have their own tab in Listing Management and use listings independently of the listing filters.'
+      'Bundle suggestions can build a listing draft with 2–10 items from existing listings and supplier candidates.'
     ] },
     { date: '2026-12-15', items: [
       'Shopeeの月次利益とグラフで注文ごとの調整後入金を優先し、返品・配送等の損失を表示します。キャンセルでは海外発送の根拠と仕入額を照合し、補償を含む入金を一度だけ反映します。'
@@ -62598,7 +62605,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         <span class="smd-dim">${esc((state.accounts || []).find(a => String(a.shop_id) === String(row.shop_id))?.name || String(row.shop_id))}</span>
         ${total === null ? '' : `<span>単品価格の合計 <b>${esc(money(row.cc, total))}</b></span>`}
         ${reasons.length ? `<span style="color:#a85c0b">${esc(reasons.join('・'))}${range && total !== null && total > range.max ? '（カタログ上限 ' + esc(money(row.cc, range.max)) + '）' : ''}</span>`
-          : `<button type="button" class="smd-btn b-open lst-bundle-edit" data-key="${av(key)}" data-cc="${av(row.cc)}" data-shop="${av(row.shop_id)}" data-id="${av(row.item_id)}" data-game="${av(game.key)}">明細を準備</button>
+          : `<button type="button" class="smd-btn b-open lst-bundle-kit-seed" data-key="${av(key)}">この候補で組む</button>
+            <button type="button" class="smd-btn lst-bundle-edit" data-key="${av(key)}" data-cc="${av(row.cc)}" data-shop="${av(row.shop_id)}" data-id="${av(row.item_id)}" data-game="${av(game.key)}">明細を準備</button>
             ${model.img && ball?.model.img ? `<button type="button" class="smd-btn b-write lst-bundle-publish" data-key="${av(key)}">セットを1点出品</button>` : ''}
             <span class="smd-dim lst-bundle-result" role="status"></span>`}
         </div>
@@ -62618,7 +62626,229 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
 
   function drawListingStatus() { const t0 = performance.now(); window.__lstMk = {}; try { drawListingStatusInner(); } finally { const mk = window.__lstMk || {}; (window.__lstMs = window.__lstMs || []).push([Math.round(performance.now() - t0), Math.round((mk.f || t0) - t0), Math.round((mk.l || t0) - t0)]); if (window.__lstMs.length > 20) window.__lstMs.shift(); } }
-  async function shopeeBundlePhoto(images) {
+  function bundleKitParts(rows, shop, query, related = false) {
+    const words = bundleName(query).split(' ').filter(Boolean);
+    if (!words.length) return [];
+    const parts = [];
+    for (const row of rows) {
+      if (String(row.shop_id) !== String(shop) || Number(row.status) !== 1) continue;
+      const models = bulkModels(row).filter(model => model && !model.ghost);
+      for (const model of models.length ? models : [{ n: row.name, price: row.price_min, stock: row.stock, img: row.image }]) {
+        const title = String(model.n || row.name || '').trim();
+        const text = bundleName(title + ' ' + row.name + ' ' + (model.sku || ''));
+        const relevant = related ? words.some(word => word.length >= 3 && text.includes(word)) : words.every(word => text.includes(word));
+        if (!title || !(Number(model.stock) > 0) || !relevant || (related && bundleName(title) === bundleName(query))) continue;
+        parts.push({ type: 'listing', row, model, title, img: model.img || row.image || '', price: Number(model.price) || 0 });
+        if (parts.length >= 36) return parts;
+      }
+    }
+    return parts;
+  }
+
+  function bundleKitSource(url, info) {
+    const title = String(info.title || info.name || '').trim();
+    const img = String(info.image || info.img || mercariImg(url) || '').trim();
+    return { type: 'supplier', title, img, url, cost: Number(info.eff || info.price) || 0, site: info.site || '' };
+  }
+
+  function bundleKitLink(value) {
+    let url;
+    try { url = new URL(String(value || '').trim()); } catch (_) { throw new Error('仕入れ商品のURLを貼り付けてください'); }
+    const allowed = /(^|\.)(mercari\.com|mercari-shops\.com|yahoo\.co\.jp|suruga-ya\.jp|rakuten\.co\.jp|amazon\.co\.jp|hardoff\.co\.jp|2ndstreet\.jp)$/i;
+    if (url.protocol !== 'https:' || url.username || url.password || url.port || !allowed.test(url.hostname)) {
+      throw new Error('メルカリ、Yahoo!、駿河屋などの商品ページのURLを貼り付けてください');
+    }
+    return url.href;
+  }
+
+  function renderBundleKit(host, rows) {
+    const draft = lst.bundleKit || (lst.bundleKit = { count: 2, index: 0, slots: [], query: '', results: [] });
+    const stores = new Map(rows.map(row => [String(row.shop_id), row]));
+    if (!stores.has(draft.shop)) draft.shop = stores.keys().next().value || '';
+    const current = stores.get(draft.shop);
+    const cc = current?.cc || '';
+    const active = draft.slots.slice(0, draft.count);
+    const chosen = active.filter(Boolean);
+    const price = chosen.length && chosen.every(part => part.type === 'listing' && part.price > 0)
+      ? chosen.reduce((sum, part) => sum + part.price, 0) : null;
+    const cost = chosen.reduce((sum, part) => sum + (part.cost || 0), 0);
+    const signed = number => number.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    const units = new Map();
+    const over = chosen.find(part => {
+      const key = part.type === 'supplier' ? part.url : bundlePartKey(part);
+      const count = (units.get(key) || 0) + 1;
+      units.set(key, count);
+      return count > (part.type === 'supplier' ? 1 : Number(part.model.stock));
+    });
+    const storeLabel = (id, row) => row.cc + ' · ' + ((state.accounts || []).find(a => String(a.shop_id) === id)?.name || id);
+    const thumb = part => part?.img ? `<img class="zimg" width="52" height="52" style="object-fit:contain;background:#fff;border-radius:5px;flex:none" src="${av(itemImgUrl_(part.img))}" alt="${av(part.title)}" loading="lazy">` : '';
+    const parts = Array.from({length: draft.count}, (_, i) => {
+      const part = active[i];
+      return `<div style="display:flex;align-items:center;gap:8px;padding:8px;border:1px solid ${i === draft.index ? '#ee4d2d' : '#ddd'};border-radius:7px;min-width:0">
+        ${thumb(part)}
+        <span style="flex:1;min-width:0;overflow-wrap:anywhere">${part?.type === 'supplier'
+          ? `<input aria-label="仕入れ商品名" placeholder="商品名を入力" value="${av(part.title)}" data-kit-title="${i}" style="width:100%;min-width:0">`
+          : part ? esc(part.title) : '商品を選択'}${part?.url ? `<br><a href="${av(hrefOk(part.url))}" target="_blank" rel="noopener">仕入れページ ↗</a>` : ''}</span>
+        <button type="button" class="smd-btn" data-slot="${i}" aria-pressed="${draft.index === i}">${part ? '交換' : '＋追加'}</button>
+        ${part ? `<button type="button" class="smd-btn" data-clear-slot="${i}">削除</button>` : ''}
+      </div>`;
+    }).join('');
+    host.innerHTML = `<section aria-label="セットを作る" style="padding:12px 14px;border:1px solid #ddd;border-radius:8px;margin-bottom:12px;background:var(--lst-scrollbg,#f7f7f8)">
+      <div style="display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin-bottom:10px">
+        <strong>セットを作る</strong>
+        <label>店舗 <select data-kit-shop>${[...stores].map(([id, row]) => `<option value="${av(id)}"${id === draft.shop ? ' selected' : ''}>${esc(storeLabel(id, row))}</option>`).join('')}</select></label>
+        <label>点数 <select data-kit-count>${Array.from({length:9}, (_, i) => `<option value="${i + 2}"${i + 2 === draft.count ? ' selected' : ''}>${i + 2}点</option>`).join('')}</select></label>
+        <span>${chosen.length} / ${draft.count} 点</span>
+        ${price == null ? '' : `<span>単品売価の合計 <b>${esc((regionByCc(cc)?.cur || cc) + signed(price))}</b></span>`}
+        ${cost > 0 ? `<span>仕入れ候補の合計 <b>¥${signed(cost)}</b></span>` : ''}
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:8px">${parts}</div>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:12px">
+        <b>${draft.index + 1}枠目</b>
+        <input data-kit-query aria-label="商品名・SKU" value="${av(draft.query)}" placeholder="商品名・SKU" style="min-width:180px">
+        <button type="button" class="smd-btn" data-kit-search="listing">既存出品の候補</button>
+        <button type="button" class="smd-btn" data-kit-search="supplier">仕入れ候補</button>
+        <input data-kit-url aria-label="仕入れ商品のURL" value="${av(draft.url || '')}" placeholder="メルカリなどの商品URL" style="min-width:204px">
+        <button type="button" class="smd-btn" data-kit-search="url">リンクから追加</button>
+      </div>
+      <div role="status" class="smd-dim" style="margin-top:6px">${esc(draft.message || '')}</div>
+      ${draft.results.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:6px;margin-top:6px">${draft.results.map((part, i) => `<div style="display:flex;align-items:center;gap:8px;padding:6px;border:1px solid #ddd;border-radius:6px">
+        ${thumb(part)}<div style="flex:1;min-width:0"><b>${esc(part.title)}</b><div class="smd-dim">${part.type === 'supplier' ? esc((part.site || '仕入れ候補') + ' · ¥' + signed(part.cost || 0)) : esc((regionByCc(cc)?.cur || cc) + signed(part.price))}</div>
+        ${part.url ? `<a href="${av(hrefOk(part.url))}" target="_blank" rel="noopener">商品ページ ↗</a>` : ''}</div><button type="button" class="smd-btn b-open" data-kit-pick="${i}">この枠に入れる</button>
+      </div>`).join('')}</div>` : ''}
+      <div style="margin-top:10px"><button type="button" class="smd-btn b-open" data-kit-draft${chosen.length === draft.count && chosen.every(part => part.title) && !over ? '' : ' disabled'}>出品画面に引き継ぐ</button>
+        ${over ? `<span class="smd-dim">同じ商品の数量が確認できる在庫を超えています（${esc(over.title)}）</span>` : ''}</div>
+    </section>`;
+    const redraw = () => renderBundleKit(host, rows);
+    function choose(index, part) {
+      draft.seq = (draft.seq || 0) + 1;
+      draft.slots[index] = part;
+      draft.results = [];
+      draft.message = '';
+      draft.url = '';
+      const next = Array.from({length: draft.count}, (_, i) => i).find(i => !draft.slots[i]);
+      if (next != null) draft.index = next;
+      redraw();
+    }
+    host.querySelector('[data-kit-count]').onchange = event => {
+      draft.seq = (draft.seq || 0) + 1;
+      draft.count = Number(event.target.value);
+      draft.slots.length = Math.min(draft.slots.length, draft.count);
+      draft.index = Math.min(draft.index, draft.count - 1);
+      draft.message = '';
+      draft.results = [];
+      redraw();
+    };
+    host.querySelector('[data-kit-shop]').onchange = event => {
+      draft.shop = event.target.value;
+      draft.slots = [];
+      draft.results = [];
+      draft.index = 0;
+      draft.message = '';
+      redraw();
+    };
+    host.querySelectorAll('[data-slot]').forEach(button => button.onclick = () => {
+      draft.index = Number(button.dataset.slot);
+      draft.results = [];
+      draft.message = '';
+      redraw();
+      host.querySelector('[data-kit-query]').focus();
+    });
+    host.querySelectorAll('[data-clear-slot]').forEach(button => button.onclick = () => {
+      draft.index = Number(button.dataset.clearSlot);
+      choose(draft.index, null);
+    });
+    host.querySelectorAll('[data-kit-title]').forEach(input => input.onchange = () => {
+      draft.slots[Number(input.dataset.kitTitle)].title = input.value.trim();
+      redraw();
+    });
+    const query = host.querySelector('[data-kit-query]'), link = host.querySelector('[data-kit-url]');
+    query.oninput = () => { draft.query = query.value; };
+    link.oninput = () => { draft.url = link.value; };
+    const search = async kind => {
+      const target = draft.index, store = draft.shop;
+      const seq = draft.seq = (draft.seq || 0) + 1;
+      const current = () => draft.seq === seq && draft.index === target && draft.shop === store;
+      draft.results = [];
+      draft.message = '検索中…';
+      redraw();
+      try {
+        if (kind === 'url') {
+          const url = bundleKitLink(draft.url);
+          const info = await openapiFetchMeta(url).catch(() => ({}));
+          if (current()) {
+            const part = bundleKitSource(url, info);
+            choose(target, part);
+            if (!part.title) {
+              draft.message = 'リンクを保存しました。取得できなかった商品名を入力してください。';
+              redraw();
+            }
+          }
+          return;
+        }
+        const seed = draft.slots.find(Boolean);
+        const keyword = draft.query.trim() || (kind === 'supplier' && seed
+          ? (sourcingKeyword(seed.row?.name || seed.title, seed.model?.n || seed.title) || seed.title) : seed?.title || '');
+        if (!keyword) throw new Error('商品名や機種を入力してください');
+        let results;
+        if (kind === 'listing') results = bundleKitParts(rows, store, keyword, !draft.query.trim()).slice(0, 12);
+        else {
+          const found = await srcFetchDeals(encodeURIComponent(keyword), null, ['mercari', 'paypay', 'surugaya']);
+          if (!found.deals.length && Object.values(found.siteStat).some(site => site.n < 0)) throw new Error('仕入れ先の検索結果を一部取得できませんでした');
+          results = found.deals.filter(deal => deal.name && deal.url && deal.price > 0).slice(0, 12).map(deal => bundleKitSource(deal.url, deal));
+        }
+        if (!current()) return;
+        draft.results = results;
+        draft.message = results.length ? '候補を選んでください。' : '候補が見つかりませんでした。';
+      } catch (error) {
+        if (current()) draft.message = error.message || String(error);
+      } finally {
+        if (current()) redraw();
+      }
+    };
+    query.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); search('listing'); } };
+    link.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); search('url'); } };
+    host.querySelectorAll('[data-kit-search]').forEach(button => button.onclick = () => search(button.dataset.kitSearch));
+    host.querySelectorAll('[data-kit-pick]').forEach(button => button.onclick = () => choose(draft.index, draft.results[Number(button.dataset.kitPick)]));
+    host.querySelector('[data-kit-draft]').onclick = async event => {
+      event.currentTarget.disabled = true;
+      try { await openBundleKitDraft(chosen, current); }
+      catch (error) { draft.message = error.message || String(error); redraw(); }
+    };
+  }
+
+  async function openBundleKitDraft(parts, listing) {
+    const suffix = ' · ' + parts.length + '-Item Set';
+    const title = parts[0].title.slice(0, 100 - suffix.length).trim() + suffix;
+    const photos = [...new Set(parts.map(part => part.img).filter(Boolean).map(itemImgUrl_))];
+    if (parts.every(part => part.img)) {
+      try { photos.unshift(await shopeeBundleCover(parts.map(part => part.img))); }
+      catch (_) { toast('セットの合成写真を取得できなかったため、各商品の写真を引き継ぎます', true); }
+    }
+    photos.splice(9);
+    const descExtra = 'Set contents (' + parts.length + ' items):\n' + parts.map((part, i) => (i + 1) + '. ' + part.title).join('\n');
+    const overrides = listing?.cc ? { [listing.cc]: { title, images: photos, vars: {} } } : {};
+    const familyByCountry = Object.fromEntries(REGIONS.map(region => [region.cc, region.cc === listing?.cc
+      ? llShopFamSafe(listing.shop_id) : '__skip__']));
+    const previous = listDraftState();
+    if (previous.name || previous.catImgs.length || previous.variations.length) {
+      const drafts = settings.listDrafts || (settings.listDrafts = []);
+      if (!drafts.some(draft => JSON.stringify(draft.state) === JSON.stringify(previous))) {
+        drafts.unshift({id:'d' + Date.now(), title:previous.name || '引継ぎ前の下書き', savedAt:Date.now(), state:previous});
+        drafts.length = Math.min(drafts.length, 50);
+        saveSettings();
+      }
+    }
+    lst.tab = 'composer';
+    renderListPage();
+    listApplyState({ name: title, titleOverride: title, mode: 'single', descExtra, catImgs: photos, overrides,
+      apiFamByCc: familyByCountry, apiCondition: 'USED',
+      costJpy: parts.every(part => part.cost > 0) ? parts.reduce((sum, part) => sum + part.cost, 0) : 0 });
+    listDraftDropdown();
+    listAutoSave();
+  }
+
+  async function shopeeBundleCover(images, labels) {
     const files = await Promise.all(images.map(src => fetchImgBytes(itemImgUrl_(src))));
     const photos = [];
     try {
@@ -62629,22 +62859,31 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const context = sheet.getContext('2d');
       context.fillStyle = '#fff';
       context.fillRect(0, 0, 1000, 1000);
-      context.font = 'bold 54px sans-serif';
       context.textAlign = 'center';
       context.fillStyle = '#202020';
-      context.fillText('2-ITEM SET', 500, 160);
+      context.font = 'bold 54px sans-serif';
+      context.fillText(images.length + '-ITEM SET', 500, 92);
+      const columns = images.length > 6 ? 4 : images.length > 2 ? 3 : 2;
+      const rows = Math.ceil(images.length / columns);
+      const cellWidth = 1000 / columns;
+      const cellHeight = (labels ? 740 : 855) / rows;
       photos.forEach((photo, i) => {
-        const scale = Math.min(420 / photo.width, 550 / photo.height);
+        const scale = Math.min((cellWidth - 30) / photo.width, (cellHeight - 30) / photo.height);
         const width = photo.width * scale, height = photo.height * scale;
-        context.drawImage(photo, 250 + i * 500 - width / 2, 510 - height / 2, width, height);
+        const x = (i % columns + 0.5) * cellWidth, y = 115 + (Math.floor(i / columns) + 0.5) * cellHeight;
+        context.drawImage(photo, x - width / 2, y - height / 2, width, height);
+        if (labels) {
+          context.font = 'bold 38px sans-serif';
+          context.fillText(labels[i], x, 920);
+        }
       });
-      context.font = 'bold 38px sans-serif';
-      context.fillText('GAME', 250, 880);
-      context.fillText('POKÉ BALL PLUS', 750, 880);
-      return await openapiUploadImage(sheet.toDataURL('image/jpeg', 0.9));
+      return sheet.toDataURL('image/jpeg', 0.9);
     } finally {
       photos.forEach(photo => photo.close());
     }
+  }
+  async function shopeeBundlePhoto(images) {
+    return openapiUploadImage(await shopeeBundleCover(images, ['GAME', 'POKÉ BALL PLUS']));
   }
 
   async function publishShopeeBundleSuggestion(candidate, report) {
@@ -62716,7 +62955,21 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const rows = accountTargets().flatMap(region => lst.byCc[region.cc] || []);
     const selections = lst.bundleSelections || (lst.bundleSelections = new Map());
     const suggestions = shopeeBundleSuggestions(rows, selections);
-    host.innerHTML = shopeeBundleSuggestionsHtml(suggestions);
+    host.innerHTML = '<div data-bundle-kit></div><details><summary style="cursor:pointer;font-weight:700;margin-bottom:8px">おすすめの組み合わせ</summary>'
+      + shopeeBundleSuggestionsHtml(suggestions) + '</details>';
+    const kit = host.querySelector('[data-bundle-kit]');
+    renderBundleKit(kit, rows);
+    host.querySelectorAll('.lst-bundle-kit-seed').forEach(button => button.addEventListener('click', () => {
+      const candidate = suggestions.find(value => value.key === button.dataset.key && !value.reasons.length);
+      if (!candidate) return;
+      const part = (row, model, title) => ({
+        type: 'listing', row, model, title, img: model.img || row.image || '', price: Number(model.price) || 0,
+      });
+      lst.bundleKit = { count: 2, index: 0, shop: String(candidate.row.shop_id), query: '', results: [],
+        slots: [part(candidate.row, candidate.model, candidate.model.n), part(candidate.ball.row, candidate.ball.model, 'モンスターボール Plus')] };
+      renderBundleKit(kit, rows);
+      kit.scrollIntoView({block: 'nearest'});
+    }));
     host.querySelectorAll('.lst-bundle-part').forEach(select => select.addEventListener('change', () => {
       const { field, key } = select.dataset;
       selections.set(key, { ...selections.get(key), [field]: select.value });
