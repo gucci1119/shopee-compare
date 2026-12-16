@@ -81,3 +81,20 @@ test('blocks full catalogs and ignores results excluded by current filters', () 
   assert.equal(suggest([game, accessory()], new Set()).length, 0);
 });
 
+test('shows the entry point with no visible suggestions and can include other listings', () => {
+  const game = software();
+  const listings = [game, accessory()];
+  const filtered = render(suggest(listings, new Set()), true, false);
+  assert.match(filtered, /セット売りの提案/);
+  assert.match(filtered, /現在の絞り込みに候補はありません/);
+  assert.match(filtered, /id="lst-bundle-scope"[^>]*aria-pressed="false"/);
+  assert.doesNotMatch(filtered, /lst-bundle-edit/);
+
+  const expanded = render(suggest(listings, new Set(listings)), true, true);
+  assert.match(expanded, /id="lst-bundle-scope"[^>]*aria-pressed="true"/);
+  assert.equal((expanded.match(/class="[^"]*lst-bundle-edit/g) || []).length, 2);
+  const withoutFilters = render([], false, false);
+  assert.match(withoutFilters, /セット売りの提案/);
+  assert.doesNotMatch(withoutFilters, /lst-bundle-scope/);
+});
+
