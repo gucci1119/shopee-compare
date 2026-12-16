@@ -2169,7 +2169,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261216-001800';
+  const APP_BUILD = '20261216-102800';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36218,6 +36218,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-16', items: [
+      '注文ごとの利益明細で、まとめ買いの仕入れ品をSKUと商品名で照合します。照合できない在庫は注文共通欄で確認できます。'
+    ], itemsEn: [
+      'Order profit details match inventory to bundled order lines by SKU and title. Unmatched inventory is shown at the order level.'
+    ] },
     { date: '2026-12-15', items: [
       'Shopeeの月次利益とグラフで注文ごとの調整後入金を優先し、返品・配送等の損失を表示します。キャンセルでは海外発送の根拠と仕入額を照合し、補償を含む入金を一度だけ反映します。'
     ] },
@@ -69776,34 +69781,67 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   };
   const pfVisibleCols = () => pfColOrder().map(k => PF_COLS.find(c => c.k === k)).filter(c => c && !pfColPref.hidden.includes(c.k));
 
-  // まとめ買い: 在庫を各商品行へ割当（商品名/バリエーション照合 → 残りは順番）
+  // 複合版名は先に拾う。ウルトラムーンとムーン、シャイニングパールとパールは別作品。
+  const pfPokemonSeries = /\bpokemon\b|ポケットモンスター|ポケモン/;
+  const pfPokemonEditions = /ウルトラ\s*(?:サン|ムーン)|(?:ブリリアント)?ダイヤモンド|(?:シャイニング)?パール|プラチナ|ソウル\s*シルバー|ハート\s*ゴールド|(?:アルファ)?サファイア|(?:オメガ)?ルビー|ムーン|サン(?!シャイン)|シールド|ソード|\b[xy]\b/g;
+  const pfInvText = value => kwNorm(value).normalize('NFC').trim();
+  function pfPokemonKeys(value) {
+    let title = pfInvText(value);
+    // 仕入れ検索と同じ辞書でバリエーションの英語を日本版名へ変換する。
+    for (const [pattern, ja] of JP_DICT) title = title.replace(pattern, ja);
+    title = title.replace(/\b(?:diamond|pearl|platinum|sun|moon|sapphire|ruby|sword|shield)\b/g, word => ({
+      diamond: 'ダイヤモンド', pearl: 'パール', platinum: 'プラチナ', sun: 'サン', moon: 'ムーン',
+      sapphire: 'サファイア', ruby: 'ルビー', sword: 'ソード', shield: 'シールド',
+    })[word]);
+    return [...new Set((title.match(pfPokemonEditions) || []).map(edition => edition.replace(/\s/g, '')))];
+  }
+
+  // まとめ買いの紐付けはDB上では注文単位。根拠が1明細に絞れる時だけ商品行に表示する。
   function assignInv(o, invs) {
     const items = (o.items && o.items.length) ? o.items : [{}];
-    const assigned = items.map(() => []);
-    if (items.length <= 1) { assigned[0] = invs.slice(); return assigned; }
-    const rest = [];
-    invs.forEach(v => {
-      const hay = ((v.name || '') + ' ' + (v.name_supplier || '')).toLowerCase();
-      const idx = items.findIndex(it => {
-        const vari = (it.variation || '').trim().toLowerCase();
-        return vari && vari.length >= 3 && hay.includes(vari);
-      });
-      if (idx >= 0) assigned[idx].push(v); else rest.push(v);
-    });
-    // ★残りは「空いている行のうち、名前が一番近い行」へ。バリエ名は英語・在庫名は日本語なので
-    //   上のバリエ一致はまず当たらず、以前は先頭から順に詰めていた＝5点まとめ買いで行がずれていた。
-    rest.forEach(v => {
-      const hay2 = (v.name_supplier || v.name || '');
-      let best = -1, bestSc = -1;
-      items.forEach((it, i) => {
-        if (assigned[i].length) return;                       // 既に埋まった行は飛ばす
-        const sc = simPair((it.name || '') + ' ' + (it.variation || ''), hay2) || 0;
-        if (sc > bestSc) { bestSc = sc; best = i; }
-      });
-      if (best < 0) best = items.length - 1;                  // 全部埋まっていたら最後の行へ寄せる
-      assigned[best].push(v);
-    });
-    return assigned;
+    const rows = items.map(() => []);
+    const orderOnly = [];
+    if (items.length <= 1) return { rows: [invs.slice()], orderOnly };
+    if (!invs.length) return { rows, orderOnly };
+    const names = items.map(it => pfInvText(it.name || it.item_name));
+    const variations = items.map(it => pfInvText(it.variation));
+    const skus = items.map(it => pfInvText(it.sku || it.model_sku || it.item_sku));
+    const pokemonKeys = variations.map((variation, i) => pfPokemonSeries.test(names[i]) ? pfPokemonKeys(variation || names[i]) : []);
+    const indexes = items.map((_, i) => i);
+    const genericVariation = /^(?:console only|cartridge only|disc only|software only|standard|default|[a-z]+\s*only)$/;
+    const hasVariation = (title, variation) => {
+      if (variation.length < 3 || genericVariation.test(variation)) return false;
+      const index = title.indexOf(variation);
+      if (index < 0) return false;
+      const alnum = /[a-z0-9]/;
+      return !alnum.test(title.charAt(index - 1)) && !alnum.test(title.charAt(index + variation.length));
+    };
+    for (const v of invs) {
+      const sku = pfInvText(v.sku);
+      let matches = sku ? indexes.filter(i => skus[i] === sku) : [];
+      if (!matches.length) {
+        const titles = [v.name, v.name_supplier].map(pfInvText).filter(Boolean);
+        const keys = titles.filter(title => pfPokemonSeries.test(title)).flatMap(pfPokemonKeys);
+        matches = indexes.filter(i => {
+          if (pokemonKeys[i].length && keys.length) return pokemonKeys[i].some(key => keys.includes(key));
+          return titles.some(title => variations[i] ? hasVariation(title, variations[i]) : title === names[i]);
+        });
+        // 分割済みの在庫は仕入れ元のセット名が残る。分割していない混合セットは内容全体を比較する。
+        if (matches.length === 1 && keys.length && pokemonKeys[matches[0]].length &&
+            !/-\d{4,}-\d+-\d+$/.test(v.item_id || '') && keys.some(key => !pokemonKeys[matches[0]].includes(key))) {
+          matches = [];
+        }
+      }
+      if (matches.length === 1) rows[matches[0]].push(v);
+      else orderOnly.push(v);
+    }
+    return { rows, orderOnly };
+  }
+
+  function pfInventoryEntry(v) {
+    return `<div title="在庫ItemID ${esc(v.item_id)}${v.bin ? ' / 棚' + esc(v.bin) : ''}${v.name_supplier || v.name ? ' / ' + esc(v.name_supplier || v.name) : ''}">🏷${esc(v.item_id)}${v.bin ? ` <span class="smd-dim" style="font-size:9px">棚${esc(v.bin)}</span>` : ''}` +
+      `${v.proof ? ` <a href="${hrefOk(v.proof)}" target="_blank" title="仕入れ確証を開く" style="text-decoration:none">📸</a>` : ''}` +
+      `${(v.supplier || v.price != null || v.supplier_url) ? `<div style="font-size:9.5px;color:#8a7db5;line-height:1.35">${v.supplier ? '🛒' + esc(v.supplier) : ''}${v.price != null ? ` <b>¥${Number(v.price).toLocaleString()}</b>` : ''}${v.supplier_url ? ` <a href="${hrefOk(v.supplier_url)}" target="_blank" rel="noopener" title="仕入元ページを開く" style="text-decoration:none">🔗</a>` : ''}</div>` : ''}</div>`;
   }
 
   // 配送状態の日本語チップ（Delivered=バイヤー到着済み）
@@ -70325,7 +70363,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       items.forEach((it, idx) => {
         shown++;
         const first = idx === 0;
-        const rowInvs = invAssign[idx] || [];
+        const rowInvs = invAssign.rows[idx];
         const rowCost = rowInvs.filter(v => v.price != null).reduce((s, v) => s + v.price, 0);
         const rs = n > 1 ? ` rowspan="${n}"` : '';
         const CELL = {
@@ -70391,14 +70429,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           qty: () => `<td style="padding-left:4px;padding-right:4px;text-align:center">${(it.qty || 0) >= 2
             ? `<span style="display:inline-block;background:#ee4d2d;color:#fff;border-radius:8px;padding:1px 5px;font-size:12px;font-weight:700;white-space:nowrap" title="複数個購入">×${it.qty}</span>`
             : (it.qty || '')}</td>`,
-          inv: () => `<td style="font-size:10.5px;color:#7a6ba7">${rowInvs.length ? rowInvs.map(v =>
-            `<div title="在庫ItemID ${esc(v.item_id)}${v.bin ? ' / 棚' + esc(v.bin) : ''}">🏷${esc(v.item_id)}${v.bin ? ` <span class="smd-dim" style="font-size:9px">棚${esc(v.bin)}</span>` : ''}` +
-            `${v.proof ? ` <a href="${hrefOk(v.proof)}" target="_blank" title="仕入れ確証を開く" style="text-decoration:none">📸</a>` : ''}` +
-            `${(v.supplier || v.price != null || v.supplier_url) ? `<div style="font-size:9.5px;color:#8a7db5;line-height:1.35">${v.supplier ? '🛒' + esc(v.supplier) : ''}${v.price != null ? ` <b>¥${Number(v.price).toLocaleString()}</b>` : ''}${v.supplier_url ? ` <a href="${hrefOk(v.supplier_url)}" target="_blank" rel="noopener" title="仕入元ページを開く" style="text-decoration:none">🔗</a>` : ''}</div>` : ''}` +
-            `</div>`).join('') : (function () {
+          inv: () => `<td style="font-size:10.5px;color:#7a6ba7">${rowInvs.map(pfInventoryEntry).join('')}${first && invAssign.orderOnly.length
+            ? `<details open style="margin-top:4px;color:#a85c0b"><summary>${i18nOn() ? 'Order-level inventory (unmatched)' : '注文共通（明細未照合）'} ${invAssign.orderOnly.length}</summary>${invAssign.orderOnly.map(pfInventoryEntry).join('')}</details>`
+            : ''}${!rowInvs.length ? (function () {
               // 📗計算表の値は注文単位なので1行目だけ。在庫候補ボタンは【商品行ごと】に出す
               //   （まとめ買い注文は1点ずつ別の在庫を充てるため。以前は1行目にしか出ていなかった）
-              const sh = first ? pfSheet(o) : null;
+              const sh = first && !invAssign.orderOnly.length ? pfSheet(o) : null;
               if (sh && (Number(sh.cost) > 0 || (sh.stock_no && sh.stock_no.length) || sh.supplier)) {
                 // ★在庫Noは1行1件で出す（横に繋げると何個あるのか読み取れない）。
                 //   各行には在庫台帳から引いた「その1点の仕入額」を、末尾に合計を出す。
@@ -70421,7 +70457,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               // ★在庫Noが空＝粗利が出せない行。ここから候補を出して1クリックで紐付けられるようにする。
               return '<span class="smd-dim" style="font-size:10px" title="在庫紐付け・利益計算表の取込ともに未反映">—</span>'
                 + `<br><button class="pf-invsug" data-sn="${av(o.sn)}" data-cc="${av(o.cc)}" data-nm="${av(it.name || it.item_name || '')}" data-var="${av(it.variation || '')}" style="margin-top:3px;font-size:9.5px;padding:2px 7px;border:1px solid #cbbdf0;background:#faf8ff;color:#7a6ba7;border-radius:6px;cursor:pointer" title="この商品に充てられそうな在庫を、商品名の似具合と仕入日から探します">🔎 在庫候補</button>`;
-            })()}</td>`,
+            })() : ''}</td>`,
           paypal: () => first ? `<td${rs} class="pf-paypal" style="font-size:11px">${pfPayPalCell(paypal)}</td>` : '',
           cost: () => { const scost = Number((pfSheet(o) || {}).cost) || 0; return `<td>` +
             (first ? `<input type="number" class="pf-cost" data-cc="${o.cc}" data-sn="${esc(o.sn)}" value="${manual != null ? manual : ''}"` +
