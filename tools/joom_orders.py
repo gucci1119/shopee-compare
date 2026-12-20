@@ -76,6 +76,41 @@ def read_products(store_id, access_token, *, updated_from=None, opener=None):
     return list(products.values())
 
 
+def read_front_product(store_id, sku, product_id, access_token, *, opener=None):
+    """Read the exact product for a front slot without scanning the catalog."""
+    if not isinstance(sku, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,100}", sku):
+        raise ValueError("Invalid Joom product SKU.")
+    if product_id is not None and (
+        not isinstance(product_id, str) or not re.fullmatch(r"[a-f0-9]{24}", product_id)
+    ):
+        raise ValueError("Invalid Joom product ID.")
+    field, value = ("id", product_id) if product_id else ("sku", sku)
+    request = Request(API_ORIGIN + "/api/v3/products?" + urlencode({field: value}), headers={
+        "Authorization": f"Bearer {access_token}", "Accept": "application/json",
+    })
+    try:
+        with (opener or build_opener(NoRedirects())).open(request, timeout=15) as response:
+            content = response.read(RESPONSE_LIMIT + 1)
+        if len(content) > RESPONSE_LIMIT:
+            raise JoomReadError("Joom product exceeded the size limit.")
+        envelope = json.loads(content)
+        item = envelope.get("data")
+        if envelope.get("error") or not isinstance(item, dict):
+            raise JoomReadError("Joom did not return the requested product.")
+        if item.get("storeId") != store_id or (product_id and item.get("id") != product_id):
+            raise LookupError("Joom product belongs to another store.")
+        product = _product_summary(item, store_id)
+        if sku != product["product_sku"] and not any(v["sku"] == sku for v in product["variants"]):
+            raise LookupError("Joom product SKU does not match.")
+        return product
+    except HTTPError as error:
+        if error.code == 404:
+            raise LookupError("Joom product was not found.") from None
+        raise JoomReadError(f"Joom product check failed (HTTP {error.code}).") from None
+    except (URLError, TimeoutError, OSError, AttributeError, KeyError, TypeError, ValueError):
+        raise JoomReadError("Could not verify the Joom product.") from None
+
+
 def read_product_diagnostics(store_id, access_token, *, opener=None):
     """Read product issues for the authorized store from the Merchant API."""
     if not store_id or not access_token:

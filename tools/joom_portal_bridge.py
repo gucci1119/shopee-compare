@@ -16,7 +16,7 @@ from .joom_oauth import JoomOAuthError, refresh
 from .joom_order_sync import read_order_snapshot, sync_orders
 from .joom_orders import (
     JoomLabelUnavailable, JoomReadError, read_order_for_allocation,
-    read_product_diagnostics, read_products, read_shipping_label,
+    read_front_product, read_product_diagnostics, read_products, read_shipping_label,
 )
 from .joom_order_work import JoomWorkConflict, read_dispatch_plans, read_purchases, save_dispatch_plan, save_purchase
 from .joom_traffic import read_traffic, record_traffic_error, sync_traffic
@@ -31,6 +31,7 @@ ORDER_SNAPSHOT_ROUTE = "/joom-order-snapshot"
 PRODUCT_SNAPSHOT_ROUTE = "/joom-products"
 LABEL_ROUTE = "/joom-label"
 STOCK_CHECK_ROUTE = "/joom-stock-check"
+FRONT_CHECK_ROUTE = "/joom-front-check"
 DIAGNOSTICS_ROUTE = "/joom-diagnostics"
 TRAFFIC_ROUTE = "/joom-analytics"
 READ_ROUTES = (SNAPSHOT_ROUTE, ORDER_SNAPSHOT_ROUTE, PRODUCT_SNAPSHOT_ROUTE, DIAGNOSTICS_ROUTE, TRAFFIC_ROUTE)
@@ -116,6 +117,13 @@ class StoreSnapshot:
             access_token = self._access_token()
         return read_order_for_allocation(self.store_id, data["order_id"], access_token)
 
+    def front_product(self, data):
+        if not isinstance(data, dict) or data.keys() != {"sku", "product_id"}:
+            raise ValueError("Invalid front-product check.")
+        with self.credentials_lock:
+            access_token = self._access_token()
+        return read_front_product(self.store_id, data["sku"], data["product_id"], access_token)
+
     def product_diagnostics(self):
         with self.diagnostics_lock:
             if monotonic() < self.next_diagnostics_read:
@@ -197,7 +205,7 @@ class StoreSnapshot:
 class PortalHandler(BaseHTTPRequestHandler):
     def _accept(self):
         self.route = self.path.partition("?")[0] if self.path.startswith(TRAFFIC_ROUTE + "?") else self.path
-        if self.route not in READ_ROUTES and self.route not in (LABEL_ROUTE, STOCK_CHECK_ROUTE) and self.route not in WRITE_ROUTES:
+        if self.route not in READ_ROUTES and self.route not in (LABEL_ROUTE, STOCK_CHECK_ROUTE, FRONT_CHECK_ROUTE) and self.route not in WRITE_ROUTES:
             self.send_error(404)
             return False
         if self.headers.get("Host") != f"{HOST}:{PORT}" or self.headers.get("Origin") != ORIGIN:
@@ -294,6 +302,8 @@ class PortalHandler(BaseHTTPRequestHandler):
             route = ("shipping-label", None)
         elif self.path == STOCK_CHECK_ROUTE:
             route = ("stock-check", None)
+        elif self.path == FRONT_CHECK_ROUTE:
+            route = ("front-check", None)
         if route is None:
             self._json(405, {"error": "method"})
             return
@@ -311,16 +321,19 @@ class PortalHandler(BaseHTTPRequestHandler):
                 result = store.shipping_label(data)
             elif self.path == STOCK_CHECK_ROUTE:
                 result = store.order_for_allocation(data)
+            elif self.path == FRONT_CHECK_ROUTE:
+                result = store.front_product(data)
             else:
                 result = save_record(store.database, store.store_id, data)
         except JoomLabelUnavailable:
             self._json(409, {"error": "label_unavailable"})
         except (JoomReadError, JoomOAuthError):
-            self._json(502, {"error": "stock_check" if self.path == STOCK_CHECK_ROUTE else "label_fetch"})
+            errors = {STOCK_CHECK_ROUTE: "stock_check", FRONT_CHECK_ROUTE: "front_check"}
+            self._json(502, {"error": errors.get(self.path, "label_fetch")})
         except JoomWorkConflict:
             self._json(409, {"error": "conflict"})
         except LookupError:
-            self._json(404, {"error": "order"})
+            self._json(404, {"error": "product" if self.path == FRONT_CHECK_ROUTE else "order"})
         except (TypeError, ValueError):
             self._json(400, {"error": "record"})
         except (OSError, sqlite3.Error):
