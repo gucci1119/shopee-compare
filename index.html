@@ -2221,7 +2221,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261217-031900';
+  const APP_BUILD = '20261220-145546';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36331,6 +36331,11 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-20', items: [
+      '利益明細と在庫候補から、登録済みの仕入れ元の商品ページを開けます。',
+    ], itemsEn: [
+      'Open saved supplier product pages from profit details and stock candidates.',
+    ] },
     { date: '2026-12-17', items: [
       'セット作成画面から、選択したShopee店舗に2〜10点のセットを1件公開できます。各商品の在庫と画像を確認し、作成した出品を公式APIで読み戻します。',
       'セットの出品下書きに仕入れ先のリンクと商品ごとの仕入れ目安を保存し、出品画面で確認できます。',
@@ -70973,10 +70978,18 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     return { rows, orderOnly };
   }
 
+  function pfSupplierLink(url) {
+    const href = hrefOk(String(url || '').trim());
+    if (href === '#') return '';
+    const label = i18nOn() ? 'Open supplier page' : '仕入れ元を開く';
+    return `<a class="pf-supplier-link" href="${href}" target="_blank" rel="noopener noreferrer" style="color:#563b94;text-decoration:underline;white-space:nowrap">${label} ↗</a>`;
+  }
+
   function pfInventoryEntry(v) {
+    const sourceLink = pfSupplierLink(v.supplier_url);
     return `<div title="在庫ItemID ${esc(v.item_id)}${v.bin ? ' / 棚' + esc(v.bin) : ''}${v.name_supplier || v.name ? ' / ' + esc(v.name_supplier || v.name) : ''}">🏷${esc(v.item_id)}${v.bin ? ` <span class="smd-dim" style="font-size:9px">棚${esc(v.bin)}</span>` : ''}` +
       `${v.proof ? ` <a href="${hrefOk(v.proof)}" target="_blank" title="仕入れ確証を開く" style="text-decoration:none">📸</a>` : ''}` +
-      `${(v.supplier || v.price != null || v.supplier_url) ? `<div style="font-size:9.5px;color:#8a7db5;line-height:1.35">${v.supplier ? '🛒' + esc(v.supplier) : ''}${v.price != null ? ` <b>¥${Number(v.price).toLocaleString()}</b>` : ''}${v.supplier_url ? ` <a href="${hrefOk(v.supplier_url)}" target="_blank" rel="noopener" title="仕入元ページを開く" style="text-decoration:none">🔗</a>` : ''}</div>` : ''}</div>`;
+      `${(v.supplier || v.price != null || sourceLink) ? `<div style="font-size:9.5px;color:#8a7db5;line-height:1.35">${v.supplier ? '🛒' + esc(v.supplier) : ''}${v.price != null ? ` <b>¥${Number(v.price).toLocaleString()}</b>` : ''} ${sourceLink}</div>` : ''}</div>`;
   }
 
   // 配送状態の日本語チップ（Delivered=バイヤー到着済み）
@@ -71571,24 +71584,27 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               // 📗計算表の値は注文単位なので1行目だけ。在庫候補ボタンは【商品行ごと】に出す
               //   （まとめ買い注文は1点ずつ別の在庫を充てるため。以前は1行目にしか出ていなかった）
               const sh = first && !invAssign.orderOnly.length ? pfSheet(o) : null;
-              if (sh && (Number(sh.cost) > 0 || (sh.stock_no && sh.stock_no.length) || sh.supplier)) {
+              if (sh && (Number(sh.cost) > 0 || (sh.stock_no && sh.stock_no.length) || sh.supplier || sh.supplier_url)) {
                 // ★在庫Noは1行1件で出す（横に繋げると何個あるのか読み取れない）。
                 //   各行には在庫台帳から引いた「その1点の仕入額」を、末尾に合計を出す。
                 const splitCell = (v) => String(v == null ? '' : v).split(/[\n\r,、，／]+/).map(x => x.trim()).filter(Boolean);
                 const snos = (sh.stock_no || []).flatMap(splitCell);
-                const sups = splitCell(sh.supplier), urls = splitCell(sh.supplier_url);
+                const sups = splitCell(sh.supplier);
+                const urls = String(sh.supplier_url || '').split(/[\n\r、，／]+|,(?=\s*https?:\/\/)/i).map(url => url.trim()).filter(Boolean);
                 const each = snos.map((no, ix) => { const r = (pf.invById && pf.invById.get(String(no))) || null;
                   const py = r && r.price != null ? Number(r.price) : null;
                   return { no, py, nm: r ? (r.name_supplier || r.name || '') : '',
                     sup: (r && r.supplier) || sups[ix] || (sups.length === 1 ? sups[0] : ''),
-                    url: (r && r.supplier_url) || urls[ix] || '' }; });
+                    url: (r && r.supplier_url) || (urls.length === snos.length ? urls[ix] : '') || '' }; });
                 const known = each.filter(x => x.py != null);
                 const sumEach = known.reduce((t, x) => t + x.py, 0);
-                const listHtml = each.map(x => `<div title="${esc(x.nm || ('在庫No ' + x.no))}" style="white-space:nowrap;line-height:1.5">🏷${esc(x.no)}${x.py != null ? ` <b style="color:#7a6ba7">¥${x.py.toLocaleString()}</b>` : ''}${x.sup ? `<span class="smd-dim" style="font-size:9px"> ${esc(x.sup)}</span>` : ''}${x.url ? ` <a href="${hrefOk(x.url)}" target="_blank" rel="noopener" title="仕入元ページ" style="text-decoration:none">🔗</a>` : ''}</div>`).join('');
+                const listHtml = each.map(x => `<div title="${esc(x.nm || ('在庫No ' + x.no))}" style="line-height:1.5">🏷${esc(x.no)}${x.py != null ? ` <b style="color:#7a6ba7">¥${x.py.toLocaleString()}</b>` : ''}${x.sup ? `<span class="smd-dim" style="font-size:9px"> ${esc(x.sup)}</span>` : ''} ${pfSupplierLink(x.url)}</div>`).join('');
+                const linkedUrls = new Set(each.map(x => String(x.url).trim()));
+                const orderLinks = [...new Set(urls)].filter(url => !linkedUrls.has(url)).map(pfSupplierLink).filter(Boolean).join(' ');
                 const sumHtml = snos.length > 1
                   ? `<div style="border-top:1px dashed #d5cdf0;margin-top:2px;padding-top:2px;font-size:10px" title="${known.length < snos.length ? '台帳に金額がある分だけの合計です' : '在庫台帳の合計'}">合計 <b style="color:#7a6ba7">${known.length ? '¥' + sumEach.toLocaleString() : '—'}</b>${(known.length && Number(sh.cost) > 0 && sumEach !== Number(sh.cost)) ? `<span class="smd-dim" style="font-size:9px"> ／📗表 ¥${Number(sh.cost).toLocaleString()}</span>` : ''}${known.length < snos.length ? `<span class="smd-dim" style="font-size:9px"> (${snos.length - known.length}件は金額不明)</span>` : ''}</div>`
                   : '';
-                return `<div title="📗利益計算表(スプシ)より取込">${listHtml}${sumHtml}${sh.proof ? ` <a href="${hrefOk(sh.proof)}" target="_blank" rel="noopener" title="仕入れ確証" style="text-decoration:none">📸</a>` : ''}${(snos.length <= 1 && (sh.supplier || Number(sh.cost) > 0 || sh.supplier_url)) ? `<div style="font-size:9.5px;color:#8a7db5;line-height:1.35">${sh.supplier ? '🛒' + esc(splitCell(sh.supplier)[0] || sh.supplier) : ''}${Number(sh.cost) > 0 ? ` <b>¥${Number(sh.cost).toLocaleString()}</b>` : ''}${sh.supplier_url ? ` <a href="${hrefOk(sh.supplier_url)}" target="_blank" rel="noopener" title="仕入元ページ" style="text-decoration:none">🔗</a>` : ''}</div>` : ''}<div class="smd-dim" style="font-size:8px">📗計算表</div></div>`;
+                return `<div title="📗利益計算表(スプシ)より取込">${listHtml}${sumHtml}${sh.proof ? ` <a href="${hrefOk(sh.proof)}" target="_blank" rel="noopener" title="仕入れ確証" style="text-decoration:none">📸</a>` : ''}${(snos.length <= 1 && (sh.supplier || Number(sh.cost) > 0)) ? `<div style="font-size:9.5px;color:#8a7db5;line-height:1.35">${sh.supplier ? '🛒' + esc(sups[0] || sh.supplier) : ''}${Number(sh.cost) > 0 ? ` <b>¥${Number(sh.cost).toLocaleString()}</b>` : ''}</div>` : ''}${orderLinks ? `<div>${orderLinks}</div>` : ''}<div class="smd-dim" style="font-size:8px">📗計算表</div></div>`;
               }
               // ★在庫Noが空＝粗利が出せない行。ここから候補を出して1クリックで紐付けられるようにする。
               return '<span class="smd-dim" style="font-size:10px" title="在庫紐付け・利益計算表の取込ともに未反映">—</span>'
@@ -71748,6 +71764,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
                 <span style="flex:1;min-width:0">
                   <span style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${av(x.iname)}">${esc(x.iname)}</span>
                   <span class="smd-dim" style="font-size:10px">${x.vHw ? '<b style="color:#7b52c4">' + esc(x.vHw) + '</b> / ' : ''}🏷${esc(x.v.item_id)}${x.v.bin ? ' / 棚' + esc(x.v.bin) : ''}${x.v.price != null ? ' / ¥' + Number(x.v.price).toLocaleString() : ''}${x.pd ? ' / 仕入' + esc(x.pd) : ''}</span>
+                  ${x.v.supplier_url ? `<div style="font-size:10px">${pfSupplierLink(x.v.supplier_url)}</div>` : ''}
                 </span>
                 ${showPct ? `<b style="flex:none;color:${col(x.sc)}">${Math.round(x.sc * 100)}%</b>` : ''}
                 <button class="pf-invpick" data-id="${esc(x.v.item_id)}" data-sn="${av(sn)}" data-nm="${av(x.iname)}" style="flex:none;font-size:10px;padding:3px 9px;border:1px solid #7b52c4;background:#fff;color:#7b52c4;border-radius:6px;cursor:pointer;font-weight:700">充てる</button>
