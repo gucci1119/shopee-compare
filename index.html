@@ -2522,7 +2522,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261221-003906';
+  const APP_BUILD = '20261221-004732';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36781,6 +36781,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-21', items: [
+      'フロント管理は同じJAN・品番の公式ストア画像と、Joomの同一SKUの登録明細画像も表示できます。公式カタログ画像から参照元を開けます。',
       '「Shopee各国」に各国のトップ・Seller Center・自分の販売ページを並べました。',
       '「今日」から発送の要対応・入庫待ちに直接移動できます。手動ToDoの操作を揃え、期限超過と今日期限を一覧に表示し、昨日の完了と完了履歴を確認できます。Joomでも「今日」と手動ToDoを利用できます。',
       '狭い画面の左メニューからも「▸」でサブメニューを開けます。注文・在庫の表示を移動前に選び、選択した一覧を最初に表示します。',
@@ -58647,10 +58648,21 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (/^[a-z]{2}-[a-z0-9-]{12,80}$/i.test(source)) return itemImgUrl_(source);
     try {
       const url = new URL(source);
-      if (url.protocol === 'https:' && !url.username && !url.password && !url.port
-        && /^(static\.mercdn\.net|assets\.mercari-shops-static\.com|m\.media-amazon\.com|image\.yodobashi\.com|img14\.shop-pro\.jp|down-[a-z]+\.img\.susercontent\.com)$/i.test(url.hostname)) return url.href;
+      if (url.protocol !== 'https:' || url.username || url.password || url.port) return '';
+      if (url.hostname === 'img.joomcdn.net' && /^\/[a-f0-9]+_(?:\d+_\d+|original)\.jpeg$/i.test(url.pathname)) return url.href;
+      if (/^(static\.mercdn\.net|assets\.mercari-shops-static\.com|m\.media-amazon\.com|image\.yodobashi\.com|img14\.shop-pro\.jp|down-[a-z]+\.img\.susercontent\.com)$/i.test(url.hostname)) return url.href;
     } catch (_) {}
     return '';
+  }
+
+  function frontManufacturerPhoto(row) {
+    const ref = row.manufacturerCatalog;
+    const part = /^JAN_4950344(\d{5})\d$/.exec(row.sku || '')?.[1];
+    if (!part || row.condition !== 'NEW' || ref?.sku !== row.sku) return null;
+    const base = 'https://tamiyashop.jp/';
+    const href = base+'shop/g/g'+part+'/';
+    const image = base+'img/goods/L/'+part+'.jpg';
+    return ref.href === href && ref.image === image ? {image,href,kind:'maker'} : null;
   }
 
   function frontShopeeDraftKey({shopId, sku}) {
@@ -59473,18 +59485,21 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const stageLabel = assigned ? t('フロント枠に登録中','Assigned to a front slot') : t('未出品候補','New listing candidate');
       const source = paFrontProposalUrl(row.url);
       const ownPhoto = frontProposalImage(row.listing?.image || info.image);
-      const catalogReference = ownPhoto ? null : row.catalogPhoto;
+      const catalogReference = ownPhoto ? null : (row.catalogPhoto || frontManufacturerPhoto(row));
       const photo = ownPhoto || catalogReference?.image || '';
       const imageKind = ownPhoto ? (row.listing?.imageKind || (row.listing?.modelId || row.variant ? 'model' : 'cover'))
-        : catalogReference ? 'reference' : 'missing';
+        : catalogReference?.kind === 'maker' ? 'maker' : catalogReference ? 'reference' : 'missing';
       const caption = {model:t('カタログ明細画像','Catalog variation photo'),cover:t('出品の表紙','Listing cover'),
         reference:catalogReference?.kind === 'model' ? t('他店の明細画像','Other shop variation') : t('他店の出品表紙','Other shop cover'),
-        missing:t('画像未確認','No confirmed image')}[imageKind];
+        maker:t('公式カタログ','Official catalog'),missing:t('画像未確認','No confirmed image')}[imageKind];
       const accountLabel = catalogReference && (state.accounts || []).find(a=>String(a.shop_id)===catalogReference.shopId)?.label;
-      const photoTitle = catalogReference ? [caption,accountLabel || catalogReference.cc].filter(Boolean).join(' · ') : caption;
+      const photoTitle = imageKind === 'maker' ? t('タミヤ公式ストアのカタログ','Tamiya official store catalog')
+        : catalogReference ? [caption,accountLabel || catalogReference.cc].filter(Boolean).join(' · ') : caption;
+      const photoLabel = imageKind === 'maker'
+        ? '<a href="'+av(catalogReference.href)+'" target="_blank" rel="noopener noreferrer">'+esc(caption)+' ↗</a>' : esc(caption);
       const preview = `<div class="front-thumb-box" data-front-photo="${imageKind}" title="${av(photoTitle)}"><span class="front-thumbnail">${photo ?
         `<img data-front-thumb src="${av(photo)}" alt="${av(row.name)}" loading="lazy" referrerpolicy="no-referrer">` : t('画像なし','No photo')}</span>
-        <div class="front-photo-caption smd-dim">${caption}</div></div>`;
+        <div class="front-photo-caption smd-dim">${photoLabel}</div></div>`;
       const action = info.href ? `<a class="smd-btn" target="_blank" rel="noopener noreferrer" href="${av(info.href)}" title="${av(info.action || t('既存出品を開く','Open existing listing'))}">${layout === 'tiles' ? t('出品を開く','Open') : (info.action || t('既存出品を開く','Open existing listing'))} ↗</a>`
         : info.draftIndex != null ? `<button class="smd-btn" type="button" data-front-draft="${info.draftIndex}">${info.action || (layout === 'tiles' || row.shop === 'Joom' ? t('下書き','Draft') : t('Shopee下書きを作る','Create Shopee draft'))}</button>` : '';
       const select = slotPick && row.sku && (row.listing?.id || row.shop === 'Joom')
