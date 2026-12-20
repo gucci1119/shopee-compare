@@ -488,6 +488,11 @@
 
   .front-tile dt { color:var(--smd-muted,#586473); font-size:10px; white-space:nowrap; }
   .front-tile dd { margin:1px 0 0; font-size:11.5px; }
+  .front-tile dd [data-current-profit] { font-size:10px; white-space:nowrap; }
+  #front-price-dialog { width:min(480px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); box-sizing:border-box; }
+  .front-price-target { display:grid; gap:5px; margin:10px 0; font-size:13px; }
+  .front-price-target input { width:100px; max-width:100%; }
+  .front-price-target p { margin:0; }
   .front-tile dd .smd-dim { font-size:10px; white-space:nowrap; }
   .front-tile dd a { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .front-tile .front-action { display:flex; flex-wrap:wrap; gap:3px; margin:0; }
@@ -2535,7 +2540,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261221-011345';
+  const APP_BUILD = '20261221-013806';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36794,6 +36799,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-21', items: [
+      'フロント管理に、枠・過去の明細指定・SKU指定・トレカのフロント用出品を表示します。現在の販売価格と提案価格で利益帯を切り替え、目標利益から価格を計算できます。',
       'フロント管理で、対象のShopee店舗の直近30日の注文件数を商品ごとに表示します。「回転優先」で利益帯をまとめ、多い順に並べられます。',
       'フロント管理の一覧・タイルを見込み利益の金額帯で区切り、帯の昇順・降順を切り替えられるようにしました。 仕入れ先のまとめ売りは「仕入れセット」と表示します。',
       'フロント管理は同じJAN・品番の公式ストア画像と、Joomの同一SKUの登録明細画像も表示できます。公式カタログ画像から参照元を開けます。',
@@ -58395,13 +58401,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const to = Number(PA.edit[e.key] ?? e.sug);
     return to > 0 && Math.abs(to - e.price) > 1e-9 ? { e, from0: e.price, to } : null;
   }
+  const paPriceSpreadLimit = cc => (cc === 'BR' ? 4 : 5) * 0.98;
+
   function paPriceWidth(changes, modelPrices) {
     const proposed = new Map(modelPrices.map(m => [String(m.id), Number(m.p)]));
     for (const { e, to } of changes) proposed.set(String(e.model_id), to);
     const prices = [...proposed.values()].filter(p => p > 0);
     if (prices.length < 2) return null;
     const min = Math.min(...prices), max = Math.max(...prices);
-    const cap = (changes[0].e.cc === 'BR' ? 4 : 5) * 0.98;
+    const cap = paPriceSpreadLimit(changes[0].e.cc);
     return { min, max, cap, over: max > min * cap };
   }
   function paBatchPriceWidths(changes, freshPrices) {
@@ -58564,11 +58572,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px;border:1px solid #e3e6ea;border-radius:6px">
           ${single ? '' : `<input class="pa-lock-chk" type="checkbox" aria-label="${name}"${selected.has(e.key) ? ' checked' : ''}>`}
           <span style="flex:1 1 190px;min-width:0;overflow-wrap:anywhere"><b>${esc(e.cc)} · ${name}</b><br><small>${T('現在', 'Current')} ${esc(paLoc(e.cc, e.price))}${before?.pending ? ' · ' + T('反映待ち', 'Pending') : ''}</small></span>
-          <label style="font-size:12px">${T('指定価格', 'Locked price')} ${esc(regionByCc(e.cc)?.cur || '')}
+          <label style="font-size:12px">${options.frontPricing ? T('変更後の出品価格','New listing price') : T('指定価格','Locked price')} ${esc(regionByCc(e.cc)?.cur || '')}
             <input class="li pa-lock-price" type="text" inputmode="decimal" value="${esc(String(value))}" style="width:88px;text-align:right"></label>
         </div>`;
       }).join('')}</div>
-      ${options.estimate ? '<p data-live-estimate></p>' : ''}
+      ${options.frontPricing ? frontPricePreviewHtml(options.frontPricing,entries[0].e.price,'data-live-estimate') : ''}
       <p class="pa-lock-status" role="status" style="white-space:pre-wrap;max-height:25vh;overflow:auto;margin:10px 0"></p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
         <button class="smd-btn" type="button" data-lock-close>${T('閉じる', 'Close')}</button>
@@ -58578,15 +58586,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const form = dialog.querySelector('form');
     const status = dialog.querySelector('.pa-lock-status');
     const formRows = [...dialog.querySelectorAll('.pa-lock-price')];
-    if (options.estimate) {
-      const preview = dialog.querySelector('[data-live-estimate]');
-      const renderEstimate = () => {
-        const profit = options.estimate(parseFrontPrice(formRows[0].value));
-        preview.textContent = T('経費込みの利益見込み','Est. profit after expenses') + ' ' + (Number.isFinite(profit) ? '¥' + profit.toLocaleString() : '—');
-      };
-      formRows[0].addEventListener('input',renderEstimate);
-      renderEstimate();
-    }
+    if (options.frontPricing) bindFrontPricePreview(form,formRows[0],options.frontPricing);
     let changed = false;
     const close = () => {
       dialog.close();
@@ -58831,6 +58831,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
 
   function frontProposalPublicInfo(row, index, draft) {
     if (!row.key) return {label: paLockText('商品未確定', 'Product pending')};
+    if (row.lookup === 'unverified-front') return {label:paLockText('設定あり・出品未確認','Configured, listing unconfirmed')};
     const {listing,lookup} = row;
     if (draft && Number(listing?.status) !== 1 && listing?.status !== 'NORMAL') {
       const view = frontShopeeDraftView(row, draft);
@@ -58991,7 +58992,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           skuVerifiedBlank:Boolean(pinned && row.listing.skuVerifiedBlank && model && !model.sku)}];
       });
       const listing = hits.find(x=>x.id === row.listing?.id && Number(x.status) === 1) || hits.find(x=>Number(x.status)===1) || hits[0];
-      return {...row,listing,lookup:listing ? 'listed' : (listings.length === 100 || row.listing ? 'unknown' : row.lookup)};
+      return {...row,listing,priorListing:row.listing,lookup:listing ? 'listed' : (listings.length === 100 || row.listing ? 'unknown' : row.lookup)};
     });
     return {...data,rows:frontMatchCatalogPhotos(updated,listings)};
   }
@@ -59094,6 +59095,106 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     return [...targets.values()];
   }
+  function frontConfiguredRows(settingsValue, proposals, listings, mode, catalogReady) {
+    const value = settingsValue || {};
+    const flags = new Map(Object.entries(value.keys || {}).filter(([key,mark])=>mark && /^[A-Z]{2}\|\d+\|\d+$/.test(key)));
+    const skuMarks = new Set(Object.keys(value.skus || {}).filter(sku=>value.skus[sku] && paSkuKey(sku)));
+    const missingSkus = new Set(skuMarks);
+    const slots = new Map(Object.entries(value.slots || {}).flatMap(([scope,group])=>
+      Object.values(group.items || {}).filter(entry=>entry?.itemId)
+        .map(entry=>[scope + ':' + entry.itemId + ':' + (entry.modelId || '0'),{scope,entry}])));
+    const byProposal = new Map(proposals.filter(row=>row.key).map(row=>[row.key,row]));
+    const byListing = new Map(proposals.flatMap(row=>{
+      const listing = row.listing || row.priorListing;
+      return listing?.id ? [[(row.shop === 'Joom' ? 'joom' : row.cc+':'+row.shopId)+':'+listing.id+':'+(listing.modelId || '0'),row]] : [];
+    }));
+    const used = new Set(), configured = [];
+    const add = (row, proposal) => {
+      if (proposal) used.add(proposal.key);
+      configured.push({...row,configured:true});
+    };
+    const accountByShop = new Map((state.accounts || []).map(acct=>[String(acct.shop_id),acct]));
+    const byItem = new Map();
+    for (const listing of mode === 'joom' ? [] : listings) {
+      const id = String(listing.item_id), cc = listing.cc, shopId = String(listing.shop_id || '');
+      byItem.set(cc+'|'+id,listing);
+      const models = (listing.models || []).filter(model=>model?.id && !model.ghost);
+      for (const model of models.length ? models : [null]) {
+        const modelId = String(model?.id || '0');
+        const identity = cc+':'+shopId+':'+id+':'+modelId;
+        const flagKey = cc+'|'+id+'|'+modelId;
+        const sku = String(model ? model.sku || '' : listing.parent_sku || '');
+        const matchedSku = paSkuKey(model ? sku : '');
+        missingSkus.delete(matchedSku);
+        const marked = flags.get(flagKey);
+        const registered = slots.get(identity);
+        const on = frontSlotFlag(value,cc,shopId,id,modelId,sku) ?? Boolean(marked || skuMarks.has(matchedSku));
+        flags.delete(flagKey);
+        slots.delete(identity);
+        if (!registered && !on && !PA_FRONT_PSKU.test(listing.parent_sku || '')) continue;
+        const original = byListing.get(identity) || byProposal.get(registered?.entry.proposal);
+        const price = Number(model ? model.price : listing.price_min) || null;
+        const originalCost = /仕入れの根拠\s*[¥￥]\s*([\d,]+)/.exec(String(marked?.why || ''));
+        const cost = Number(originalCost?.[1].replaceAll(',','')) || null;
+        const shop = original?.shop || famNoOfAcct(accountByShop.get(shopId)) || 0;
+        const name = [listing.name || id,model?.n].filter(Boolean).join(' · ');
+        add({...original,key:original?.key || 'front-live:'+identity,
+          name:original?.name || name,cc,shop,shopId,sku:original?.sku || sku,variant:model?.n || '',
+          cost:original?.cost ?? cost,weight:original?.weight || Math.round(Number(listing.weight)*1000),
+          costAtRegistration:!original?.cost && cost > 0,lookup:'listed',inSlot:!!registered,
+          listing:{id,modelId:model ? modelId : undefined,modelName:model?.n,skuVerifiedBlank:Boolean(model && !model.sku),
+            status:listing.status,price,stock:model ? model.stock : listing.stock,
+            image:model ? model.img : listing.image,imageKind:model ? 'model' : 'cover'}},original);
+      }
+    }
+    const unresolved = [];
+    for (const {scope,entry} of slots.values()) {
+      if (mode === 'joom' && scope !== 'joom') continue;
+      const original = byProposal.get(entry.proposal) || byListing.get(scope+':'+entry.itemId+':'+(entry.modelId || '0'));
+      const [cc,shopId] = scope.split(':');
+      const joom = scope === 'joom';
+      if (original) add({...original,inSlot:true},original);
+      else if (joom) add({key:'front-live:joom:'+entry.itemId,name:entry.name || entry.sku || entry.itemId,cc:'各国',shop:'Joom',sku:entry.sku,
+        listing:{id:entry.itemId,status:'unknown'},lookup:'listed',inSlot:true});
+      else unresolved.push({key:'front-missing:'+scope+':'+entry.itemId+':'+entry.modelId,cc,shopId,
+        shop:famNoOfAcct(accountByShop.get(shopId)) || 0,name:entry.name || entry.sku || entry.itemId,itemId:String(entry.itemId),modelId:String(entry.modelId || '0')});
+    }
+    if (catalogReady && mode !== 'joom') for (const [key,mark] of flags) {
+      const [cc,itemId,modelId] = key.split('|');
+      if (unresolved.some(row=>row.cc===cc && row.itemId===itemId && row.modelId===modelId)) continue;
+      const shopId = String(byItem.get(cc+'|'+itemId)?.shop_id || mark.shopId || mark.shop_id || '');
+      unresolved.push({key:'front-missing:'+key,cc,shopId,shop:famNoOfAcct(accountByShop.get(shopId)) || 0,
+        name:[mark.name,mark.vari].filter(Boolean).join(' · ') || itemId,itemId,modelId});
+    }
+    if (catalogReady && mode !== 'joom') for (const sku of missingSkus) {
+      unresolved.push({key:'front-missing:sku:'+sku,cc:'',shop:0,name:sku});
+    }
+    unresolved.forEach(row=>add({...row,lookup:'unverified-front'}));
+    return {configured,used};
+  }
+
+  async function readFrontConfiguredCatalog(value) {
+    const ids = [...new Set([...Object.keys(value.keys || {}).map(key=>key.split('|')[1]),
+      ...Object.entries(value.slots || {}).filter(([scope])=>scope!=='joom').flatMap(([,group])=>Object.values(group.items || {}).map(entry=>entry?.itemId))]
+      .filter(id=>/^\d+$/.test(id || '')))];
+    const skus = [...new Set(Object.keys(value.skus || {}).filter(sku=>value.skus[sku] && /^[A-Z0-9_-]{1,75}$/i.test(sku) && paSkuKey(sku))
+      .flatMap(sku=>[sku,sku.toLowerCase()]))];
+    const terms = [
+      ...(ids.length ? ['item_id.in.('+ids.join(',')+')'] : []),
+      ...skus.map(sku=>'models.cs.'+JSON.stringify([{sku}])),
+      'parent_sku.ilike.POKECA_FRONT_*','parent_sku.ilike.OPCG_FRONT_*'
+    ];
+    const all = [];
+    const limit = 100;
+    for (let offset=0;;offset+=limit) {
+      const query = new URLSearchParams({select:'cc,shop_id,item_id,name,status,stock,weight,parent_sku,models,image,price_min',
+        or:'('+terms.join(',')+')',order:'cc.asc,item_id.asc',limit,offset});
+      const rows = await sbGet('listings',query.toString(),{allAccounts:true,maxBytes:800000,signal:AbortSignal.timeout(10000)});
+      all.push(...rows);
+      if (rows.length < limit) return all;
+    }
+  }
+
   function frontSlotEntryHtml(value, target, proposals) {
     const t = paLockText;
     if (!target) return '';
@@ -59205,10 +59306,121 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     return NaN;
   }
 
-  function frontProposalPriceDialog(row, settingsValue, onSave) {
+  function frontProfitAtCost(row, price, history, useHistory) {
+    const model = useHistory && history && row.shop !== 'Joom' ? {...row,cost:history.median} : row;
+    const estimate = frontProfitAt(model,price);
+    if (!useHistory || row.shop !== 'Joom') return !useHistory || history ? estimate : null;
+    return Number.isFinite(estimate) && history ? estimate + row.cost - history.median : null;
+  }
+
+  function frontPricing(row, history, siblings = []) {
+    const t = paLockText, useHistory = frontProposalDisplaySettings.costBasis === 'history';
+    const unit = row.shop === 'Joom' ? 0.01 : row.cc === 'BR' ? 0.5 : regionByCc(row.cc)?.priceUnit || 1;
+    const spread = paPriceSpreadLimit(row.cc);
+    const min = siblings.length ? Math.max(...siblings) / spread : unit;
+    const max = Math.min(PRICE_CEIL[row.cc] || Infinity,siblings.length ? Math.min(...siblings)*spread : Infinity);
+    const cost = useHistory ? history?.median : row.cost;
+    const basis = cost > 0 ? (useHistory ? t('実績原価','Past purchase cost')
+      : row.costAtRegistration ? t('登録時の原価','Cost at registration') : t('仕入れ原価','Sourcing cost')) + ' ' + paYen(cost)
+      : t('原価未確認','Cost unconfirmed');
+    const inputs = row.shop === 'Joom' ? [] : [
+      ...(!(cost > 0) ? [['cost',t('仕入れ原価（円）','Sourcing cost (JPY)')]] : []),
+      ...(!(row.weight > 0) ? [['weight',t('梱包後の重量（g）','Packed weight (g)')]] : [])
+    ];
+    const entered = {};
+    const estimate = inputs.length ? price=>frontProfitAt({...row,cost:entered.cost ?? cost,weight:entered.weight ?? row.weight},price)
+      : price=>frontProfitAtCost(row,price,history,useHistory);
+    return {unit,min,max,basis,inputs,entered,estimate};
+  }
+
+  function frontMinimumPrice(pricing, target) {
+    const {unit,min,max,estimate} = pricing;
+    if (!Number.isSafeInteger(target) || target < 0) return null;
+    const priceAt = units => Math.round(units*unit*100)/100;
+    const limit = Math.min(Math.floor(max/unit+1e-9),Math.floor(Number.MAX_SAFE_INTEGER/Math.max(1,unit*100)));
+    let low = Math.max(1,Math.ceil(min/unit-1e-9)), high = low;
+    if (low > limit || !Number.isFinite(estimate(priceAt(low)))) return null;
+    while (high < limit && estimate(priceAt(high)) < target) high = Math.min(limit,high*2);
+    if (estimate(priceAt(high)) < target) return null;
+    while (low < high) {
+      const mid = low + Math.floor((high-low)/2);
+      if (estimate(priceAt(mid)) >= target) high = mid;
+      else low = mid+1;
+    }
+    return priceAt(low);
+  }
+
+  function frontPricePreviewHtml(pricing, currentPrice, estimateAttr) {
+    const t = paLockText, known = Number.isFinite(pricing.estimate(pricing.unit));
+    const current = currentPrice > 0 ? `<p>${t('現在価格での利益見込み','Est. profit at current price')}
+      <b data-front-current-estimate="${av(currentPrice)}">${paYen(pricing.estimate(currentPrice))}</b></p>` : '';
+    return `<div class="front-price-target">
+      <p class="smd-dim">${esc(pricing.basis)}</p>
+      ${current}
+      ${pricing.inputs.map(([key,label])=>`<label>${label} <input type="number" min="1" step="1" inputmode="numeric" data-front-estimate-input="${key}"></label>`).join('')}
+      ${known || pricing.inputs.length ? `<label>${t('目標利益（円／点）','Target profit (JPY/unit)')}
+        <input name="targetProfit" type="text" inputmode="numeric" aria-describedby="front-target-status" placeholder="250" autocomplete="off"></label>`
+        : `<p class="smd-dim">${t('利益の計算に必要な原価・送料条件を確認できません。','Cost or shipping data is unavailable for the profit estimate.')}</p>`}
+      <p id="front-target-status" class="smd-err" role="status"></p>
+      <p ${estimateAttr} aria-live="polite"></p>
+    </div>`;
+  }
+
+  function bindFrontPricePreview(form, input, pricing) {
+    const t = paLockText;
+    const target = form.elements.namedItem('targetProfit');
+    const status = form.querySelector('#front-target-status');
+    const preview = form.querySelector('[data-live-estimate],[data-front-estimate]');
+    const current = form.querySelector('[data-front-current-estimate]');
+    const refresh = () => {
+      if (current) current.textContent = paYen(pricing.estimate(Number(current.dataset.frontCurrentEstimate)));
+      const profit = pricing.estimate(parseFrontPrice(input.value));
+      preview.textContent = t('変更後の利益見込み','Est. profit after change')+' '+paYen(profit);
+    };
+    const setError = error => {
+      status.textContent = error;
+      target?.setCustomValidity(error);
+    };
+    const applyTarget = () => {
+      refresh();
+      const text = target?.value.trim().normalize('NFKC');
+      if (!text) { setError(''); return; }
+      if (!Number.isFinite(pricing.estimate(pricing.unit))) {
+        setError(t('計算に必要な仕入れ原価と重量を入力してください。','Enter the sourcing cost and packed weight required for the calculation.'));
+        return;
+      }
+      const value = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(text) ? Number(text.replaceAll(',','')) : NaN;
+      if (!Number.isSafeInteger(value)) {
+        setError(t('0以上の円を入力してください。','Enter a whole amount of zero or more.'));
+        return;
+      }
+      const price = frontMinimumPrice(pricing,value);
+      if (price == null) {
+        setError(t('この出品に設定できる価格では目標利益に届きません。','The target profit cannot be reached within the listing price limits.'));
+        return;
+      }
+      setError('');
+      input.value = String(price);
+      refresh();
+    };
+    target?.addEventListener('input',applyTarget);
+    for (const field of form.querySelectorAll('[data-front-estimate-input]')) field.addEventListener('input',() => {
+      pricing.entered[field.dataset.frontEstimateInput] = field.valueAsNumber > 0 ? field.valueAsNumber : 0;
+      applyTarget();
+    });
+    input.addEventListener('input',() => {
+      if (target) target.value = '';
+      setError('');
+      refresh();
+    });
+    refresh();
+  }
+
+  function frontProposalPriceDialog(row, settingsValue, onSave, history) {
     if (document.getElementById('front-price-dialog')) return;
     const t = paLockText;
     const effective = frontPriceFor(row,settingsValue);
+    const pricing = frontPricing(row,history);
     const dialog = document.createElement('dialog');
     dialog.id = 'front-price-dialog';
     dialog.className = 'tool-card';
@@ -59217,18 +59429,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       <p><b>${esc(frontSlotLabel(row.cc,row.shop,row.shopId))}</b><br>${esc(row.name)}</p>
       <form><label>${t('提案価格','Proposed price')} ${esc(row.cur || regionByCc(row.cc)?.cur || '')}
         <input name="price" inputmode="decimal" value="${av(effective.price || '')}" size="10" required></label>
-        <p data-front-estimate></p><p class="smd-dim">${t('この商品・アカウントの提案と次に開く下書きに反映します。','Applies to this proposal and the draft for this account.')}</p>
+        ${frontPricePreviewHtml(pricing,null,'data-front-estimate')}<p class="smd-dim">${t('この商品・アカウントの提案と次に開く下書きに反映します。','Applies to this proposal and the draft for this account.')}</p>
         <p class="smd-err" role="status" data-front-price-error></p>
         <div class="front-action"><button class="smd-btn primary" type="submit">${t('提案価格を保存','Save proposed price')}</button>
         ${effective.priceRevision ? `<button class="smd-btn" type="button" data-front-price-reset>${t('元の提案価格に戻す','Reset proposed price')}</button>` : ''}
         <button class="smd-btn" type="button" data-front-price-close>${t('閉じる','Close')}</button></div></form>`;
     const form = dialog.querySelector('form');
     const input = form.elements.namedItem('price'), error = dialog.querySelector('[data-front-price-error]');
-    const estimate = dialog.querySelector('[data-front-estimate]');
-    const refresh = () => {
-      const profit = frontProfitAt(row,parseFrontPrice(input.value));
-      estimate.textContent = t('経費込みの利益見込み','Est. profit after expenses') + ' ' + (Number.isFinite(profit) ? '¥' + profit.toLocaleString() : '—');
-    };
+    bindFrontPricePreview(form,input,pricing);
     let busy = false;
     const save = async (reset = false) => {
       const price = parseFrontPrice(input.value);
@@ -59252,39 +59460,40 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       finally { busy = false; for (const control of form.elements) control.disabled = false; }
     };
     form.addEventListener('submit',event => { event.preventDefault(); void save(); });
-    input.addEventListener('input',refresh);
     dialog.querySelector('[data-front-price-close]').onclick = () => dialog.close();
     dialog.querySelector('[data-front-price-reset]')?.addEventListener('click',() => { void save(true); });
     dialog.addEventListener('cancel',event => { if (busy) event.preventDefault(); });
     dialog.addEventListener('close',() => dialog.remove(),{once:true});
     document.body.appendChild(dialog);
-    refresh();
     dialog.showModal();
   }
 
-  async function frontOpenShopeePrice(row, itemId, onClose) {
+  async function frontOpenShopeePrice(row, itemId, onClose, history) {
     const t = paLockText;
-    if (!row.sku || !/^\d+$/.test(row.shopId || '') || !/^\d+$/.test(itemId || '')) throw new Error(t('対象店舗と商品を確認できません。','Could not verify the shop and item.'));
+    if ((!row.sku && !row.listing?.skuVerifiedBlank) || !/^\d+$/.test(row.shopId || '') || !/^\d+$/.test(itemId || '')) throw new Error(t('対象店舗と商品を確認できません。','Could not verify the shop and item.'));
     const reply = await openapiGetModels(row.shopId,itemId);
     const options = (reply?.models || []).filter(model => {
       const sameModel = String(model.model_id) === row.listing?.modelId;
       if (row.listing?.modelId && !sameModel) return false;
-      if (model.sku === row.sku) return true;
+      if (row.sku && model.sku === row.sku) return true;
       return sameModel && row.listing?.skuVerifiedBlank && !model.sku && row.variant && String(model.name).trim() === row.variant;
     });
     if (String(reply?.item_id) !== String(itemId) || options.length !== 1 || !(Number(options[0].price) > 0)) {
       throw new Error(t('Shopeeで対象のSKUと明細を一意に確認できませんでした。出品ページで明細を確認してください。','Could not identify one matching variant from the Shopee SKU. Check the listing in Seller Centre.'));
     }
     const variant = options[0], modelId = Number(variant.model_id) || 0;
+    const siblings = modelId ? reply.models.filter(model=>String(model.model_id)!==String(modelId))
+      .map(model=>Number(model.price)).filter(price=>Number.isFinite(price) && price>0) : [];
+    const pricing = frontPricing(row,history,siblings);
     const e = {cc:row.cc,shop_id:row.shopId,item_id:itemId,model_id:modelId,sku:row.sku,
       name:row.name,vari:modelId ? variant.name : '',price:Number(variant.price),
       key:'front-price-' + row.shopId + '-' + itemId + '-' + modelId,
-      profitAt:price => frontProfitAt(row,price)};
+      profitAt:pricing.estimate};
     const locks = await sbGet('app_kv','select=v&k=eq.price_lock&limit=1',{allAccounts:true,maxBytes:2000000,signal:AbortSignal.timeout(10000)});
     PA.lock = locks[0]?.v?.items || {};
     paOpenPriceLock([e],new Set([e.key]),{
       label:frontSlotLabel(row.cc,row.shop,row.shopId),
-      estimate:e.profitAt,
+      frontPricing:pricing,
       beforeSave:async picks => {
         if (paLockSamePrice(picks[0].to,e.price)) return;
         const checked = await gasCall({action:'item_promotion',shop_id:row.shopId,item_id_list:itemId},20000);
@@ -59366,12 +59575,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   const FRONT_PROFIT_CUTS = [0,100,200,500,1000];
 
   function frontProposalDisplay() {
-    const defaults = {sort:'orders-desc',profitGroup:'desc',costBasis:'quote',reference:false,ranges:{},orderSortVersion:1};
+    const defaults = {sort:'orders-desc',profitGroup:'desc',profitPrice:'auto',costBasis:'quote',reference:false,ranges:{},orderSortVersion:1};
     try {
       const saved = JSON.parse(localStorage.getItem('smdFrontProposalDisplay') || '{}');
       const priorSort = !saved.orderSortVersion && ['default','profit-desc'].includes(saved.sort) ? defaults.sort : saved.sort;
       return {orderSortVersion:defaults.orderSortVersion,sort:FRONT_PROPOSAL_SORTS.includes(priorSort) ? priorSort : defaults.sort,
         profitGroup:FRONT_PROFIT_GROUPS.includes(saved.profitGroup) ? saved.profitGroup : defaults.profitGroup,
+        profitPrice:['live','proposal'].includes(saved.profitPrice) ? saved.profitPrice : defaults.profitPrice,
         costBasis:saved.costBasis === 'history' ? 'history' : 'quote',reference:saved.reference === true,
         ranges:Object.fromEntries(FRONT_NUMERIC_KEYS.filter(key=>Number.isFinite(saved.ranges?.[key])).map(key=>[key,saved.ranges[key]]))};
     } catch (_) { return defaults; }
@@ -59449,15 +59659,18 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const fx = row.shop === 'Joom' ? FRONT_USD_JPY : Number(regionByCc(row.cc)?.rateJpy);
     const price = fx > 0 && row.price > 0 ? Math.round(row.price * fx) : null;
     const expected = Number.isFinite(row.profit) ? row.profit : null;
-    const profit = display.costBasis === 'history'
+    const proposedProfit = display.costBasis === 'history'
       ? (history && row.cost > 0 && expected !== null ? expected + row.cost - history.median : null)
       : expected;
+    const liveProfit = frontProfitAtCost(row,Number(row.listing?.price),history,display.costBasis === 'history');
+    const useLivePrice = display.profitPrice === 'live' || (display.profitPrice === 'auto' && row.listing?.price > 0);
+    const profit = useLivePrice ? liveProfit : proposedProfit;
     const records = frontSalesEvidence(row).filter(sale=>sale.days>0);
     const own = records.filter(sale=>sale.sameShop).sort((a,b)=>a.days-b.days)[0];
     const reference = own || (display.reference ? records.sort((a,b)=>b.count/b.days-a.count/a.days)[0] : null);
     const zero = row.shop === 'Joom' && /Joomで直近\d+日[^。]*購入0(?:\D|$)/.test(row.evidence || '');
     const pace = turnover ? turnover.units : reference ? Math.round(reference.count * 3000 / reference.days) / 100 : zero ? 0 : null;
-    return {price,profit,pace,orders:turnover?.orders ?? null,reference:!turnover && reference && !reference.sameShop ? reference : null};
+    return {price,profit,proposedProfit,liveProfit,useLivePrice,pace,orders:turnover?.orders ?? null,reference:!turnover && reference && !reference.sameShop ? reference : null};
   }
 
   function frontMetricMatch(metrics,ranges) {
@@ -59557,7 +59770,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
 
   function paFrontProposalHtml(data, filters, slotPick, slotValue, layout) {
     const t = paLockText;
-    const allRows = Array.isArray(data?.rows) ? data.rows.slice(0, 80) : [];
+    const allRows = Array.isArray(data?.rows) ? data.rows : [];
     const {shop, country, status} = filters;
     const display = frontProposalDisplaySettings;
     const rows = allRows.map((proposal, index) => {
@@ -59565,12 +59778,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const info = frontProposalPublicInfo(row,index,data.drafts?.[frontShopeeDraftKey(row)]);
       const target = frontSlotTargetOf(row);
       const group = frontSlotGroup(slotValue,target?.id);
-      const assigned = Object.values(group.items).some(item => item.proposal === row.key);
+      const assigned = row.inSlot || Object.values(group.items).some(item => item.proposal === row.key);
       const history = data.purchaseCosts?.[row.key];
       const turnover = frontTurnover(data,row);
       return {row,index,info,assigned,history,turnover,metrics:frontRowMetrics(row,history,display,turnover)};
     }).filter(({row,info,assigned,metrics}) => (!shop || String(row.shop) === shop || (shop === 'joom' && row.shop === 'Joom'))
         && (!country || row.cc === country) && (!slotPick || frontSlotTargetOf(row)?.id === slotPick.target.id)
+        && (!filters.view || (filters.view === 'configured' ? row.configured : !row.configured))
         && (!status || ({assigned,unlisted:row.lookup === 'unlisted' && !row.listing && !info.href,draft:info.draftIndex != null,existing:info.href,ordered:metrics.orders > 0,hold:row.status === 'hold'})[status])
         && frontMetricMatch(metrics,display.ranges));
     const priority = ({row,info,assigned}) => assigned ? 0 : row.status === 'hold' ? 3 : info.draftIndex != null ? 1 : 2;
@@ -59582,8 +59796,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     };
     const money = n => typeof n === 'number' && Number.isFinite(n) ? '¥' + n.toLocaleString() : '—';
     const renderRow = ({row,index,info,assigned,history,turnover,metrics}) => {
-      const stage = assigned ? 'assigned' : row.lookup === 'unlisted' && !row.listing && !info.href ? 'candidate' : '';
-      const stageLabel = assigned ? t('フロント枠に登録中','Assigned to a front slot') : t('未出品候補','New listing candidate');
+      const stage = assigned ? 'assigned' : row.configured ? 'configured' : row.lookup === 'unlisted' && !row.listing && !info.href ? 'candidate' : '';
+      const stageLabel = assigned ? t('フロント枠に登録中','Assigned to a front slot') :
+        row.configured ? t('フロント設定済み','Configured front product') : t('未出品候補','New listing candidate');
       const source = paFrontProposalUrl(row.url);
       const ownPhoto = frontProposalImage(row.listing?.image || info.image);
       const catalogReference = ownPhoto ? null : (row.catalogPhoto || frontManufacturerPhoto(row));
@@ -59608,7 +59823,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const cc = regionByCc(row.cc)?.cc || String(row.cc || '');
       const price = typeof row.price === 'number' && Number.isFinite(row.price) && row.price > 0
         ? row.cur ? esc(String(row.cur)) + esc(row.price.toLocaleString()) : esc(paLoc(cc, row.price)) : '—';
-      const account = esc(frontSlotLabel(cc,row.shop,row.shopId));
+      const account = esc(cc ? frontSlotLabel(cc,row.shop,row.shopId) : t('共通SKU','Shared SKU'));
       const name = esc(frontAccountEvidence(row.name,row.cc));
       const evidence = esc(frontAccountEvidence(row.evidence,row.cc));
       const facts = frontCompactFacts(row,turnover);
@@ -59623,20 +59838,24 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         + (facts.previousProfit ? '<div>'+t('調査時の利益見込み','Profit estimate at review')+' ¥'+esc(facts.previousProfit)+'</div>' : '')
         + (facts.notes.length ? '<ul>'+facts.notes.map(note=>'<li>'+esc(frontAccountEvidence(note,row.cc))+'</li>').join('')+'</ul>' : '');
       const disclosure = details ? '<details class="front-conditions"><summary>'+t('販売実績・条件','Sales and sourcing details')+'</summary>'+details+'</details>' : '';
-      const badgeText = layout === 'tiles' ? (assigned ? t('枠に登録','Assigned') : t('未出品','New')) : stageLabel;
+      const badgeText = layout === 'tiles' ? (assigned ? t('枠に登録','Assigned') :
+        row.configured ? t('設定済み','Configured') : t('未出品','New')) : stageLabel;
       const badge = stage ? '<span class="front-stage" data-stage="' + stage + '" title="'+av(stageLabel)+'">' + badgeText + '</span>' : '';
       const product = `<div class="front-product">${preview}<div><b>${name}</b>${badge ? '<div>'+badge+'</div>' : ''}${summary}${disclosure}</div></div>`;
       const supplier = (source ? `<a href="${av(source)}" title="${av(row.supplier || t('仕入れ元','Supplier'))}" target="_blank" rel="noopener noreferrer">${esc(row.supplier || t('仕入れ元','Supplier'))} ↗</a>` : '—')
-        + (row.cost != null ? '<div>'+t('候補 ','Quote ')+esc(money(row.cost))+'</div>' : '')
+        + (row.cost != null ? '<div>'+(row.costAtRegistration ? t('登録時 ','At registration ') : t('候補 ','Quote '))+esc(money(row.cost))+'</div>' : '')
         + (history ? '<div class="front-history-amount" title="'+av(t('直近180日・完了した単品注文の原価中央値 '+history.n+'件','Median cost of '+history.n+' completed single-unit orders in the past 180 days')
           +' · '+money(history.min)+'–'+money(history.max))+'">'+t('実績 ','Past ')+esc(money(history.median))+' <small>('+history.n+')</small></div>'
           : data.purchaseCostState === 'ready' && row.sku ? '<div class="smd-dim front-history-amount">'+t('実績未確認','Past cost unconfirmed')+'</div>' : '');
       const livePrice = Number(row.listing?.price);
-      const hasLivePrice = row.shop !== 'Joom' && livePrice > 0;
-      const priceButton = row.key && row.sku ? `<button type="button" class="smd-btn" data-front-price="${index}" title="${t('価格を調整','Adjust price')}" aria-label="${t('価格を調整','Adjust price')}">${layout === 'tiles' ? t('価格','Price') : t('価格を調整','Adjust price')}</button>` : '';
+      const hasLivePrice = livePrice > 0;
+      const priceButton = row.lookup !== 'unverified-front' && row.key && (row.sku || row.listing?.skuVerifiedBlank) ? `<button type="button" class="smd-btn" data-front-price="${index}" title="${t('価格を調整','Adjust price')}" aria-label="${t('価格を調整','Adjust price')}">${layout === 'tiles' ? t('価格','Price') : t('価格を調整','Adjust price')}</button>` : '';
       const approxYenVisible = display.sort.startsWith('price-') || display.ranges.priceMin != null || display.ranges.priceMax != null;
-      const offer = `<b class="front-offer">${price}</b>${approxYenVisible && metrics.price != null ? '<div class="smd-dim">≈'+esc(money(metrics.price))+'</div>' : ''}${hasLivePrice ? '<div class="smd-dim">' + t('現在 ','Current ') + esc(paLoc(cc,livePrice)) + '</div>' : ''}`;
-      const profit = esc(money(metrics.profit));
+      const offer = `<b class="front-offer">${price}</b>${approxYenVisible && metrics.price != null ? '<div class="smd-dim">≈'+esc(money(metrics.price))+'</div>' : ''}${hasLivePrice ? '<div class="smd-dim">' + t('現在 ','Current ') + esc(row.shop === 'Joom' ? '$'+livePrice.toFixed(2) : paLoc(cc,livePrice)) + '</div>' : ''}`;
+      const profit = metrics.useLivePrice
+        ? `<b data-current-profit data-front-profit-value>${esc(money(metrics.liveProfit))}</b>${metrics.proposedProfit != null
+          ? `<div class="smd-dim">${t('提案','Proposed')} ${paYen(metrics.proposedProfit)}</div>` : ''}`
+        : `<span data-front-profit-value>${esc(money(metrics.profit))}</span>` + (hasLivePrice ? `<div class="smd-dim" data-current-profit>${t('現在','Current')} ${paYen(metrics.liveProfit)}</div>` : '');
       const operations = `<b>${esc(info.label)}</b><div class="front-action">${select}${action}</div>`;
       if (layout === 'tiles') return `<article class="front-tile" data-front-proposal>
         <header><span class="smd-dim front-account" title="${account}">${account}</span>${badge}</header>
@@ -59727,7 +59946,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <option value="joom">Joom</option>
         </select></label>
         <label>${t('国','Market')} <select data-front-country></select></label>
-        <label>${t('候補','Proposals')} <select data-front-status>
+        <label>${t('状態','Status')} <select data-front-status>
           <option value="">${t('すべて','All')}</option>
           <option value="assigned">${t('枠に登録中','Assigned to a slot')}</option>
           <option value="unlisted">${t('未出品候補','New listing candidates')}</option>
@@ -59735,6 +59954,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <option value="existing">${t('既存出品あり','Existing listing')}</option>
           <option value="ordered">${t('注文実績あり（30日）','Orders in the last 30 days')}</option>
           <option value="hold">${t('要確認','Check required')}</option>
+        </select></label>
+        <label title="${t('利益帯・見込み利益の並べ替え・絞り込みに使用','Used for profit bands, sorting and filters')}">${t('利益の基準','Profit basis')} <select data-front-profit-price>
+          <option value="auto">${t('出品中は現在価格','Current price when listed')}</option>
+          <option value="proposal">${t('提案価格','Proposed price')}</option>
+          <option value="live">${t('現在の出品価格','Current listing price')}</option>
         </select></label>
         <label>${t('利益帯','Profit bands')} <select data-front-profit-group>
           <option value="desc">${t('降順','High to low')}</option>
@@ -59773,7 +59997,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       </details>
       <div class="front-workspace">
         <section class="front-main">
-          <div class="front-main-heading"><h3>${t('商品候補','Product proposals')}</h3><p class="smd-dim front-metric-summary"><span data-front-count></span><span data-front-turnover-period></span><span data-front-cost-status></span></p></div>
+          <div class="front-main-heading"><h3>${t('フロント商品','Front products')}</h3>
+            <span class="smd-seg" role="group" aria-label="${t('表示する商品','Products to show')}">
+              <button type="button" data-front-view="">${t('すべて','All')}</button>
+              <button type="button" data-front-view="configured">${t('設定済み','Configured')}</button>
+              <button type="button" data-front-view="proposals">${t('未設定の候補','Unassigned proposals')}</button>
+            </span><p class="smd-dim front-metric-summary"><span data-front-count></span><span data-front-configured-status></span><span data-front-turnover-period></span><span data-front-cost-status></span></p></div>
           <div data-front-picker hidden class="front-slot-picker"></div>
           <div data-front-proposal-body></div>
         </section>
@@ -59802,6 +60031,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const metricForm = panel.querySelector('[data-front-metric-form]');
     const orderBy = panel.querySelector('[data-front-order-by]');
     const groupBy = panel.querySelector('[data-front-profit-group]');
+    const profitPriceSelect = panel.querySelector('[data-front-profit-price]');
     const turnoverButton = panel.querySelector('[data-front-turnover]');
     const metricToggle = panel.querySelector('[data-front-metric-toggle]');
     const metricStatus = metricForm.querySelector('[role=status]');
@@ -59820,6 +60050,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     };
     criteria.addEventListener('toggle',showCriteria);
     let slotValue = null, targets = [], busy = false;
+    let frontView = '', configuredCatalog = null, configuredPending = null, configuredError = false, displayRows = [];
     let layout = localStorage.getItem('smdFrontLayout') === 'tiles' ? 'tiles' : 'list';
     shop.value = mode === 'joom' ? 'joom' : frontProposalFilters.shop;
     status.value = frontProposalFilters.status;
@@ -59832,7 +60063,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     };
     showCriteria();
     const updateMetricControls = () => {
-      const {sort,profitGroup,costBasis,reference,ranges} = frontProposalDisplaySettings;
+      const {sort,profitGroup,profitPrice,costBasis,reference,ranges} = frontProposalDisplaySettings;
+      profitPriceSelect.value = profitPrice;
       orderBy.value = sort;
       groupBy.value = profitGroup;
       turnoverButton.setAttribute('aria-pressed',String(sort === 'orders-desc' && profitGroup === 'none'));
@@ -59847,15 +60079,36 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!data) return;
       const target = selectedTarget();
       const activePick = frontSlotPick && targets.some(x => x.id === frontSlotPick.target.id) ? frontSlotPick : null;
-      const available = [...new Set((data.rows || []).map(row => row.cc))].sort();
+      const proposals = data.rows || [];
+      const {configured,used} = frontConfiguredRows(slotValue,proposals,configuredCatalog || [],mode,configuredCatalog !== null);
+      const configuredByKey = new Map(configured.map(row=>[row.key,row]));
+      displayRows = activePick ? proposals : [
+        ...proposals.map(row=>configuredByKey.get(row.key) || row),
+        ...configured.filter(row=>!used.has(row.key))
+      ];
+      const available = [...new Set(displayRows.map(row => row.cc).filter(Boolean))].sort();
       if (country.dataset.optionsKey !== available.join(',')) {
         country.replaceChildren(new Option(t('すべて','All'),''), ...available.map(cc =>
           new Option(cc === '各国' ? t('Joom 配信先共通','Joom all destinations') : cc,cc)));
         country.value = available.includes(frontProposalFilters.country) ? frontProposalFilters.country : '';
         country.dataset.optionsKey = available.join(',');
       }
-      body.innerHTML = paFrontProposalHtml(data,{shop:activePick ? '' : shop.value,
-        country:activePick ? '' : country.value, status:activePick ? '' : status.value},activePick,slotValue,layout);
+      body.innerHTML = paFrontProposalHtml({...data,rows:displayRows},{shop:activePick ? '' : shop.value,
+        country:activePick ? '' : country.value,status:activePick ? '' : status.value,view:activePick ? '' : frontView},activePick,slotValue,layout);
+      const inScope = displayRows.filter(row=>(!shop.value || String(row.shop).toLowerCase() === shop.value) && (!country.value || row.cc === country.value));
+      const configuredCount = inScope.filter(row=>row.configured).length;
+      const viewCounts = {'':inScope.length,configured:configuredCount,proposals:inScope.length-configuredCount};
+      const viewLabels = {'':t('すべて','All'),configured:t('設定済み','Configured'),proposals:t('未設定の候補','Unassigned proposals')};
+      panel.querySelectorAll('[data-front-view]').forEach(button=>{
+        const key = button.dataset.frontView;
+        button.textContent = viewLabels[key] + (activePick ? '' : ' ('+viewCounts[key]+')');
+        const selected = !activePick && key === frontView;
+        button.classList.toggle('on',selected);
+        button.setAttribute('aria-pressed',String(selected));
+      });
+      panel.querySelector('[data-front-configured-status]').textContent = mode === 'joom' || frontView === 'proposals' ? '' :
+        configuredError || !slotValue ? ' · '+t('設定済み一覧を取得できませんでした。「読み直す」で再試行','Could not load configured listings. Select Refresh to retry.') :
+        configuredCatalog ? '' : ' · '+t('設定済みを読み込み中…','Loading configured listings…');
       panel.querySelectorAll('[data-front-layout]').forEach(button => {
         const selected = button.dataset.frontLayout === layout;
         button.classList.toggle('on',selected);
@@ -59886,6 +60139,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         button.disabled = !writable;
       });
     };
+    const loadConfigured = (force = false) => {
+      if (configuredPending) return configuredPending;
+      if (mode === 'joom' || !slotValue || (!force && configuredCatalog)) return Promise.resolve();
+      configuredError = false;
+      configuredPending = readFrontConfiguredCatalog(slotValue).then(rows=>{ configuredCatalog = rows; },()=>{ configuredError = true; })
+        .finally(()=>{ configuredPending = null; if (body.isConnected && !busy) render(); });
+      return configuredPending;
+    };
     const applyFilters = () => {
       Object.assign(frontProposalFilters,{shop:shop.value,country:country.value,status:status.value});
       frontSlotPick = null;
@@ -59903,6 +60164,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       metricToggle.setAttribute('aria-expanded',String(!metricForm.hidden));
     });
     orderBy.addEventListener('change',() => saveDisplay({sort:orderBy.value}));
+    profitPriceSelect.addEventListener('change',() => saveDisplay({profitPrice:profitPriceSelect.value}));
     turnoverButton.addEventListener('click',() => saveDisplay({sort:'orders-desc',profitGroup:'none'}));
     groupBy.addEventListener('change',() => {
       const profitGroup = groupBy.value;
@@ -59965,6 +60227,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const button = e.target.closest('button');
       if (!button || busy || demoOn()) return;
       if (button.matches('[data-front-refresh]')) { await refresh(true); return; }
+      if (button.hasAttribute('data-front-view')) {
+        frontView = button.dataset.frontView;
+        frontSlotPick = null;
+        render();
+        loadConfigured();
+        return;
+      }
       if (button.dataset.frontLayout) { layout = button.dataset.frontLayout; lsSet('smdFrontLayout',layout); render(); return; }
       if (button.matches('[data-front-cancel]')) { frontSlotPick = null; render(); return; }
       if (button.dataset.frontStore) {
@@ -59979,20 +60248,27 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       }
       const priceIndex = button.dataset.frontPrice;
       if (priceIndex != null) {
-        const row = paFrontProposalCache.rows[Number(priceIndex)];
+        const row = (body.contains(button) ? displayRows : paFrontProposalCache.rows)[Number(priceIndex)];
         if (!row) return;
         const receipt = paFrontProposalCache.drafts?.[frontShopeeDraftKey(row)];
         const itemId = row.shop !== 'Joom' && (row.listing?.id || (receipt?.state === 'verified' && receipt.itemId));
         if (!itemId) {
-          frontProposalPriceDialog(row,slotValue,value => { slotValue = value; render(); });
+          frontProposalPriceDialog(row,slotValue,value => { slotValue = value; render(); },paFrontProposalCache.purchaseCosts?.[row.key]);
           return;
         }
         button.disabled = true;
         try {
           await frontOpenShopeePrice(row,itemId,price => {
-            if (row.listing) row.listing.price = price;
+            const match = paFrontProposalCache.rows.find(candidate=>candidate.key===row.key);
+            if (match?.listing) match.listing.price = price;
+            const listed = configuredCatalog?.find(item=>item.cc===row.cc && String(item.shop_id)===row.shopId && String(item.item_id)===String(itemId));
+            if (listed) {
+              const model = listed.models?.find(model=>String(model.id)===row.listing?.modelId);
+              if (model) model.price = price;
+              else if (!row.listing?.modelId) listed.price_min = price;
+            }
             if (panel.isConnected) render();
-          });
+          },paFrontProposalCache.purchaseCosts?.[row.key]);
         } catch (error) { toast(error.message || String(error),true); }
         finally { button.disabled = false; }
         return;
@@ -60000,7 +60276,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const draftIndex = button.dataset.frontDraft;
       if (draftIndex != null) {
         button.disabled = true;
-        try { await openFrontProposalDraft(frontPriceFor(paFrontProposalCache.rows[Number(draftIndex)],slotValue)); }
+        try { await openFrontProposalDraft(frontPriceFor(displayRows[Number(draftIndex)],slotValue)); }
         catch (error) { toast(error.message || String(error),true); }
         finally { button.disabled = false; }
         return;
@@ -60074,7 +60350,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           : t('フロント枠を読めませんでした。','Could not read front-product slots.');
         const proposalData = paFrontProposalCache;
         const repaint = () => { if (body.isConnected && proposalData === paFrontProposalCache && !busy) render(); };
-        void loadFrontPurchaseCosts(proposalData).then(repaint).then(async () => {
+        void loadConfigured(force).then(()=>body.isConnected && proposalData===paFrontProposalCache ? loadFrontPurchaseCosts(proposalData) : null)
+          .then(repaint).then(async () => {
           if (!body.isConnected || proposalData !== paFrontProposalCache || mode === 'joom') return;
           const through = jstDate(Date.now()-86400000);
           if (!force && proposalData.turnover30?.through === through) return;
