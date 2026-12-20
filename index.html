@@ -367,6 +367,17 @@
   :is(#todo-tab,#stock-tab,#ord-filter,.buy-nav) { overflow:visible; flex-wrap:wrap; max-width:100%; }
   :root[data-theme="dark"] .portal-menu-label { color:#b7c0cc; }
   :root[data-theme="dark"] :is(.workspace-nav,#finance-nav) button[aria-current] { background:#f4aa94; color:#291b16; }
+  #shopee-links-pop { position:fixed; z-index:120; width:min(450px,calc(100vw - 16px)); overflow:auto;
+    background:var(--smd-card,#fff); border:1px solid var(--smd-line,#dce1e8); border-radius:10px; padding:8px 10px;
+    box-shadow:0 8px 28px #17203333; font-size:12px; }
+  .shop-pop-head, .shop-pop-region { display:grid; grid-template-columns:44px minmax(0,1fr) auto; align-items:start; gap:7px; }
+  .shop-pop-head { align-items:center; margin-bottom:5px; }
+  .shop-pop-head h2 { grid-column:1 / 3; margin:0; font-size:14px; }
+  .shop-pop-region { padding:5px 0; border-top:1px solid var(--smd-line,#dce1e8); }
+  .shop-pop-shops { display:grid; gap:3px; min-width:0; }
+  .shop-pop-shops a { overflow-wrap:anywhere; }
+  .shop-pop-region > a { white-space:nowrap; }
+  .shop-pop-state { margin:5px 0; }
   .todo-content { padding:10px 20px; }
   #sls-top-today:empty { display:none; }
   .todo-shortcuts { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:0 0 10px; }
@@ -2509,7 +2520,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261221-003044';
+  const APP_BUILD = '20261221-003434';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -13502,19 +13513,64 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && !document.getElementById('smd-palette')) { e.preventDefault(); openPalette(); }
   });
   { const sp = document.getElementById('smd-search-pill'); if (sp) sp.addEventListener('click', openPalette); }
-  // 🔗 各国のShopee Seller Center・販売(公開)ページへ直接飛ぶポップオーバー
-  { const sl = document.getElementById('acct-shopeelinks'); if (sl) sl.addEventListener('click', () => {
-    const ex = document.getElementById('shopee-links-pop'); if (ex) { ex.remove(); return; }
-    const FLAG = { PH: '🇵🇭', SG: '🇸🇬', MY: '🇲🇾', BR: '🇧🇷', VN: '🇻🇳', TH: '🇹🇭', TW: '🇹🇼' };
-    const pop = document.createElement('div'); pop.id = 'shopee-links-pop';
-    pop.style.cssText = 'position:fixed;z-index:120;background:var(--card,#fff);border:1px solid #ddd;border-radius:10px;box-shadow:0 8px 28px rgba(0,0,0,.22);padding:10px 12px;font-size:12px;max-width:92vw';
-    const r = sl.getBoundingClientRect(); pop.style.top = (r.bottom + 6) + 'px'; pop.style.right = Math.max(8, innerWidth - r.right) + 'px';
-    pop.innerHTML = '<div style="font-weight:700;margin-bottom:6px">🔗 Shopee各国へ直接飛ぶ</div><table style="border-collapse:collapse"><tr style="color:#888;font-size:10.5px"><th style="text-align:left;padding:2px 8px">国</th><th style="text-align:left;padding:2px 8px">Seller Center</th><th style="text-align:left;padding:2px 8px">販売ページ</th></tr>' +
-      REGIONS.map(rg => `<tr><td style="padding:3px 8px;font-weight:700;color:${rg.color};white-space:nowrap">${FLAG[rg.cc] || ''} ${rg.cc}</td><td style="padding:3px 8px;white-space:nowrap"><a href="https://${rg.host}/portal/sale/order" target="_blank" rel="noopener" style="color:#ee4d2d;text-decoration:none">🏪 Seller Center ↗</a></td><td style="padding:3px 8px;white-space:nowrap"><a href="https://${rg.buyer}" target="_blank" rel="noopener" style="color:#1565c0;text-decoration:none">🛍️ 販売ページ ↗</a></td></tr>`).join('') + '</table>';
-    document.body.appendChild(pop);
-    const close = (e) => { if (!pop.contains(e.target) && e.target !== sl) { try { pop.remove(); } catch (_) {} document.removeEventListener('click', close, true); } };
-    setTimeout(() => document.addEventListener('click', close, true), 10);
-  }); }
+  function wireShopLinks() {
+    const trigger = document.getElementById('acct-shopeelinks');
+    if (!trigger) return;
+    const t = (ja,en) => paLockText(ja,en);
+    const flags = {PH:'🇵🇭',SG:'🇸🇬',MY:'🇲🇾',BR:'🇧🇷',VN:'🇻🇳',TH:'🇹🇭',TW:'🇹🇼'};
+    let pop;
+    const close = () => {
+      pop?.remove(); pop = null;
+      trigger.setAttribute('aria-expanded','false');
+    };
+    trigger.setAttribute('aria-controls','shopee-links-pop');
+    trigger.setAttribute('aria-expanded','false');
+    trigger.addEventListener('click',async event => {
+      if (pop) { close(); return; }
+      const panel = pop = document.createElement('section');
+      panel.id = 'shopee-links-pop';
+      panel.setAttribute('aria-label',t('自分の販売ページ','My storefronts'));
+      panel.innerHTML = '<div class="shop-pop-head"><h2>'+esc(t('自分の販売ページ','My storefronts'))+'</h2>'
+        + '<button class="smd-btn" type="button" data-shop-pop-close>'+esc(t('閉じる','Close'))+'</button></div><div data-shop-pop-rows></div>';
+      panel.querySelector('[data-shop-pop-close]').addEventListener('click',()=>{close(); trigger.focus();});
+      const body = panel.querySelector('[data-shop-pop-rows]');
+      body.setAttribute('aria-live','polite');
+      document.body.appendChild(panel);
+      const rect = trigger.getBoundingClientRect(), top = Math.max(8,Math.min(rect.bottom + 6,innerHeight - 116));
+      panel.style.left = Math.max(8,Math.min(rect.right - panel.offsetWidth,innerWidth - panel.offsetWidth - 8))+'px';
+      panel.style.top = top+'px';
+      panel.style.maxHeight = Math.min(540,innerHeight - top - 8)+'px';
+      trigger.setAttribute('aria-expanded','true');
+      if (event.detail === 0) panel.querySelector('[data-shop-pop-close]').focus();
+      body.textContent = t('店舗を読み込み中…','Loading stores…');
+      const all = demoOn() ? [] : await loadAccounts();
+      if (pop !== panel) return;
+      const current = String(state.acct || 'all');
+      const family = current.startsWith('fam:') ? current.slice(4) : '';
+      const scope = all.filter(a => /^\d+$/.test(String(a?.shop_id || '')) &&
+        (current === 'all' || (family ? famOfLabel(a.label) === family : String(a.shop_id) === current)));
+      const groups = REGIONS.map(region => {
+        const shops = new Map(scope.filter(a=>a.cc === region.cc).map(a=>[String(a.shop_id), a.label]));
+        if (!shops.size) return '';
+        const links = [...shops].map(([id,name])=>'<a data-own-store href="https://'+region.buyer+'/shop/'+id+'" target="_blank" rel="noopener noreferrer">'
+          +esc(name || id)+' ↗</a>').join('');
+        return '<div class="shop-pop-region"><b>'+flags[region.cc]+' '+region.cc+'</b><div class="shop-pop-shops">'+links+'</div>'
+          +'<a href="https://'+region.host+'/portal/sale/order" target="_blank" rel="noopener noreferrer">Seller Center ↗</a></div>';
+      }).join('');
+      body.innerHTML = groups || '<p class="smd-dim shop-pop-state">'+esc(state.accountsErr
+        ? t('店舗の登録簿を読み込めませんでした','Could not read the store registry')
+        : t('選択中の範囲に店舗がありません','No stores in this selection'))+'</p>';
+    });
+    document.addEventListener('pointerdown',event => {
+      if (pop && !pop.contains(event.target) && !trigger.contains(event.target)) close();
+    });
+    document.addEventListener('keydown',event => {
+      if (pop && event.key === 'Escape') { close(); trigger.focus(); }
+    });
+    document.getElementById('acct-sel').addEventListener('change',close);
+    window.addEventListener('resize',close);
+  }
+  wireShopLinks();
   // 画像の読込失敗を全体で分かりやすく（各imgを触らず委譲・capture）：斜線背景＋説明title。壊れ画像が一目で分かる
   document.addEventListener('error', e => { const t = e.target; if (t && t.tagName === 'IMG' && !t.dataset.failMark) { t.dataset.failMark = '1'; t.style.backgroundImage = 'repeating-linear-gradient(45deg,rgba(0,0,0,.05),rgba(0,0,0,.05) 6px,rgba(0,0,0,.09) 6px,rgba(0,0,0,.09) 12px)'; if (!t.title) t.title = '画像の読込に失敗（CDNブロック等。Shopee側ではリンクが有効な場合あり）'; } }, true);
   // 商品名などを「途中で切らずに」表示：全文をtitle(ホバーで全部見える)にしつつ、幅が足りない時だけ…で省略。wに'wrap'を渡すと折り返し表示
@@ -36717,6 +36773,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-21', items: [
+      '「Shopee各国」から、登録簿にある自分の販売ページにアカウント名を押して直接移動できます。',
       '「今日」から発送の要対応・入庫待ちに直接移動できます。手動ToDoの操作を揃え、期限超過と今日期限を一覧に表示し、昨日の完了と完了履歴を確認できます。Joomでも「今日」と手動ToDoを利用できます。',
       '狭い画面の左メニューからも「▸」でサブメニューを開けます。注文・在庫の表示を移動前に選び、選択した一覧を最初に表示します。',
       'フロント候補の写真をカタログ画像に統一しました。同じ商品の他店画像には出典を付け、確認できる画像がない場合は画像未確認と表示します。',
