@@ -165,7 +165,7 @@ test('one-click publishing checks both source items and verifies the written mod
       assert(fresh);
       if (item === '201') return ballInfo;
       assert.equal(item, '200');
-      return found ? { ...primary, model_list: [...primary.model_list, { name: 'Eevee + Poké Ball Plus', img: 'published-image', price: 5663, stock: 1 }] } : primary;
+      return found ? { ...primary, model_list: [...primary.model_list, { name: 'Eevee + Poké Ball Plus', img: 'published-image', price: 5663, stock: 0 }] } : primary;
     },
     modelName: model => model.name, modelStock: model => model.stock, modelPrice: model => model.price,
     bundleGame: name => name.includes('eevee') ? { key: 'eevee' } : null,
@@ -179,7 +179,8 @@ test('one-click publishing checks both source items and verifies the written mod
   assert.equal(output.already, false);
   assert.equal(writes.length, 1);
   assert.equal(writes[0][2].price, 5663);
-  assert.equal(writes[0][2].stock, 1);
+  assert.equal(writes[0][2].stock, 0);
+  assert.equal(output.stock, 0);
   assert.deepEqual(photos[0], ['eevee', 'ball']);
   assert.equal((await publish(suggestion, () => {})).already, true);
   assert.equal(writes.length, 1);
@@ -341,10 +342,10 @@ test('a mixed set publishes once, verifies the official result and keeps costs a
   assert.equal(store.size, 0);
   stock = 2;
   await assert.rejects(publish([game, {...accessory, sourceConfirmed: false}], listing, request, report), /購入できる/);
-  assert.equal(await publish([game, accessory], listing, request, report), '987');
+  assert.equal((await publish([game, accessory], listing, request, report)).itemId, '987');
   assert.equal(writes.length, 1);
   assert.equal(writes[0].publish, 1);
-  assert.equal(writes[0].stock, 1);
+  assert.equal(writes[0].stock, 0);
   assert.match(writes[0].images, /^https:\/\/cdn\.example\/cover\n/);
   assert.doesNotMatch(writes[0].desc, /mercari|3000|400/);
   assert.match([...store.values()][0], /mercari/);
@@ -355,7 +356,7 @@ test('a mixed set publishes once, verifies the official result and keeps costs a
   lostResponse = true;
   await assert.rejects(publish([game, accessory], listing, request, report), /確認だけ行います/);
   assert.equal(writes.length, 2);
-  assert.equal(await publish([game, accessory], listing, request, report), '987');
+  assert.equal((await publish([game, accessory], listing, request, report)).itemId, '987');
   assert.equal(listingSyncs, 1);
   assert.equal(writes.length, 2);
 });
@@ -395,6 +396,7 @@ test('transfers photos and the existing price into the composer and restores sav
     'data:image/jpeg;base64,AA==', 'https://cdn.example/game', 'https://cdn.example/ball',
   ]);
   assert.equal(renders.at(-1).price, 6127);
+  assert.equal(listState.overrides.PH.vars[0].stock, 0);
   restore(draft());
   assert.equal(renders.at(-1).price, 6127);
   restore({ overrides: { PH: { images: ['https://cdn.example/first', 'https://cdn.example/second'] } } });
@@ -402,6 +404,7 @@ test('transfers photos and the existing price into the composer and restores sav
   const source = { type: 'supplier', title: 'Supplier item', img: 'ball', cost: 1800, url: 'https://jp.mercari.com/item/m123' };
   await handoff([{ title: 'Game', img: 'game' }, source], { cc: 'PH', shop_id: '100' }, null);
   assert.equal(renders.at(-1).price, undefined);
+  assert.equal(listState.overrides.PH.vars[0].stock, 0);
   assert.equal(listState.costJpy, 0);
   const saved = JSON.parse(JSON.stringify(draft()));
   assert.deepEqual(saved.bundleSources, [{ title: source.title, url: source.url, cost: source.cost }]);

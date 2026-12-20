@@ -30,6 +30,8 @@ function setup(stubs = {}) {
     baKv_: key => store[key],
     baKvSet_: (key, value) => { store[key] = value; },
     baKvFresh_: key => store[key],
+    BA_KV_FAIL: {},
+    ufPersist_() {},
     baKvFreshMany_: keys => Object.fromEntries(keys.map(key => [key, store[key]])),
     editSkip_: () => ({}),
     editRelist_: () => [],
@@ -85,14 +87,15 @@ for (const [market, shop] of Object.entries(thirdShops)) {
 test('new catalog in same-country first and second shops still attaches configured promo media', () => {
   const { ctx, store, calls } = setup();
   const add = section('function addItem_(', 'function brandList_');
-  const branch = add.match(/var _promo = null;\n[^\n]*promoForNew_.*\n/)[0];
+  const branch = add.match(/^  var _promo = null;\r?\n[^\n]*promoForNew_[^\n]*$/m)?.[0];
+  assert.ok(branch, 'promo setup in addItem_');
   const after = add.match(/if \(itemId && _promo\)[^\n]+promoAfterCreate_[^\n]+/)[0];
   for (const shopId of [firstSg, secondSg, thirdShops.SG]) {
     ctx.shopId = shopId;
     ctx.imgIds = stockImages.slice();
     ctx.itemId = 321;
     ctx.result = {};
-    ctx.body = {};
+    ctx.body = { promo: true };
     store.promo_assets.vid.SG = { id: 'promo-video', shop: shopId };
     vm.runInContext(branch + after, ctx);
     if (shopId === thirdShops.SG) {
