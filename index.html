@@ -444,6 +444,19 @@
   :root[data-theme="dark"] #smd-guide .gd-it { background:#1c2127 !important; border-color:#343b45 !important; }
   :root[data-theme="dark"] #smd-guide .gd-it div { color:#dfe6ec !important; }
 
+  .front-profit-section+.front-profit-section { margin-block-start:14px; }
+  .front-profit-title, .front-proposal-table .front-profit-heading-row th {
+    padding:6px 8px; background:var(--smd-hover,#eef1f5); color:var(--smd-ink,#273249);
+    font-size:13px; font-weight:700; text-align:start; font-variant-numeric:tabular-nums;
+  }
+  .front-profit-title { margin:0 0 6px; border-radius:5px; }
+  .front-proposal-table .front-profit-heading-row th { position:static; white-space:normal; }
+  .front-profit-count { margin-inline-start:.7em; font-size:11.5px; font-weight:400; }
+  :root[data-theme="dark"] :is(.front-profit-title,.front-proposal-table .front-profit-heading-row th) { color:#e2e8f0; background:#2b333e; }
+  @media (max-width:690px) {
+    .front-proposal-table .front-profit-heading-row { display:block; border:0; padding:0; }
+    .front-proposal-table .front-profit-heading-row th { display:block; border-radius:5px; }
+  }
   .front-tiles { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,235px),1fr)); gap:8px; }
   .front-tile { min-width:0; padding:8px; display:flex; flex-direction:column; gap:6px; border:1px solid var(--smd-line,#dce1e8); border-radius:8px; font-size:12px; line-height:1.35; }
   .front-tile header { display:flex; flex-wrap:nowrap; justify-content:space-between; align-items:center; gap:4px; min-width:0; }
@@ -2522,7 +2535,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261221-004732';
+  const APP_BUILD = '20261221-010038';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36781,6 +36794,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-21', items: [
+      'フロント管理の一覧・タイルを見込み利益の金額帯で区切り、帯の昇順・降順を切り替えられるようにしました。',
       'フロント管理は同じJAN・品番の公式ストア画像と、Joomの同一SKUの登録明細画像も表示できます。公式カタログ画像から参照元を開けます。',
       '「Shopee各国」に各国のトップ・Seller Center・自分の販売ページを並べました。',
       '「今日」から発送の要対応・入庫待ちに直接移動できます。手動ToDoの操作を揃え、期限超過と今日期限を一覧に表示し、昨日の完了と完了履歴を確認できます。Joomでも「今日」と手動ToDoを利用できます。',
@@ -59346,12 +59360,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   const FRONT_USD_JPY = 156.3; // Same USD rate as the saved Joom proposals.
   const FRONT_NUMERIC_KEYS = ['profitMin','profitMax','priceMin','priceMax','paceMin','paceMax'];
   const FRONT_PROPOSAL_SORTS = ['default','profit-desc','profit-asc','price-asc','price-desc','pace-desc','pace-asc'];
+  const FRONT_PROFIT_GROUPS = ['desc','asc','none'];
+  const FRONT_PROFIT_CUTS = [0,100,200,500,1000];
 
   function frontProposalDisplay() {
-    const defaults = {sort:'default',costBasis:'quote',reference:false,ranges:{}};
+    const defaults = {sort:'profit-desc',profitGroup:'desc',costBasis:'quote',reference:false,ranges:{}};
     try {
       const saved = JSON.parse(localStorage.getItem('smdFrontProposalDisplay') || '{}');
-      return {sort:FRONT_PROPOSAL_SORTS.includes(saved.sort) ? saved.sort : 'default',
+      return {sort:FRONT_PROPOSAL_SORTS.includes(saved.sort) ? saved.sort : defaults.sort,
+        profitGroup:FRONT_PROFIT_GROUPS.includes(saved.profitGroup) ? saved.profitGroup : defaults.profitGroup,
         costBasis:saved.costBasis === 'history' ? 'history' : 'quote',reference:saved.reference === true,
         ranges:Object.fromEntries(FRONT_NUMERIC_KEYS.filter(key=>Number.isFinite(saved.ranges?.[key])).map(key=>[key,saved.ranges[key]]))};
     } catch (_) { return defaults; }
@@ -59399,6 +59416,28 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const x = a.metrics[metric], y = b.metrics[metric];
     if (x == null || y == null) return (x == null ? 1 : 0) - (y == null ? 1 : 0);
     return (direction === 'desc' ? -1 : 1) * (x-y);
+  }
+
+  function frontProfitSections(rows, direction) {
+    if (direction === 'none') return [{key:'all',rows}];
+    const t = paLockText;
+    const known = [{key:'loss',label:t('赤字','At a loss'),rows:[]}];
+    const format = amount => amount.toLocaleString(i18nOn() ? 'en' : 'ja');
+    FRONT_PROFIT_CUTS.forEach((min,i) => {
+      const max = FRONT_PROFIT_CUTS[i+1];
+      const from = format(min), to = max == null ? '' : format(max);
+      const label = max == null ? t(from+'円〜','¥'+from+' and above')
+        : t(from+'〜'+to+'円未満','¥'+from+' to under ¥'+to);
+      known.push({key:String(min),label,rows:[]});
+    });
+    const unknown = {key:'unknown',label:t('利益未確認','Profit unconfirmed'),rows:[]};
+    for (const entry of rows) {
+      const profit = entry.metrics.profit;
+      const section = Number.isFinite(profit) ? known[1+FRONT_PROFIT_CUTS.findLastIndex(cut=>profit >= cut)] : unknown;
+      section.rows.push(entry);
+    }
+    if (direction === 'desc') known.reverse();
+    return [...known,unknown].filter(section=>section.rows.length);
   }
 
   function frontFilterFormHtml() {
@@ -59480,7 +59519,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       hold:t('要確認','Check required')
     };
     const money = n => typeof n === 'number' && Number.isFinite(n) ? '¥' + n.toLocaleString() : '—';
-    const body = rows.map(({row,index,info,assigned,history,metrics}) => {
+    const renderRow = ({row,index,info,assigned,history,metrics}) => {
       const stage = assigned ? 'assigned' : row.lookup === 'unlisted' && !row.listing && !info.href ? 'candidate' : '';
       const stageLabel = assigned ? t('フロント枠に登録中','Assigned to a front slot') : t('未出品候補','New listing candidate');
       const source = paFrontProposalUrl(row.url);
@@ -59549,14 +59588,24 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       return `<tr data-front-proposal><td><span style="white-space:nowrap">${account}</span></td><td>${product}</td>
         <td data-col="${t('仕入れ','Source')}">${supplier}</td><td data-col="${t('提案価格','Proposed price')}">${offer}${priceButton ? '<div class="front-action">' + priceButton + '</div>' : ''}</td>
         <td data-col="${t('利益見込み','Est. profit')}">${profit}</td><td>${operations}</td></tr>`;
-    }).join('');
-    if (!body) return '<div class="smd-dim">' + (allRows.length
+    };
+    if (!rows.length) return '<div class="smd-dim">' + (allRows.length
       ? t('この条件のフロント提案はありません。','No proposals match these filters.')
       : t('保存済みのフロント提案はありません。','No front-product proposals saved.')) + '</div>';
-    return (layout === 'tiles' ? '<div class="front-tiles">' + body + '</div>' : `<div style="overflow:auto"><table class="pf-table front-proposal-table" style="width:100%;font-size:12px">
+    const body = frontProfitSections(rows,display.profitGroup).map(section => {
+      const items = section.rows.map(renderRow).join('');
+      const tiles = '<div class="front-tiles">'+items+'</div>';
+      if (section.key === 'all') return layout === 'tiles' ? tiles : '<tbody>'+items+'</tbody>';
+      const label = esc(section.label)+'<span class="smd-dim front-profit-count">'+section.rows.length+t('件',' items')+'</span>';
+      if (layout === 'tiles') return '<section class="front-profit-section" data-front-profit-band="'+section.key+'">'
+        +'<h4 class="front-profit-title">'+label+'</h4>'+tiles+'</section>';
+      return '<tbody data-front-profit-band="'+section.key+'"><tr class="front-profit-heading-row"><th scope="rowgroup" colspan="6">'
+        +label+'</th></tr>'+items+'</tbody>';
+    }).join('');
+    return (layout === 'tiles' ? body : `<div style="overflow:auto"><table class="pf-table front-proposal-table" style="width:100%;font-size:12px">
       <thead><tr><th scope="col">${t('国・店舗','Market and shop')}</th><th scope="col">${t('商品・販売実績','Product and demand')}</th>
       <th scope="col">${t('仕入れ','Source')}</th><th scope="col">${t('提案価格','Price')}</th>
-      <th scope="col">${t('利益見込み','Est. profit')}</th><th scope="col">${t('出品状況・操作','Status and action')}</th></tr></thead><tbody>${body}</tbody></table></div>`)
+      <th scope="col">${t('利益見込み','Est. profit')}</th><th scope="col">${t('出品状況・操作','Status and action')}</th></tr></thead>${body}</table></div>`)
       + (data.method ? `<details class="smd-dim" style="margin-top:8px"><summary>${t('提案価格の算定条件','How proposed prices were calculated')}</summary>${esc(data.method)}</details>` : '');
   }
 
@@ -59624,7 +59673,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <option value="existing">${t('既存出品あり','Existing listing')}</option>
           <option value="hold">${t('要確認','Check required')}</option>
         </select></label>
-        <label>${t('並び順','Sort')} <select data-front-order-by>
+        <label>${t('利益帯','Profit bands')} <select data-front-profit-group>
+          <option value="desc">${t('降順','High to low')}</option>
+          <option value="asc">${t('昇順','Low to high')}</option>
+          <option value="none">${t('区切りなし','No sections')}</option>
+        </select></label>
+        <label title="${t('区切りがあるときは各利益帯の中の順序','Order within each profit band when sections are on')}">${t('並び順','Sort')} <select data-front-order-by>
           <option value="default">${t('フロント枠を優先','Front slots first')}</option>
           <option value="profit-desc">${t('見込み利益が高い順','Highest estimated profit')}</option>
           <option value="profit-asc">${t('見込み利益が低い順','Lowest estimated profit')}</option>
@@ -59681,6 +59735,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const status = panel.querySelector('[data-front-status]');
     const metricForm = panel.querySelector('[data-front-metric-form]');
     const orderBy = panel.querySelector('[data-front-order-by]');
+    const groupBy = panel.querySelector('[data-front-profit-group]');
     const metricToggle = panel.querySelector('[data-front-metric-toggle]');
     const metricStatus = metricForm.querySelector('[role=status]');
     const progress = panel.querySelector('[data-front-performance]');
@@ -59710,8 +59765,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     };
     showCriteria();
     const updateMetricControls = () => {
-      const {sort,costBasis,reference,ranges} = frontProposalDisplaySettings;
+      const {sort,profitGroup,costBasis,reference,ranges} = frontProposalDisplaySettings;
       orderBy.value = sort;
+      groupBy.value = profitGroup;
       metricForm.elements.namedItem('costBasis').value = costBasis;
       metricForm.elements.namedItem('reference').checked = reference;
       for (const key of FRONT_NUMERIC_KEYS) metricForm.elements.namedItem(key).value = ranges[key] ?? '';
@@ -59776,6 +59832,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       metricToggle.setAttribute('aria-expanded',String(!metricForm.hidden));
     });
     orderBy.addEventListener('change',() => saveDisplay({sort:orderBy.value}));
+    groupBy.addEventListener('change',() => {
+      const profitGroup = groupBy.value;
+      const sort = profitGroup !== 'none' && frontProposalDisplaySettings.sort.startsWith('profit-') ? 'profit-'+profitGroup : orderBy.value;
+      saveDisplay({profitGroup,sort});
+    });
     metricForm.addEventListener('submit',event => {
       event.preventDefault();
       const ranges = {};
