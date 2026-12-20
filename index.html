@@ -72,6 +72,17 @@
   .front-proposal-table .front-offer { white-space:nowrap; }
   .front-proposal-table .front-offer + small { display:block; }
   .front-sidebar .front-progress { font-size:11px; }
+  .front-progress .front-store-button { display:block; font:inherit; padding:2px 0; border:0; background:none; color:inherit; text-align:left; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+  .front-stage { display:inline-flex; border:1px solid var(--smd-border); border-radius:5px; font-size:11px; padding:2px 5px; margin:2px 0; font-weight:600; }
+  .front-stage[data-stage="assigned"] { color:#176442; border-color:#94ccae; }
+  .front-stage[data-stage="candidate"] { color:#185da0; border-color:#9bbfdf; }
+  :root[data-theme="dark"] .front-stage[data-stage="assigned"] { color:#a3e1be; }
+  :root[data-theme="dark"] .front-stage[data-stage="candidate"] { color:#aaccf2; }
+  .front-slot-evidence { grid-column:2; font-size:11px; }
+  .front-slot-actions-row { grid-column:2; display:flex; flex-wrap:wrap; gap:5px; }
+  .front-slot-actions-row button { font-size:11px; }
+  .front-main-heading { display:flex; align-items:baseline; flex-wrap:wrap; column-gap:10px; }
+  .front-main-heading p { margin:0 0 8px; font-size:12px; }
   .front-sidebar .front-progress th,.front-sidebar .front-progress td { padding:4px 5px; }
   .front-personal-goal { white-space:normal; }
   .front-workspace [role="status"] { font-size:12px; }
@@ -2338,7 +2349,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261220-220702';
+  const APP_BUILD = '20261220-223111';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36512,6 +36523,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
   const CHANGELOG = [
     { date: '2026-12-20', items: [
 
+      'フロント管理で枠登録済みと未出品候補を絞り込めます。進捗表から各国・店舗のフロント枠を開けます。',
       'フロント枠・商品候補・進捗・数値設定をフロント管理に集約しました。アクセス分析は出品管理、利益管理表への転記は損益・計画から開けます。',
       'フロント提案に国・店舗ごとのフロント枠を追加しました。枠数と対象商品を変更できます。',
       'ポータルのメニューを業務別に整理しました。フロント商品の採算基準と自分用の出品目標は「設定 › 数値設定」で変更できます。',
@@ -36524,6 +36536,7 @@ grant all on public.tasks to anon, authenticated, service_role;`;
       '利益明細と在庫候補から、登録済みの仕入れ元の商品ページを開けます。',
     ], itemsEn: [
 
+      'Filter front management by assigned or unlisted products, and open a shop’s slots from the progress table.',
       'Front management brings together slots, proposals, progress and thresholds. Find traffic analytics in Listings and spreadsheet posting in Finances.',
       'Front-product proposals include editable slots for each market and shop.',
       'Portal navigation is grouped by workflow. Numeric settings lets you set front-product thresholds and a personal listing goal.',
@@ -58345,7 +58358,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     try {
       const url = new URL(source);
       if (url.protocol === 'https:' && !url.username && !url.password && !url.port
-        && /^(static\.mercdn\.net|m\.media-amazon\.com|image\.yodobashi\.com|img14\.shop-pro\.jp|down-[a-z]+\.img\.susercontent\.com)$/i.test(url.hostname)) return url.href;
+        && /^(static\.mercdn\.net|assets\.mercari-shops-static\.com|m\.media-amazon\.com|image\.yodobashi\.com|img14\.shop-pro\.jp|down-[a-z]+\.img\.susercontent\.com)$/i.test(url.hostname)) return url.href;
     } catch (_) {}
     return '';
   }
@@ -58487,7 +58500,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           || (row.variant && l.parent_sku === row.parent && String(m.n).toLowerCase() === row.variant.toLowerCase()));
         if (!pinned && !model && (row.variant || !(l.parent_sku === row.sku || (row.parent && l.parent_sku === row.parent)))) return [];
         return [{id:String(l.item_id),status:l.status,stock:model?.stock ?? (row.variant ? null : l.stock),
-          image:model?.img || (pinned ? row.listing.image : undefined),modelId:model?.id ? String(model.id) : undefined}];
+          image:model?.img || (pinned ? row.listing.image : undefined),modelId:model?.id ? String(model.id) : undefined,
+          skuVerifiedBlank:Boolean(pinned && row.listing.skuVerifiedBlank && model && !model.sku)}];
       });
       const listing = hits.find(x=>x.id === row.listing?.id && Number(x.status) === 1) || hits.find(x=>Number(x.status)===1) || hits[0];
       return {...row,listing,lookup:listing ? 'listed' : (listings.length === 100 || row.listing ? 'unknown' : row.lookup)};
@@ -58553,15 +58567,22 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     return [...targets.values()];
   }
-  function frontSlotEntryHtml(value, target) {
+  function frontSlotEntryHtml(value, target, proposals) {
     const t = paLockText;
     if (!target) return '';
     const group = frontSlotGroup(value, target.id);
     return Array.from({length:group.size}, (_, i) => {
       const slot = i + 1, entry = group.items[slot];
+      const proposal = entry && proposals.find(row => row.key === entry.proposal);
+      const source = proposal && paFrontProposalUrl(proposal.url);
       return `<div class="front-slot"><span class="smd-dim">${t('枠','Slot')} ${slot}</span><b>${entry ? esc(entry.name) : t('空き','Available')}</b>
-        <button type="button" class="smd-btn" data-front-pick="${slot}">${entry ? t('入れ替える','Replace') : t('商品を選ぶ','Choose product')}</button>
-        ${entry ? `<button type="button" class="smd-btn" data-front-clear="${slot}">${t('枠から外す','Remove from slot')}</button>` : ''}
+        ${proposal ? `<div class="front-slot-evidence smd-dim">${esc(proposal.evidence || '')}
+          ${source ? '<br><a href="' + av(source) + '" target="_blank" rel="noopener noreferrer">' + esc(t('仕入れ先を開く','Open supplier')) + ' ↗</a>' : ''}
+          ${Number.isFinite(proposal.cost) ? ' · ¥' + proposal.cost.toLocaleString() : ''}</div>` : ''}
+        <div class="front-slot-actions-row">
+          <button type="button" class="smd-btn" data-front-pick="${slot}">${entry ? t('入れ替える','Replace') : t('商品を選ぶ','Choose product')}</button>
+          ${entry ? `<button type="button" class="smd-btn" data-front-clear="${slot}">${t('枠から外す','Remove from slot')}</button>` : ''}
+        </div>
       </div>`;
     }).join('');
   }
@@ -58593,7 +58614,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       throw new Error(t('第三店舗では新品と確認できた商品だけを枠に登録できます。','Shop 3 slots require a verified new item.'));
     }
     const models = item.model_list || [];
-    const matching = models.filter(m => m.sku === sku && (!row.listing.modelId || String(m.id) === row.listing.modelId));
+    const matching = models.filter(m => {
+      const sameModel = String(m.id) === row.listing.modelId;
+      if (m.sku === sku && (!row.listing.modelId || sameModel)) return true;
+      return row.listing.skuVerifiedBlank && sameModel && !m.sku && row.variant && String(m.name).trim() === row.variant;
+    });
     const matched = matching.length === 1 ? matching[0] : null;
     const stock = matched ? matched.stock_detail?.seller_stock_info?.[0]?.sellable_stock
       : !models.length && item.parent_sku === sku ? item.base_stock : 0;
@@ -58601,7 +58626,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       throw new Error(t('対象店舗でSKUが一致し、公開・在庫ありの出品を確認できてから登録できます。',
         'The target shop must have a published, in-stock listing with the matching SKU.'));
     }
-    return {itemId:row.listing.id, modelId:String(matched?.id || '0')};
+    return {itemId:row.listing.id, modelId:String(matched?.id || '0'), sku:matched?.sku ?? item.parent_sku};
   }
   async function editFrontSlots(target, original, change) {
     const result = await rsSaveKey('front_items', value => {
@@ -58628,15 +58653,20 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
 
 
-  function paFrontProposalHtml(data, filters, slotPick) {
+  function paFrontProposalHtml(data, filters, slotPick, slotValue) {
     const t = paLockText;
     const allRows = Array.isArray(data?.rows) ? data.rows.slice(0, 80) : [];
     const {shop, country, status} = filters;
-    const rows = allRows.map((row, index) => ({row, index, info:frontProposalPublicInfo(row,index)}))
-      .filter(({row, info}) => (!shop || String(row.shop) === shop || (shop === 'joom' && row.shop === 'Joom'))
+    const rows = allRows.map((row, index) => {
+      const info = frontProposalPublicInfo(row,index);
+      const target = frontSlotTargetOf(row);
+      const group = frontSlotGroup(slotValue,target?.id);
+      const assigned = Object.values(group.items).some(item => item.proposal === row.key);
+      return {row,index,info,assigned};
+    }).filter(({row,info,assigned}) => (!shop || String(row.shop) === shop || (shop === 'joom' && row.shop === 'Joom'))
         && (!country || row.cc === country) && (!slotPick || frontSlotTargetOf(row)?.id === slotPick.target.id)
-        && (!status || (status === 'draft' ? info.draftIndex != null : status === 'existing' ? info.href : row.status === 'hold')));
-    const priority = ({row,info}) => row.status === 'hold' ? 2 : info.draftIndex != null ? 0 : 1;
+        && (!status || ({assigned,unlisted:row.lookup === 'unlisted' && !row.listing,draft:info.draftIndex != null,existing:info.href,hold:row.status === 'hold'})[status]));
+    const priority = ({row,info,assigned}) => assigned ? 0 : row.status === 'hold' ? 3 : info.draftIndex != null ? 1 : 2;
     rows.sort((a,b) => priority(a) - priority(b));
     const statuses = {
       sales:t('対象店で販売済み','Sold in this shop'),
@@ -58644,7 +58674,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       hold:t('要確認','Check required')
     };
     const money = n => typeof n === 'number' && Number.isFinite(n) ? '¥' + n.toLocaleString() : '—';
-    const body = rows.map(({row, index, info}) => {
+    const body = rows.map(({row, index, info, assigned}) => {
+      const stage = assigned ? 'assigned' : row.lookup === 'unlisted' && !row.listing ? 'candidate' : '';
+      const stageLabel = assigned ? t('フロント枠に登録中','Assigned to a front slot') : t('未出品候補','New listing candidate');
       const source = paFrontProposalUrl(row.url);
       const sourcePhoto = frontProposalImage(row.image) && source;
       const photo = sourcePhoto ? frontProposalImage(row.image) : frontProposalImage(row.listing?.image);
@@ -58661,7 +58693,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         ? row.cur ? esc(String(row.cur)) + esc(row.price.toLocaleString()) : esc(paLoc(cc, row.price)) : '—';
       return `<tr>
         <td>${esc(frontSlotLabel(cc, row.shop))}</td>
-        <td><div class="front-product">${preview}<div><b>${esc(row.name || '')}</b>
+        <td><div class="front-product">${preview}<div><b>${esc(row.name || '')}</b>${stage ? '<div><span class="front-stage" data-stage="' + stage + '">' + stageLabel + '</span></div>' : ''}
           ${statuses[row.status] ? '<div class="smd-dim">' + statuses[row.status] + '</div>' : ''}
           ${row.evidence ? '<div class="smd-dim">' + esc(row.evidence) + '</div>' : ''}
           ${row.note ? '<div class="smd-dim">' + esc(row.note) + '</div>' : ''}</div></div></td>
@@ -58683,7 +58715,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
 
 
-  function paFrontPerformanceHtml(data, shopFilter, countryFilter) {
+  function paFrontPerformanceHtml(data, shopFilter, countryFilter, targets = [], slotValue = null) {
     const t = paLockText;
     const rows = Array.isArray(data?.rows) ? data.rows.slice(0, 80) : [];
     const goal = Number(data?.goal) || 50;
@@ -58702,7 +58734,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const label = remaining ? (i18nOn() ? remaining + ' to go' : 'あと' + remaining + '件') : t('達成','Reached');
       const personalText = personal && personal !== goal
         ? '<span class="smd-dim front-personal-goal">' + esc(t('自分目標 ', 'Personal ') + row.listings + '/' + personal + ' · ' + t('残り', 'Left ') + Math.max(0, personal - row.listings)) + '</span>' : '';
-      return '<td><strong class="' + (remaining ? '' : 'front-reached') + '">' + esc(label) + '</strong> <span class="smd-dim">' + count + '</span>' + personalText + '</td>';
+      const target = targets.find(entry => entry.cc === cc && entry.shop === shop);
+      const group = frontSlotGroup(slotValue,target?.id);
+      const labelSlot = Object.keys(group.items).length + '/' + group.size;
+      const select = target && slotValue ? '<button type="button" class="front-store-button" data-front-store="' + av(target.id)
+        + '" aria-label="' + av(frontSlotLabel(cc,shop) + ' ' + t('フロント枠 ', 'Front slots ') + labelSlot) + '">' + t('フロント枠 ', 'Front ') + labelSlot + '</button>' : '';
+      return '<td><strong class="' + (remaining ? '' : 'front-reached') + '">' + esc(label) + '</strong> <span class="smd-dim">' + count + '</span>' + personalText + select + '</td>';
     };
     return '<div style="overflow:auto"><table class="pf-table front-progress" style="width:auto;min-width:0"><thead><tr><th scope="col">'
       + t('国','Market') + '</th>' + shops.map(shop=>'<th scope="col">'+shopName[shop]+'</th>').join('') + '</tr></thead><tbody>'
@@ -58738,6 +58775,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         <label>${t('国','Market')} <select data-front-country></select></label>
         <label>${t('候補','Proposals')} <select data-front-status>
           <option value="">${t('すべて','All')}</option>
+          <option value="assigned">${t('枠に登録中','Assigned to a slot')}</option>
+          <option value="unlisted">${t('未出品候補','New listing candidates')}</option>
           <option value="draft">${t('下書き作成可','Can create draft')}</option>
           <option value="existing">${t('既存出品あり','Existing listing')}</option>
           <option value="hold">${t('要確認','Check required')}</option>
@@ -58750,7 +58789,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       </details>
       <div class="front-workspace">
         <section class="front-main">
-          <h3>${t('商品候補','Product proposals')}</h3>
+          <div class="front-main-heading"><h3>${t('商品候補','Product proposals')}</h3><p class="smd-dim" data-front-count></p></div>
           <div data-front-picker hidden class="front-slot-picker"></div>
           <div data-front-proposal-body></div>
         </section>
@@ -58796,7 +58835,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const selectedTarget = () => targets.find(target => target.id === slotSelect.value);
     const renderProgress = () => {
       if (!paFrontProposalCache || demo) return;
-      const performance = paFrontPerformanceHtml(paFrontProposalCache.performance,shop.value,country.value);
+      const performance = paFrontPerformanceHtml(paFrontProposalCache.performance,shop.value,country.value,targets,slotValue);
       progress.hidden = !performance;
       progress.querySelector('[data-front-performance-body]').innerHTML = performance;
     };
@@ -58814,9 +58853,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         country.dataset.optionsKey = available.join(',');
       }
       body.innerHTML = paFrontProposalHtml(data,{shop:activePick ? '' : shop.value,
-        country:activePick ? '' : country.value, status:activePick ? '' : status.value},activePick);
+        country:activePick ? '' : country.value, status:activePick ? '' : status.value},activePick,slotValue);
+      const visibleCount = body.querySelectorAll('tbody tr').length;
+      panel.querySelector('[data-front-count]').textContent = String(visibleCount) + t('件',' items');
       renderProgress();
-      slotBody.innerHTML = slotValue && target ? frontSlotEntryHtml(slotValue,target) || t('枠は0件です。','There are no slots.') : '';
+      slotBody.innerHTML = slotValue && target ? frontSlotEntryHtml(slotValue,target,data.rows || []) || t('枠は0件です。','There are no slots.') : '';
       picker.hidden = !activePick;
       picker.innerHTML = activePick
         ? `<b>${esc(frontSlotLabel(activePick.target.cc,activePick.target.shop))} · ${t('枠','Slot')} ${activePick.number}</b>
@@ -58868,6 +58909,16 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!button || busy || demoOn()) return;
       if (button.matches('[data-front-refresh]')) { await refresh(true); return; }
       if (button.matches('[data-front-cancel]')) { frontSlotPick = null; render(); return; }
+      if (button.dataset.frontStore) {
+        const selected = targets.find(item => item.id === button.dataset.frontStore);
+        if (selected) {
+          frontSlotShop = slotSelect.value = selected.id;
+          shop.value = String(selected.shop);
+          country.value = selected.cc;
+          applyFilters();
+        }
+        return;
+      }
       const draftIndex = button.dataset.frontDraft;
       if (draftIndex != null) {
         button.disabled = true;
@@ -58900,7 +58951,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (frontSlotTargetOf(row)?.id !== target.id || number > original.size || !confirmRemove(original.items[number])) return;
         await runSlot(target,async () => {
           const listing = await verifyFrontSlotListing(row);
-          return group => setFrontSlot(group,number,{...listing,name:row.name,sku:row.sku,proposal:row.key});
+          return group => setFrontSlot(group,number,{...listing,name:row.name,sku:listing.sku ?? row.sku,proposal:row.key});
         });
       }
     });
