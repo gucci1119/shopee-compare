@@ -2535,7 +2535,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261221-010337';
+  const APP_BUILD = '20261221-011345';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36794,6 +36794,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-21', items: [
+      'フロント管理で、対象のShopee店舗の直近30日の注文件数を商品ごとに表示します。「回転優先」で利益帯をまとめ、多い順に並べられます。',
       'フロント管理の一覧・タイルを見込み利益の金額帯で区切り、帯の昇順・降順を切り替えられるようにしました。 仕入れ先のまとめ売りは「仕入れセット」と表示します。',
       'フロント管理は同じJAN・品番の公式ストア画像と、Joomの同一SKUの登録明細画像も表示できます。公式カタログ画像から参照元を開けます。',
       '「Shopee各国」に各国のトップ・Seller Center・自分の販売ページを並べました。',
@@ -58978,8 +58979,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (l.cc !== row.cc || String(l.shop_id) !== row.shopId) return [];
         const pinned = String(l.item_id) === row.listing?.id;
         const models = (l.models || []).filter(m => m.id && !m.ghost);
-        const model = models.find(m => row.sku && m.sku === row.sku)
-          || models.find(m => pinned && row.listing.modelId === String(m.id) && (!m.sku || m.sku === row.sku))
+        const skuModels = models.filter(m => row.sku && m.sku === row.sku);
+        const model = models.find(m => pinned && row.listing.modelId === String(m.id) && (!m.sku || m.sku === row.sku))
+          || (skuModels.length === 1 ? skuModels[0] : skuModels.find(m => row.variant && String(m.n).toLowerCase() === row.variant.toLowerCase()))
           || models.find(m => row.variant && row.parent && l.parent_sku === row.parent && !m.sku && String(m.n).toLowerCase() === row.variant.toLowerCase());
         if (!pinned && !model && (row.variant || !(l.parent_sku === row.sku || (row.parent && l.parent_sku === row.parent)))) return [];
         return [{id:String(l.item_id),status:l.status,stock:model?.stock ?? (row.variant ? null : l.stock),
@@ -59102,7 +59104,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const proposal = proposalIndex >= 0 ? frontPriceFor(proposals[proposalIndex],value) : null;
       const source = proposal && paFrontProposalUrl(proposal.url);
       return `<div class="front-slot"><span class="smd-dim">${t('枠','Slot')} ${slot}</span><b>${entry ? esc(entry.name) : t('空き','Available')}</b>
-        ${proposal ? `<div class="front-slot-evidence smd-dim">${frontFactsHtml(frontCompactFacts(proposal))}
+        ${proposal ? `<div class="front-slot-evidence smd-dim">${frontFactsHtml(frontCompactFacts(proposal,frontTurnover(paFrontProposalCache,proposal)))}
           ${source ? '<br><a href="' + av(source) + '" target="_blank" rel="noopener noreferrer">' + esc(t('仕入れ先を開く','Open supplier')) + ' ↗</a>' : ''}
           ${Number.isFinite(proposal.cost) ? ' · ¥' + proposal.cost.toLocaleString() : ''}</div>` : ''}
         <div class="front-slot-actions-row">
@@ -59359,15 +59361,16 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
 
   const FRONT_USD_JPY = 156.3; // Same USD rate as the saved Joom proposals.
   const FRONT_NUMERIC_KEYS = ['profitMin','profitMax','priceMin','priceMax','paceMin','paceMax'];
-  const FRONT_PROPOSAL_SORTS = ['default','profit-desc','profit-asc','price-asc','price-desc','pace-desc','pace-asc'];
+  const FRONT_PROPOSAL_SORTS = ['orders-desc','orders-asc','default','profit-desc','profit-asc','price-asc','price-desc','pace-desc','pace-asc'];
   const FRONT_PROFIT_GROUPS = ['desc','asc','none'];
   const FRONT_PROFIT_CUTS = [0,100,200,500,1000];
 
   function frontProposalDisplay() {
-    const defaults = {sort:'profit-desc',profitGroup:'desc',costBasis:'quote',reference:false,ranges:{}};
+    const defaults = {sort:'orders-desc',profitGroup:'desc',costBasis:'quote',reference:false,ranges:{},orderSortVersion:1};
     try {
       const saved = JSON.parse(localStorage.getItem('smdFrontProposalDisplay') || '{}');
-      return {sort:FRONT_PROPOSAL_SORTS.includes(saved.sort) ? saved.sort : defaults.sort,
+      const priorSort = !saved.orderSortVersion && ['default','profit-desc'].includes(saved.sort) ? defaults.sort : saved.sort;
+      return {orderSortVersion:defaults.orderSortVersion,sort:FRONT_PROPOSAL_SORTS.includes(priorSort) ? priorSort : defaults.sort,
         profitGroup:FRONT_PROFIT_GROUPS.includes(saved.profitGroup) ? saved.profitGroup : defaults.profitGroup,
         costBasis:saved.costBasis === 'history' ? 'history' : 'quote',reference:saved.reference === true,
         ranges:Object.fromEntries(FRONT_NUMERIC_KEYS.filter(key=>Number.isFinite(saved.ranges?.[key])).map(key=>[key,saved.ranges[key]]))};
@@ -59387,7 +59390,62 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     });
   }
 
-  function frontRowMetrics(row, history, display) {
+  const FRONT_COUNTED_ORDER_STATES = new Set(['READY_TO_SHIP','TO_SHIP','PROCESSED','SHIPPED','SHIPPING','TO_CONFIRM_RECEIVE','TO_RECEIVE','COMPLETED']);
+
+  function frontOrderIdentity(cc, shopId, itemId, modelId) {
+    return [cc,shopId,itemId,modelId || '0'].join(':');
+  }
+
+  function frontOrderKey(row) {
+    const itemId = row.listing?.id;
+    return /^\d+$/.test(row.shopId || '') && /^\d+$/.test(itemId || '') && (!row.variant || row.listing.modelId)
+      ? frontOrderIdentity(row.cc,row.shopId,itemId,row.listing.modelId) : '';
+  }
+
+  function frontCountOrders(records, keys, since, through) {
+    const byItem = new Map([...keys].map(key => [key,new Map()]));
+    for (const order of records) {
+      const status = String(order.status || '').trim().toUpperCase().replace(/\s+/g,'_');
+      if (!order.sn || !FRONT_COUNTED_ORDER_STATES.has(status)) continue;
+      const numeric = /^\d+$/.test(String(order.order_ts || '')) ? Number(order.order_ts) : 0;
+      const time = numeric > 0 ? numeric * (numeric < 1e12 ? 1000 : 1) : Date.parse(order.order_ts);
+      const date = time > 0 ? jstDate(time) : order.order_date;
+      if (!date || date < since || date > through) continue;
+      const counts = new Map();
+      for (const item of Array.isArray(order.items) ? order.items : []) {
+        const key = frontOrderIdentity(order.cc,order.shop_id,item.item_id,item.model_id);
+        if (byItem.has(key)) counts.set(key,(counts.get(key) || 0) + (Number(item.qty) > 0 ? Number(item.qty) : 1));
+      }
+      for (const [key,count] of counts) byItem.get(key).set(order.sn,count);
+    }
+    return Object.fromEntries([...byItem].map(([key,counts]) =>
+      [key,{orders:counts.size,units:[...counts.values()].reduce((sum,qty)=>sum+qty,0)}]));
+  }
+
+  async function readFrontTurnover(rows) {
+    const keys = new Set(rows.map(frontOrderKey).filter(Boolean));
+    const ids = [...new Set(rows.filter(frontOrderKey).map(row=>row.listing.id))];
+    const shops = [...new Set(rows.filter(frontOrderKey).map(row=>row.shopId))];
+    if (!ids.length) return null;
+    const utcDay = 86400000, now = Date.now();
+    const since = jstDate(now-30*utcDay), through = jstDate(now-utcDay);
+    const used = ids.flatMap(id=>[id,Number(id)]).map(item_id=>'items.cs.'+JSON.stringify([{item_id}]));
+    const params = new URLSearchParams({select:'cc,shop_id,sn,order_ts,order_date,status,items',
+      shop_id:'in.('+shops.join(',')+')',and:'(order_date.gte.'+jstDate(now-31*utcDay)+',order_date.lte.'+jstDate(now)+')',
+      or:'('+used.join(',')+')',limit:200});
+    const records = await sbGet('orders',params.toString(),{allAccounts:true,maxBytes:360000,signal:AbortSignal.timeout(9000)});
+    if (!Array.isArray(records) || records.length >= 200) return null;
+    return {since,through,items:frontCountOrders(records,keys,since,through)};
+  }
+
+  function frontTurnover(data,row) {
+    const key = frontOrderKey(row);
+    const stat = key && data?.turnover30?.items?.[key];
+    return stat && Number.isSafeInteger(stat.orders) && stat.orders >= 0 && Number.isSafeInteger(stat.units) && stat.units >= stat.orders
+      ? stat : null;
+  }
+
+  function frontRowMetrics(row, history, display, turnover) {
     const fx = row.shop === 'Joom' ? FRONT_USD_JPY : Number(regionByCc(row.cc)?.rateJpy);
     const price = fx > 0 && row.price > 0 ? Math.round(row.price * fx) : null;
     const expected = Number.isFinite(row.profit) ? row.profit : null;
@@ -59398,8 +59456,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const own = records.filter(sale=>sale.sameShop).sort((a,b)=>a.days-b.days)[0];
     const reference = own || (display.reference ? records.sort((a,b)=>b.count/b.days-a.count/a.days)[0] : null);
     const zero = row.shop === 'Joom' && /Joomで直近\d+日[^。]*購入0(?:\D|$)/.test(row.evidence || '');
-    const pace = reference ? Math.round(reference.count * 3000 / reference.days) / 100 : zero ? 0 : null;
-    return {price,profit,pace,reference:reference && !reference.sameShop ? reference : null};
+    const pace = turnover ? turnover.units : reference ? Math.round(reference.count * 3000 / reference.days) / 100 : zero ? 0 : null;
+    return {price,profit,pace,orders:turnover?.orders ?? null,reference:!turnover && reference && !reference.sameShop ? reference : null};
   }
 
   function frontMetricMatch(metrics,ranges) {
@@ -59468,12 +59526,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     return pending;
   }
 
-  function frontCompactFacts(row) {
+  function frontCompactFacts(row,turnover) {
     const t = paLockText;
     const evidence = String(row.evidence || '');
     const note = String(row.note || '');
     const results = [];
+    if (turnover) results.push([t('注文','Orders'),t(turnover.orders+'件 / 30日',turnover.orders+' / 30d'),
+      t(turnover.units+'点・キャンセルと未払いを除く',turnover.units+' units, excluding cancellations and unpaid orders')]);
     for (const {cc,shop,count,days,sameShop} of frontSalesEvidence(row)) {
+      if (turnover && sameShop && (turnover.orders > 0 || days === 30)) continue;
       const period = days ? t('直近'+days+'日',days+' days') : '';
       results.push([sameShop ? t('販売','Sold') : cc + ' ' + t('他店','Other shop'),
         t(count+'点',count+' units') + (period ? ' · '+period : ''), frontAccountName(shop,cc)]);
@@ -59506,10 +59567,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const group = frontSlotGroup(slotValue,target?.id);
       const assigned = Object.values(group.items).some(item => item.proposal === row.key);
       const history = data.purchaseCosts?.[row.key];
-      return {row,index,info,assigned,history,metrics:frontRowMetrics(row,history,display)};
+      const turnover = frontTurnover(data,row);
+      return {row,index,info,assigned,history,turnover,metrics:frontRowMetrics(row,history,display,turnover)};
     }).filter(({row,info,assigned,metrics}) => (!shop || String(row.shop) === shop || (shop === 'joom' && row.shop === 'Joom'))
         && (!country || row.cc === country) && (!slotPick || frontSlotTargetOf(row)?.id === slotPick.target.id)
-        && (!status || ({assigned,unlisted:row.lookup === 'unlisted' && !row.listing && !info.href,draft:info.draftIndex != null,existing:info.href,hold:row.status === 'hold'})[status])
+        && (!status || ({assigned,unlisted:row.lookup === 'unlisted' && !row.listing && !info.href,draft:info.draftIndex != null,existing:info.href,ordered:metrics.orders > 0,hold:row.status === 'hold'})[status])
         && frontMetricMatch(metrics,display.ranges));
     const priority = ({row,info,assigned}) => assigned ? 0 : row.status === 'hold' ? 3 : info.draftIndex != null ? 1 : 2;
     rows.sort((a,b) => frontMetricCompare(a,b,display.sort) || priority(a) - priority(b));
@@ -59519,7 +59581,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       hold:t('要確認','Check required')
     };
     const money = n => typeof n === 'number' && Number.isFinite(n) ? '¥' + n.toLocaleString() : '—';
-    const renderRow = ({row,index,info,assigned,history,metrics}) => {
+    const renderRow = ({row,index,info,assigned,history,turnover,metrics}) => {
       const stage = assigned ? 'assigned' : row.lookup === 'unlisted' && !row.listing && !info.href ? 'candidate' : '';
       const stageLabel = assigned ? t('フロント枠に登録中','Assigned to a front slot') : t('未出品候補','New listing candidate');
       const source = paFrontProposalUrl(row.url);
@@ -59549,7 +59611,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const account = esc(frontSlotLabel(cc,row.shop,row.shopId));
       const name = esc(frontAccountEvidence(row.name,row.cc));
       const evidence = esc(frontAccountEvidence(row.evidence,row.cc));
-      const facts = frontCompactFacts(row);
+      const facts = frontCompactFacts(row,turnover);
       const paceVisible = display.reference || display.sort.startsWith('pace-') || display.ranges.paceMin != null || display.ranges.paceMax != null;
       const reference = metrics.reference ? frontAccountName(metrics.reference.shop,metrics.reference.cc) : '';
       const pace = metrics.pace !== null ? t(metrics.pace+'点/30日',metrics.pace+' units/30d') : t('実績未確認','Unconfirmed');
@@ -59671,6 +59733,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <option value="unlisted">${t('未出品候補','New listing candidates')}</option>
           <option value="draft">${t('下書き作成可','Can create draft')}</option>
           <option value="existing">${t('既存出品あり','Existing listing')}</option>
+          <option value="ordered">${t('注文実績あり（30日）','Orders in the last 30 days')}</option>
           <option value="hold">${t('要確認','Check required')}</option>
         </select></label>
         <label>${t('利益帯','Profit bands')} <select data-front-profit-group>
@@ -59679,6 +59742,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <option value="none">${t('区切りなし','No sections')}</option>
         </select></label>
         <label title="${t('区切りがあるときは各利益帯の中の順序','Order within each profit band when sections are on')}">${t('並び順','Sort')} <select data-front-order-by>
+          <option value="orders-desc">${t('注文が多い順（30日）','Most orders (30 days)')}</option>
+          <option value="orders-asc">${t('注文が少ない順（30日）','Fewest orders (30 days)')}</option>
           <option value="default">${t('フロント枠を優先','Front slots first')}</option>
           <option value="profit-desc">${t('見込み利益が高い順','Highest estimated profit')}</option>
           <option value="profit-asc">${t('見込み利益が低い順','Lowest estimated profit')}</option>
@@ -59687,6 +59752,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           <option value="pace-desc">${t('回転が速い順','Fastest sales pace')}</option>
           <option value="pace-asc">${t('回転が遅い順','Slowest sales pace')}</option>
         </select></label>
+        <button type="button" class="smd-btn" data-front-turnover aria-pressed="false" title="${t('利益帯をまとめ、対象店の注文件数で並べる','Combine profit bands and sort by orders in the target shop')}">${t('回転優先','Orders first')}</button>
         <button type="button" class="smd-btn" data-front-metric-toggle aria-expanded="false" aria-controls="front-metric-form">${t('数値で絞る','Numeric filters')}</button>
         <button type="button" class="smd-btn" data-front-refresh>${t('読み直す','Refresh')}</button>
         <span class="smd-seg front-layout-toggle" role="group" aria-label="${t('候補の表示','Proposal layout')}"><button type="button" data-front-layout="list">${t('一覧','List')}</button><button type="button" data-front-layout="tiles">${t('タイル','Tiles')}</button></span>
@@ -59707,7 +59773,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       </details>
       <div class="front-workspace">
         <section class="front-main">
-          <div class="front-main-heading"><h3>${t('商品候補','Product proposals')}</h3><p class="smd-dim front-metric-summary"><span data-front-count></span><span data-front-cost-status></span></p></div>
+          <div class="front-main-heading"><h3>${t('商品候補','Product proposals')}</h3><p class="smd-dim front-metric-summary"><span data-front-count></span><span data-front-turnover-period></span><span data-front-cost-status></span></p></div>
           <div data-front-picker hidden class="front-slot-picker"></div>
           <div data-front-proposal-body></div>
         </section>
@@ -59736,6 +59802,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const metricForm = panel.querySelector('[data-front-metric-form]');
     const orderBy = panel.querySelector('[data-front-order-by]');
     const groupBy = panel.querySelector('[data-front-profit-group]');
+    const turnoverButton = panel.querySelector('[data-front-turnover]');
     const metricToggle = panel.querySelector('[data-front-metric-toggle]');
     const metricStatus = metricForm.querySelector('[role=status]');
     const progress = panel.querySelector('[data-front-performance]');
@@ -59768,6 +59835,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const {sort,profitGroup,costBasis,reference,ranges} = frontProposalDisplaySettings;
       orderBy.value = sort;
       groupBy.value = profitGroup;
+      turnoverButton.setAttribute('aria-pressed',String(sort === 'orders-desc' && profitGroup === 'none'));
       metricForm.elements.namedItem('costBasis').value = costBasis;
       metricForm.elements.namedItem('reference').checked = reference;
       for (const key of FRONT_NUMERIC_KEYS) metricForm.elements.namedItem(key).value = ranges[key] ?? '';
@@ -59795,6 +59863,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       });
       const visibleCount = body.querySelectorAll('[data-front-proposal]').length;
       panel.querySelector('[data-front-count]').textContent = String(visibleCount) + t('件',' items');
+      const turnoverPeriod = data.turnover30;
+      panel.querySelector('[data-front-turnover-period]').textContent = turnoverPeriod && shop.value !== 'joom'
+        ? ' · ' + t('Shopee注文 '+turnoverPeriod.through.slice(5).replace('-','/')+'まで','Shopee orders through '+turnoverPeriod.through) : '';
       const historyBasis = frontProposalDisplaySettings.costBasis === 'history';
       panel.querySelector('[data-front-cost-status]').textContent = data.purchaseCostState === 'error'
         ? t('仕入れ実績を読めませんでした','Could not load past costs')
@@ -59832,6 +59903,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       metricToggle.setAttribute('aria-expanded',String(!metricForm.hidden));
     });
     orderBy.addEventListener('change',() => saveDisplay({sort:orderBy.value}));
+    turnoverButton.addEventListener('click',() => saveDisplay({sort:'orders-desc',profitGroup:'none'}));
     groupBy.addEventListener('change',() => {
       const profitGroup = groupBy.value;
       const sort = profitGroup !== 'none' && frontProposalDisplaySettings.sort.startsWith('profit-') ? 'profit-'+profitGroup : orderBy.value;
@@ -60001,8 +60073,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         slotStatus.textContent = slotValue ? (settings.sbSecret ? '' : t('書き込み用の接続設定が必要です。','Editing requires a write connection.'))
           : t('フロント枠を読めませんでした。','Could not read front-product slots.');
         const proposalData = paFrontProposalCache;
-        void loadFrontPurchaseCosts(proposalData).then(()=>{
-          if (body.isConnected && proposalData === paFrontProposalCache && !busy) render();
+        const repaint = () => { if (body.isConnected && proposalData === paFrontProposalCache && !busy) render(); };
+        void loadFrontPurchaseCosts(proposalData).then(repaint).then(async () => {
+          if (!body.isConnected || proposalData !== paFrontProposalCache || mode === 'joom') return;
+          const through = jstDate(Date.now()-86400000);
+          if (!force && proposalData.turnover30?.through === through) return;
+          const turnover = await readFrontTurnover(proposalData.rows || []).catch(()=>null);
+          if (turnover) { proposalData.turnover30 = turnover; repaint(); }
         });
         render();
       } catch (_) {
