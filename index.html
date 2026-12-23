@@ -2540,7 +2540,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261221-031150';
+  const APP_BUILD = '20261223-180011';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36799,6 +36799,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-23', items: [
+      'トレカの写真の記録が増えすぎた時の整理で、写真が合格してまだ出品していないカードの写真を消さないようにしました。写真の無い記録と、全部の国に出したカードの記録から先に消します。'
+    ] },
     { date: '2026-12-21', items: [
       'Joomの注文管理では、開けるサブメニューがないときに矢印を表示しません。',
       '左メニューで、サブメニューに重なる黒い説明を取り除きました。',
@@ -49692,13 +49695,71 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     }
     if (!changed) return;
     /* ★2026-10-24 全体レビュー（出品管理 #19）：探している数分〜十数分の間に GAS がマージで書いた NG の写真（rej）・imgs を、最初の古い写しで消さない */
+    const _trimPlan = await baTcgPrePlan(tp);   /* ★2026-12-23 05：消す物は【読み直しの前】に決める（読み直し→保存の間に通信を挟まない＝GAS が足した NG の記録を上書きしない） */
     const _tpF = baKvMust(await baKvGetRaw('tcg_pre'), 'トレカの写真の記録（保存の直前）') || {};
     const tp2 = Object.assign({}, _tpF);
     _tpTouched.forEach(k => { const mine = tp[k]; if (!mine) return; const fr = _tpF[k] || {}; const rej = fr.rej || mine.rej; const rjs = new Set(((rej || {}).imgs) || []);
       tp2[k] = Object.assign({}, mine, { rej: rej }, Array.isArray(mine.imgs) ? { imgs: mine.imgs.filter(m => !rjs.has(String((m && m.img) || ''))) } : {}); });
-    const ks = Object.keys(tp2);
-    if (ks.length > 3000) ks.sort((a, b) => String((tp2[b] && (tp2[b].at || tp2[b].missAt)) || '').localeCompare(String((tp2[a] && (tp2[a].at || tp2[a].missAt)) || ''))).slice(3000).forEach(k => { delete tp2[k]; });
+    baTcgPreApply(tp2, _trimPlan);   /* ★2026-12-23 05（00 の頼み）：前は「新しい順で 3,000 だけ残す」＝写真が合格してまだ出していないカードの写真まで押し出した（pokeca 30枚） */
     await sbUpsert('app_kv', [{ k: 'tcg_pre', v: tp2, updated_at: new Date().toISOString() }]);
+  }
+  /* ★2026-12-23 05（00 の頼み・pokeca 30枚が出せなくなった件）：tcg_pre（トレカの写真の記録）が大きくなった時に消す順。
+     前は「at／missAt の新しい順に 3,000 だけ残す」＝写真が合格してまだ出していないカードも古ければ消え、Claude だけモードの🃏は写真が無く出せなくなった。
+     ・始めるのは 3,000 件を超えた時。超えたら 2,900 件まで減らす（毎回の保存で台帳を読みに行かない余白）。
+     ・消す順：①写真も NG の記録（rej）も無い記録（見つからず＝missAt だけ）の古い順 ②全部の国に【出した】カード（台帳の値が item#model＝数字で始まる。skip:… は出していない）の古い順 ③写真の無い NG の記録の古い順。
+     ・まだ出していない国があるカードの写真は消さない。ただし値の大きさが 2.2MB を超える時だけ、古い順に消して 2.0MB 以下にする（決まり：1つの値を数MBにしない）。
+     ・台帳は【消す候補の鍵だけ】を機種ごとに1回（1,500 件ずつ）kv_pick で読む。読めない・形が違う時は今までの動き（新しい順で 3,000）に倒す。
+     ・計画（baTcgPrePlan）は保存の前の読み直しより【前】に作り、読み直しの後は await を挟まずに当てる（baTcgPreApply）。 */
+  async function baTcgPrePlan(tpSnap) {
+    const START = 3000, TO = 2900;
+    let _safe = null;
+    try {
+      const ks = Object.keys(tpSnap || {}); if (ks.length <= START) return { skip: 1 };
+      const tOf = k => String((tpSnap[k] && (tpSnap[k].at || tpSnap[k].missAt)) || '');
+      const oldFirst = ks.slice().sort((a, b) => tOf(a).localeCompare(tOf(b)));
+      const hasImg = k => { const e = tpSnap[k]; return !!(e && Array.isArray(e.imgs) && e.imgs.length); };
+      const hasRej = k => { const e = tpSnap[k]; return !!(e && e.rej && ((e.rej.imgs || []).length || Number(e.rej.n) > 0)); };
+      const del1 = oldFirst.filter(k => !hasImg(k) && !hasRej(k)), del3 = oldFirst.filter(k => !hasImg(k) && hasRej(k));
+      let need = ks.length - TO; const del = del1.slice(0, need); need -= del.length;
+      const _nl0 = {}; del1.forEach(k => { _nl0[k] = 1; }); _safe = { del: del.concat(del3.slice(0, Math.max(0, need))), nl: _nl0, before: ks.length };   /* 通信の前に決まる分（失敗した時はこれだけ消す＝今までの 3,000 件切りに戻らない） */
+      const _rest = Number(localStorage.getItem('smdTcgPreLedgerRest') || 0);   /* 守る写真で足りなかった回の後は3時間、台帳を読みに行かない（毎回38回の空振りをしない） */
+      let _asked = false;
+      if (need > 0 && Date.now() > _rest) { _asked = true;
+        const cfg = baKvMust(await baKvGetRaw('boshu_auto_cfg'), '🤖の設定（写真の記録の整理）') || {};
+        const ccsOf = hw => { const s = new Set((((cfg.family || {})[hw] || {}).ccs) || []); Object.keys(cfg).forEach(ck => { if (/^ccsOverride/.test(ck)) { const pv = ((((cfg[ck] || {}).hws) || {})[hw] || {}).prev; (pv || []).forEach(x => s.add(x)); } }); if (!s.size) (((cfg.tcg || {}).ccs) || cfg.ccs || []).forEach(x => s.add(x)); return [...s]; };   /* 仮に外した国（ccsOverride の prev）も「まだ出す国」に数える */
+        const hwOf = k => (tpSnap[k] && tpSnap[k].hw) || String(k).split(':')[0];
+        const cand = oldFirst.filter(k => hasImg(k)), byHw = {};
+        cand.forEach(k => { (byHw[hwOf(k)] = byHw[hwOf(k)] || []).push(k); });
+        const doneOf = {};
+        for (const hw of Object.keys(byHw)) { for (let i = 0; i < byHw[hw].length; i += 1500) {
+          const r = await sbRpc('kv_pick', { p_k: 'boshu_auto_done_' + hw, p_keys: byHw[hw].slice(i, i + 1500) }, { writeKey: true });
+          if (r != null && typeof r !== 'object') throw new Error('台帳の形が違う ' + hw); Object.assign(doneOf, r || {}); } }   /* 台帳がまだ無い機種＝何も出していない（消さない） */
+        const listed = v => /^\d/.test(String(v || ''));   /* item#model＝出した。skip:noimg／aiwait／band_next などは後で出し直すので「出していない」 */
+        for (const k of cand) { if (need <= 0) break; const d = doneOf[k], cc = ccsOf(hwOf(k)); if (d && typeof d === 'object' && cc.length && cc.every(c => listed(d[c]))) { del.push(k); need--; } }
+      }
+      if (need > 0 && _asked) { try { localStorage.setItem('smdTcgPreLedgerRest', String(Date.now() + 3 * 3600000)); } catch (_) {} }
+      if (need > 0) { const more = del3.slice(0, need); more.forEach(k => del.push(k)); need -= more.length; }
+      const nl = {}; del1.forEach(k => { nl[k] = 1; });
+      return { del: del, nl: nl, before: ks.length, short: Math.max(0, need) };
+    } catch (e) { const _m = String((e && e.message) || e).slice(0, 120); return _safe ? Object.assign({}, _safe, { warn: _m }) : { err: _m }; }
+  }
+  function baTcgPreApply(tp2, plan) {
+    const START = 3000, MAXB = 2.2e6, TOB = 2.0e6;
+    const tOf = k => String((tp2[k] && (tp2[k].at || tp2[k].missAt)) || '');
+    const newestFirst = () => Object.keys(tp2).sort((a, b) => tOf(b).localeCompare(tOf(a)));
+    let how = '';
+    if (plan && plan.err) { if (Object.keys(tp2).length > START) { const keep = new Set(newestFirst().slice(0, START)); Object.keys(tp2).forEach(k => { if (!keep.has(k)) delete tp2[k]; }); } how = 'legacy:' + plan.err; }   /* 今までの動き */
+    else if (plan && plan.del) { plan.del.forEach(k => { const e = tp2[k]; if (!e) return; const img = Array.isArray(e.imgs) && e.imgs.length; if (!img && plan.nl && plan.nl[k] && e.rej && ((e.rej.imgs || []).length || Number(e.rej.n) > 0)) return; delete tp2[k]; }); how = 'plan' + (plan.warn ? ':warn' : ''); }   /* 計画の後に GAS が NG の記録を足した鍵は残す */
+    const _enc = new TextEncoder(); const _b = x => { try { return _enc.encode(JSON.stringify(x)).length; } catch (_) { return 0; } };   /* 文字数でなくバイト数（日本語は1字3バイト） */
+    let bytes = _b(tp2);
+    if (bytes > MAXB) {   /* 大きさの守り：古い順に消して 2.0MB 以下へ（まだ出していないカードも消える＝最後の手段） */
+      const _img = k => { const e = tp2[k]; return !!(e && Array.isArray(e.imgs) && e.imgs.length); }, _rj = k => { const e = tp2[k]; return !!(e && e.rej && ((e.rej.imgs || []).length || Number(e.rej.n) > 0)); };
+      const nf = newestFirst(); const order = nf.filter(k => _img(k)).concat(nf.filter(k => !_img(k) && _rj(k)), nf.filter(k => !_img(k) && !_rj(k)));   /* 後ろから消す＝写真の無い記録 → NG の記録 → 写真のある古い順 */
+      let cut = order.length;
+      while (cut > 0 && bytes > TOB) { cut--; const k = order[cut]; bytes -= _b({ [k]: tp2[k] }); delete tp2[k]; }
+      how += '+size';
+    }
+    try { localStorage.setItem('smdTcgPreTrim', JSON.stringify({ at: new Date().toISOString(), how: how, before: plan && plan.before, del: plan && plan.del ? plan.del.length : 0, short: plan && plan.short, after: Object.keys(tp2).length, bytes: bytes })); } catch (_) {}
   }
   async function baAutoCollectTick(force) {
     try { window.__baCollectTick = new Date().toISOString(); localStorage.setItem('smdBaCollectTick', window.__baCollectTick); } catch (_) {}
