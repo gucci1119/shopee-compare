@@ -2542,7 +2542,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261224-230223';
+  const APP_BUILD = '20261224-230745';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -9863,6 +9863,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "📚 シリーズの提案・作成": "📚 Series listings", "📚 シリーズの提案": "📚 Series proposals", "なぜ出したか": "Why", "足りない国": "Missing in", "明細にできる本数": "Variations available", "作った国": "Created in", "機種ごと": "By console", "世代・型ごと": "By generation / model", "今の出品から明細を足す": "Add variations from current listings", "出す国と店": "Countries and shops", "本入る": "variations included", "入らない明細": "Not included", "読み戻して全部合ったら公開する": "Publish once everything reads back correctly", "自分で足す": "Add your own", "いらない": "Not needed", "「いらない」にした物": "Marked as not needed", "仕入れ目安（円）": "Cost (JPY)", "JAN・型番": "JAN / model no.", "機種・型": "Console / model", "途中で止まった": "Stopped midway", "続きから": "Resume", "写真・値段・SKU・JAN を読み戻して、全部合いました": "Photos, prices, SKUs and JANs read back correctly",
     "表の日時": "Data as of", "足す": "Add", "少ない": "few", "停止中": "stopped", "JAN・型番なし": "No JAN / model no.", "名前が30字超え": "Name over 30 characters", "仕入れ目安なし": "No cost", "説明・カテゴリの写し元が無い": "No listing to copy the description and category from", "値段の逆転がある": "Price order is reversed", "フィギュア": "Figures", "記録を外しました": "Record removed", "消した出品なら記録を外す": "Remove record (if deleted)", "停止中のシリーズ出品があります。先にそれを戻せないか見てください": "A stopped series listing exists. Check whether it can be relisted first",
     "⚠ 一覧の一部を読めていません": "⚠ Part of the list could not be loaded",
+    "説明の写し元：同じシリーズの出品": "Description copied from: a listing of the same series",
+    "説明の写し元：別のシリーズの出品（題名・中身・カテゴリは今回の物に直します）": "Description copied from: another series (title, contents and category are replaced)",
+    "同じ種類の写し元（説明・カテゴリ）が、この国にまだ無い": "No listing of the same kind to copy from in this country yet",
     "オーダー数・商品数・バイヤー数はキャンセルを含む": "Orders, items and buyers include cancellations",
     "オーダー数・商品数・バイヤー数はキャンセルを除く": "Orders, items and buyers exclude cancellations",
     "この期間より前の注文が無いので、新規とリピーターは分けられません": "no orders before this period, so new and repeat cannot be told apart",
@@ -53404,12 +53407,30 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     return { works: ok, drop, inv };
   }
   const serBase = (r, g, cc) => { const b = (g.base || {})[cc] || (r.base || {})[cc]; if (b && b.item_id && b.shop_id) return b; for (const w of (serSet(r.id, g.k).add || [])) { const n = ((w.now || {})[cc] || [])[0]; if (n && n.shop_id && n.item_id) return n; } return null; };
+  /* 写し元が同じシリーズの出品か。別のシリーズなら、題名・中身の行・カテゴリ・ブランドはそのまま写さない（12/24 TW の説明文に「鐵拳 Tekken」の中身が残る所だった） */
+  const serBaseOwn = (r, g, cc) => { const b = serBase(r, g, cc); if (!b) return false; const id = String(b.item_id); return serGroups(r).some(x => ((x.have || {})[cc] || []).some(h => String(h.item_id) === id)) || (serSet(r.id, g.k).add || []).some(w => ((w.now || {})[cc] || []).some(n => String(n.item_id) === id)); };
+  const SER_HWCAT = { ps1: 101082, ps2: 101082, ps3: 101082, ps4: 101082, ps5: 101082, xbox: 101083, xbox360: 101083, xboxone: 101083, wii: 101084, wiiu: 101084, ds: 101085, '3ds': 101085, gb: 101086, gbc: 101086, gba: 101086, switch: 101087, switch2: 101087, vita: 101088, psp: 101089, pc: 101090 };   /* Shopee の「ゲーム」の下の番号（get_category・MY と TW で同じ）。無い機種は 101091 Others */
+  function serHwCat(ws) { const n = {}; ws.forEach(w => { const c = SER_HWCAT[serNz(w.hw)] || 101091; n[c] = (n[c] || 0) + 1; }); return Number(Object.keys(n).sort((a, b) => n[b] - n[a])[0]) || 101091; }
+  function serDesc(t, title, works, from, own) {   /* 写し元の説明文から、元の題名と中身の行を今回の物に入れ替える。別のシリーズの名前が残ったら作らない */
+    const bare = x => serNz(String(x || '').replace(/[①-⑳]/g, '')), n = works.length;
+    const out = String(t || '').split('\n').map(l => { const s = l.trim();
+      if (/^商品名稱\s*[：:]/.test(s)) return '商品名稱：' + title;
+      if (/^收錄品項/.test(s)) return '收錄品項（共' + n + '款，請於規格選擇）：' + works.slice(0, 8).map(w => w.en).join('、') + (n > 8 ? '…等' : '');
+      return (s && bare(s) === bare(from)) || /^(\[(used|usado|new|novo|มือสอง|đã qua sử dụng)[^\]]*\]|【(二手|全新)】)/i.test(s) ? title : l; }).join('\n');
+    if (!own) {
+      const known = serNz(title + ' ' + works.map(w => w.en).join(' ')), low = serNz(out);
+      const left = [...new Set(serNz(from).match(/[a-z]{4,}/g) || [])].filter(x => !/^(used|usado|japan|japon|variation|video|games?|series|original|edition|version|japanese|nintendo|sony|playstation|software|discs?|cartridges?|main|types?|with|case|console|switch|wiiu|gamecube|gameboy|advance|qua|dung|hang|nhat|bang|track|star|order|shop|store|small|item|items|time|days|free|check|special)$/.test(x) && !known.includes(x) && new RegExp('(^|[^a-z])' + x + '([^a-z]|$)').test(low));
+      if (left.length) throw new Error('写し元の説明文に、別のシリーズの名前（' + left.slice(0, 3).join('・') + '）が残るので作りません');
+    }
+    return out;
+  }
   const serShops = cc => { const f3 = famInfo(3), s3 = String((f3.shops || {})[cc] || ''); return (state.accounts || []).filter(a => a && a.cc === cc && a.shop_id && String(a.shop_id) !== s3 && famOfLabel(a.label) !== f3.key); };   /* 第3は Amazon の新品だけの店＝ここからは出さない */
   function serShopOf(r, g, cc) { const k = SER.shop[r.id + '|' + g.k + '|' + cc]; const l = serShops(cc); if (k && l.some(a => String(a.shop_id) === k)) return k; const b = serBase(r, g, cc); if (b && l.some(a => String(a.shop_id) === String(b.shop_id))) return String(b.shop_id); return l[0] ? String(l[0].shop_id) : ''; }
   function serBlock(r, g, cc, p) {   /* その国で「作る」を押せない理由（空＝押せる） */
     const j = SER.jobs[serJobKey(r.id, g.k, cc)];
     if (j && (j.nid || ['sent', 'unknown', 'stopped'].includes(j.st))) return j.st === 'done' ? '作成済み' : '途中まで作ってある';
     if (!serBase(r, g, cc)) return '説明・カテゴリの写し元が無い';
+    if (r.cat !== 'game' && !serBaseOwn(r, g, cc)) return '同じ種類の写し元（説明・カテゴリ）が、この国にまだ無い';
     if (!serShopOf(r, g, cc)) return '出せる店が無い';
     if (p.works.length < 2) return '入る明細が2本より少ない';
     if (p.works.length > SER_MAX) return '明細は100本まで（今 ' + p.works.length + '本）';
@@ -53483,7 +53504,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     if (cap && cap - live <= 5) throw new Error('この店は出品枠がいっぱいです（公開中 ' + live + '／上限 ' + cap + '）。別の店を選んでください');
     const lm = /limited|collector|限定|初回/i, cid = SER.cover[r.id + '|' + g.k], first = p.works.find(w => w.id === cid), cov = [...new Set([first].concat(p.works.filter(w => !lm.test(w.en + ' ' + w.ja))).filter(Boolean).map(w => w.img))].slice(0, 3);
     if (!cov.length) throw new Error('表紙にできる写真がありません（限定版は表紙に使いません。表紙を選んでください）');
-    return { id: r.id, g: g.k, cc, shop, title, psku: String(g.psku || r.psku || ''), base: serBase(r, g, cc), works: p.works, cover: cov, pub: !!SER.pub, cond: (serWorks(r, g)[0] || {}).cond || '', same: same.length };
+    return { id: r.id, g: g.k, cc, shop, title, psku: String(g.psku || r.psku || ''), base: serBase(r, g, cc), own: serBaseOwn(r, g, cc), catId: serBaseOwn(r, g, cc) ? 0 : serHwCat(serWorks(r, g).filter(w => p.works.some(x => x.id === w.id))), works: p.works, cover: cov, pub: !!SER.pub, cond: (serWorks(r, g)[0] || {}).cond || '', same: same.length };
   }
   /* 「確かに断られた」と言えない返事は、作られたか分からない扱いにする（押し直しで2つ目を作らない・GAS の公開と同じ語） */
   const serUnknown = m => /server|inner|internal|system|busy|network|unknown|retry|try again|データベースの返事|abort|time|時間|Failed to fetch|NetworkError|JSON|Unexpected token|公式API出品に失敗|fetch失敗|Address unavailable|__DISCONNECTED__/i.test(m);
@@ -53547,7 +53568,8 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       if (!job.nid) {
         say('写し元（カテゴリ・説明・属性）を読んでいます…');
         const b = (await serBaseInfo(plan.base.shop_id, [plan.base.item_id]))[0]; if (!b || !b.category_id) throw new Error('写し元の出品（' + plan.base.item_id + '）を読めませんでした');
-        const desc = String(b.description || ((((b.description_info || {}).extended_description || {}).field_list || []).filter(f => f && f.field_type === 'text' && f.text).map(f => f.text).join('\n')) || '');
+        const desc0 = String(b.description || ((((b.description_info || {}).extended_description || {}).field_list || []).filter(f => f && f.field_type === 'text' && f.text).map(f => f.text).join('\n')) || '');
+        const desc = serDesc(desc0, plan.title, plan.works, b.item_name, plan.own);
         const attrs = (b.attribute_list || []).map(a => ({ attribute_id: a.attribute_id, attribute_value_list: (a.attribute_value_list || []).filter(v => v && v.value_id).map(v => v.value_unit ? { value_id: v.value_id, value_unit: v.value_unit } : { value_id: v.value_id }) })).filter(a => a.attribute_value_list.length);
         const dm = b.dimension || {}, dim = (dm.package_length > 0 && dm.package_width > 0 && dm.package_height > 0) ? { dimension: { package_length: dm.package_length, package_width: dm.package_width, package_height: dm.package_height } } : {};
         /* URL の写真は1枚ずつ取り寄せて上げる（数秒ずつ）＝1回に20枚まで。残りは後で1本ずつ足す */
@@ -53558,7 +53580,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         if (hit) throw new Error('同じ明細を、別のまとめ方で作った（作っている途中の）出品があります。画面を読み直してください');
         await put({ st: 'sent', sentAt: Date.now() }); say('出品を作っています…（非公開・明細 ' + now.length + '本・1〜2分）');
         let cr;
-        try { cr = await openapiAddItem({ shop_id: Number(shop), item_name: plan.title, description: desc || plan.title, images: plan.cover, price: Math.min(...now.map(w => w.price)), stock: 1, weight: Number(b.weight) > 0 ? Number(b.weight) : 0.3, category_id: Number(b.category_id), brand_id: Number((b.brand || {}).brand_id || 0), condition: plan.cond || b.condition || 'USED', publish: false, attribute_list: attrs, tier_name: 'Title', forceTier: true, variations: now.map(w => ({ name: w.en, price: w.price, stock: 1, sku: w.sku, image: w.img })), ...dim }); }
+        try { cr = await openapiAddItem({ shop_id: Number(shop), item_name: plan.title, description: desc || plan.title, images: plan.cover, price: Math.min(...now.map(w => w.price)), stock: 1, weight: Number(b.weight) > 0 ? Number(b.weight) : 0.3, category_id: Number(plan.catId || b.category_id), brand_id: plan.own ? Number((b.brand || {}).brand_id || 0) : 0, condition: plan.cond || b.condition || 'USED', publish: false, attribute_list: attrs, tier_name: 'Title', forceTier: true, variations: now.map(w => ({ name: w.en, price: w.price, stock: 1, sku: w.sku, image: w.img })), ...dim }); }
         catch (e) { const m = String((e && e.message) || e); if (serUnknown(m)) { await put({ st: 'unknown' }); throw new Error('作れたか分かりません（返事が来ませんでした）。少し待って「続きから」を押すと、できているか探してから進みます'); } await put({ sentAt: 0 }); throw new Error('Shopee に断られました：' + apiErrJa(m)); }
         if (!cr || !cr.item_id) { await put({ st: 'unknown' }); throw new Error('返事に商品番号がありません。少し待って「続きから」を押してください'); }
         await put({ nid: String(cr.item_id), st: 'made', tierErr: /^ERROR/.test(String(cr.tier_init || '')) });
@@ -53711,6 +53733,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         <select data-ser="shop" data-cc="${cc}" aria-label="${cc} の店" style="font-size:12px;max-width:180px"${made ? ' disabled' : ''}>${serShops(cc).map(a => `<option value="${esc(String(a.shop_id))}"${String(a.shop_id) === sid ? ' selected' : ''}>${esc(a.label || a.shop_id)}</option>`).join('')}</select><span><b>${made ? (j.ids || []).length : p.works.length}</b> <span>本入る</span></span></div>
         <input type="text" data-ser="title" data-cc="${cc}" value="${esc(tt)}" aria-label="${cc} のタイトル" style="width:100%;font-size:12px;padding:3px 6px;margin-top:6px"${made ? ' disabled' : ''}><div class="smd-dim" style="font-size:10.5px;text-align:right${tt.length > lim ? ';color:#b3261e' : ''}">${tt.length}／${lim}</div>
         ${(g.state || {})[cc] === 'stopped' && !j ? '<div style="font-size:11.5px;color:#b06000">停止中のシリーズ出品があります。先にそれを戻せないか見てください</div>' : ''}${bad && !j ? `<div style="font-size:11.5px;color:#b06000">${esc(bad)}</div>` : ''}${p.inv.length ? `<div style="font-size:11.5px;color:#b3261e">${p.inv.map(([a, b]) => esc(b.en + '（仕入 ' + b.cost + '円・' + paLoc(cc, b.price) + '）が ' + a.en + '（仕入 ' + a.cost + '円・' + paLoc(cc, a.price) + '）より安い')).join('<br>')}</div>` : ''}
+        ${!bad && !j ? `<div class="smd-dim" style="font-size:11px">${serBaseOwn(r, g, cc) ? '説明の写し元：同じシリーズの出品' : '説明の写し元：別のシリーズの出品（題名・中身・カテゴリは今回の物に直します）'}</div>` : ''}
         ${p.drop.length ? `<details style="font-size:11.5px"><summary style="cursor:pointer"><span>入らない明細</span> ${p.drop.length}</summary>${Object.keys(why).map(w => `<div><b>${esc(w)}</b>：${esc(why[w].join('、'))}</div>`).join('')}</details>` : ''}
         ${j ? `<div style="font-size:12px;margin-top:4px">${j.st === 'done' ? serTag('作成済み', '#1a7f37') : serTag(j.st === 'check' ? '確かめが要る' : '途中で止まった', '#b06000')} ${made ? `${e ? `<a href="${e}" target="_blank" rel="noopener">${esc(j.nid)}</a>` : esc(j.nid)} <span>${j.pub === 'NORMAL' ? '公開中' : '非公開'}</span>` : ''}${j.st === 'done' || !(j.nid || ['sent', 'unknown', 'stopped'].includes(j.st)) ? '' : ` <button type="button" class="smd-btn b-write" data-ser="resume" data-cc="${cc}" style="font-size:11.5px;padding:2px 10px"${SER.run ? ' disabled' : ''}>続きから</button>`}
           ${j.msg && !(s && s.t) ? `<div style="color:#b06000">${esc(j.msg)}</div>` : ''}${(j.probs || []).length ? `<ul style="margin:4px 0 0;padding-left:18px;color:#b3261e">${j.probs.slice(0, 8).map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}${j.st === 'done' ? '<div style="color:#1a7f37">写真・値段・SKU・JAN を読み戻して、全部合いました</div>' : ''}${made ? `<button type="button" class="smd-btn" data-ser="forget" data-cc="${cc}" title="Shopee で消した出品の記録を外して、もう一度作れるようにします" style="font-size:11px;padding:1px 8px"${SER.run ? ' disabled' : ''}>消した出品なら記録を外す</button>` : ''}</div>` : ''}
