@@ -2542,7 +2542,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261224-230745';
+  const APP_BUILD = '20261224-231108';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -53346,7 +53346,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
   /* 中身は 01 が作る表：app_kv series_proposals（一覧だけ）と series_prop_<id>（明細・開いた時に1行だけ読む）。ここはどちらも読むだけ。
      ここが書く鍵：series_prop_user（いらない・自分で足したシリーズ・明細の足し引き＝v.items の疎な表・kvWriteMerged で重ねる）と、作った記録 series_make_<id>|<まとまり>|<国>（1回の「作る」で1行）。
      作るのは本人が「作る」を押した時だけ。非公開で作り、読み戻して全部合った時だけ公開する。GAS は今ある口だけを使う（add_item・repair_empty_catalog・add_variation・update_item・unlist_item・listings_refetch）。 */
-  const SER = { rows: null, at: '', note: '', err: '', items: {}, jobs: {}, cat: '', q: '', open: '', works: {}, ttl: {}, werr: {}, part: '', grp: {}, ccs: {}, shop: {}, title: {}, cover: {}, pub: true, say: {}, run: false, find: null, addName: '', addCat: 'game', seq: 0 };
+  const SER = { rows: null, at: '', note: '', err: '', items: {}, jobs: {}, cat: '', q: '', open: '', works: {}, ttl: {}, werr: {}, part: '', slot: {}, slotAt: 0, grp: {}, ccs: {}, shop: {}, title: {}, cover: {}, pub: true, say: {}, run: false, find: null, addName: '', addCat: 'game', seq: 0 };
   const SER_CAT = { game: 'ゲームソフト', console: '本体', tamagotchi: 'たまごっち', card: 'カード', figure: 'フィギュア', cd: 'CD', other: 'その他' };
   const SER_USER = 'series_prop_user', SER_MAX = 100, SER_BEAT = 3 * 60000, SER_SENT = 10 * 60000;
   const serNz = t => String(t || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -53406,6 +53406,15 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     c.forEach((w, i) => { for (let k = i - 1; k >= 0 && inv.length < 5; k--) if (w.cost > c[k].cost * 1.02 && w.price < c[k].price * 0.98) { inv.push([c[k], w]); break; } });
     return { works: ok, drop, inv };
   }
+  /* 店ごとの公開中の数と上限（1件も中身を読まない数え方・10分は使い回す）。満杯の店は「作る」を押す前に分かるようにする */
+  async function serSlots() {
+    if (Date.now() - SER.slotAt < 600000) return; SER.slotAt = Date.now();
+    try {
+      const lim = await serT(baKvGetRaw('shop_item_limit')), caps = {}; ((lim && lim.shops) || []).forEach(x => { if (Number(x.cap)) caps[String(x.shop_id)] = Number(x.cap); }); const key = settings.sbKey;
+      for (const cc of CQ_CCS) for (const a of serShops(cc)) { const id = String(a.shop_id); if (!caps[id]) continue; const x = await serT(fetch(SB_URL + '/rest/v1/listings?select=item_id&status=eq.1&cc=eq.' + cc + '&shop_id=eq.' + encodeURIComponent(id), { method: 'HEAD', headers: { apikey: key, Authorization: 'Bearer ' + key, Range: '0-0', Prefer: 'count=exact' } })), n = Number(String(x.headers.get('content-range') || '').split('/')[1]); if (x.ok && isFinite(n)) SER.slot[id] = { n, cap: caps[id] }; }
+    } catch (_) { SER.slotAt = 0; }   /* 数えられない時は出さない（作る直前にもう一度確かめる） */
+  }
+  const serFull = id => { const s = SER.slot[String(id)]; return !!s && s.cap - s.n <= 5; };
   const serBase = (r, g, cc) => { const b = (g.base || {})[cc] || (r.base || {})[cc]; if (b && b.item_id && b.shop_id) return b; for (const w of (serSet(r.id, g.k).add || [])) { const n = ((w.now || {})[cc] || [])[0]; if (n && n.shop_id && n.item_id) return n; } return null; };
   /* 写し元が同じシリーズの出品か。別のシリーズなら、題名・中身の行・カテゴリ・ブランドはそのまま写さない（12/24 TW の説明文に「鐵拳 Tekken」の中身が残る所だった） */
   const serBaseOwn = (r, g, cc) => { const b = serBase(r, g, cc); if (!b) return false; const id = String(b.item_id); return serGroups(r).some(x => ((x.have || {})[cc] || []).some(h => String(h.item_id) === id)) || (serSet(r.id, g.k).add || []).some(w => ((w.now || {})[cc] || []).some(n => String(n.item_id) === id)); };
@@ -53425,7 +53434,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     return out;
   }
   const serShops = cc => { const f3 = famInfo(3), s3 = String((f3.shops || {})[cc] || ''); return (state.accounts || []).filter(a => a && a.cc === cc && a.shop_id && String(a.shop_id) !== s3 && famOfLabel(a.label) !== f3.key); };   /* 第3は Amazon の新品だけの店＝ここからは出さない */
-  function serShopOf(r, g, cc) { const k = SER.shop[r.id + '|' + g.k + '|' + cc]; const l = serShops(cc); if (k && l.some(a => String(a.shop_id) === k)) return k; const b = serBase(r, g, cc); if (b && l.some(a => String(a.shop_id) === String(b.shop_id))) return String(b.shop_id); return l[0] ? String(l[0].shop_id) : ''; }
+  function serShopOf(r, g, cc) { const k = SER.shop[r.id + '|' + g.k + '|' + cc]; const l = serShops(cc); if (k && l.some(a => String(a.shop_id) === k)) return k; const b = serBase(r, g, cc); const f = b && l.find(a => String(a.shop_id) === String(b.shop_id)) || l[0]; return f ? String(f.shop_id) : ''; }
   function serBlock(r, g, cc, p) {   /* その国で「作る」を押せない理由（空＝押せる） */
     const j = SER.jobs[serJobKey(r.id, g.k, cc)];
     if (j && (j.nid || ['sent', 'unknown', 'stopped'].includes(j.st))) return j.st === 'done' ? '作成済み' : '途中まで作ってある';
@@ -53433,6 +53442,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     if (r.cat !== 'game' && !serBaseOwn(r, g, cc)) return '同じ種類の写し元（説明・カテゴリ）が、この国にまだ無い';
     if (!serShopOf(r, g, cc)) return '出せる店が無い';
     if (p.works.length < 2) return '入る明細が2本より少ない';
+    const sf = serShopOf(r, g, cc); if (serFull(sf)) return 'この店は出品枠がいっぱい（公開中 ' + SER.slot[sf].n + '／上限 ' + SER.slot[sf].cap + '）' + (serShops(cc).some(a => !serFull(a.shop_id)) ? '。別の店なら空きがあります' : '');
     if (p.works.length > SER_MAX) return '明細は100本まで（今 ' + p.works.length + '本）';
     if (p.inv.length) return '値段の逆転がある';
     const t = serTitle(r, g, cc).trim(); if (!t) return 'タイトルが空';
@@ -53790,7 +53800,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       const b = e.target.closest('button[data-ser]'); if (!b || b.disabled) return; const d = b.dataset, [r, g] = cur();
       if (d.ser === 'cat') { SER.cat = d.v; serDraw(); }
       else if (d.ser === 'reload') { if (SER.run) return; b.disabled = true; await serLoad(true); if (SER.open) await serLoadWorks(SER.open); serDraw(); }
-      else if (d.ser === 'open') { SER.open = d.id; SER.find = null; serDraw(); await serLoadWorks(d.id); serDraw(); }
+      else if (d.ser === 'open') { SER.open = d.id; SER.find = null; serDraw(); await serLoadWorks(d.id); serDraw(); await serSlots(); if (SER.open === d.id) serDraw(); }
       else if (d.ser === 'back') { SER.open = ''; SER.find = null; serDraw(); }
       else if (d.ser === 'reworks') { delete SER.werr[SER.open]; serDraw(); await serLoadWorks(SER.open); serDraw(); }
       else if (d.ser === 'dis') { const x = serRow(d.id); if (!x) return; serSaveUser('dis:' + d.id, { at: new Date().toISOString(), name: x.en }); toast('「' + x.en + '」を消しました。下の「いらない」にした物から戻せます'); serDraw(); }
