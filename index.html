@@ -2540,7 +2540,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261224-011300';
+  const APP_BUILD = '20261224-144600';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -30717,10 +30717,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     catch (e) { ingRows = [{ cc: '—', name: '取り込み状況', why: '読めませんでした（' + String((e && e.message) || e).slice(0, 80) + '）＝止まっていないとは言えません', last: '—' }]; }
     const rowsyncRows = (() => {
       if (!settings.depUrl && !settings.openapiUrl) return [];   // 転記を使っていない環境では出さない
-      /* ★2026-10-11 {国}2＝第二アカウント（gs_japan_select）の転記。記録が一度も無い鍵は出さない（下で r が無ければ飛ばす）
-         ★2026-11-16 05（本人「第3アカウントのやつが抜けてる」）：鍵は【本店＝7か国（REGIONS・登録簿が読めなくても必ず見る）】＋【登録簿の本店以外の店＝国＋系統の番号（ph2・ph3…）】。
-         第3の鍵（ph3 など）は転記の側（GAS・row-sync）がまだ書いていない＝記録が無ければ出さない（2店舗目と同じ） */
+      /* 本店の7カ国と、アカウント別の転記記録を読む。第三の5カ国は初回結果が届く前も表示する。 */
       const famSuf = {}; const ccs = REGIONS.map(r => r.cc.toLowerCase()); const out = [];
+      Object.entries(famInfo(3)?.shops || {}).forEach(([cc, shopId]) => { if (shopId) famSuf[cc.toLowerCase() + '3'] = 3; });
       (state.accounts || []).forEach(a => { const fn = a && a.shop_id ? famNoOfAcct(a) : 0, c = String((a && a.cc) || '').toLowerCase(); if (fn > 1 && ccs.indexOf(c) >= 0) famSuf[c + fn] = fn; });
       Object.keys(rowsync || {}).forEach(k => { const m = /^([a-z]{2})([2-9])$/.exec(k); if (m && ccs.indexOf(m[1]) >= 0 && !famSuf[k]) famSuf[k] = Number(m[2]); });   /* 登録簿が読めない時も、記録がある本店以外の鍵（ph2 など）は見る（前の直書きと同じ） */
       Object.keys(famSuf).sort((x, y) => (famSuf[x] - famSuf[y]) || (ccs.indexOf(x.slice(0, 2)) - ccs.indexOf(y.slice(0, 2)))).forEach(k => ccs.push(k));
@@ -30729,11 +30728,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const warming = !newest || (Date.now() - newest) < 4 * 3600000;
       ccs.forEach(cc => {
         const r = (rowsync || {})[cc];
-        if (famSuf[cc] && !r) return;   /* 本店以外（2店舗目・第3）は転記が始まってから見る */
+        if (famSuf[cc] && famSuf[cc] !== 3 && !r) return;
         const okAt = r && r.okAt ? Date.parse(r.okAt) : NaN, at = r && r.at ? Date.parse(r.at) : NaN;
         const hrs = isNaN(okAt) ? Infinity : (Date.now() - okAt) / 3600000;
         let why = '';
-        if (!r) { if (warming) return; why = '記録なし（4時間以上、1回も届いていない）'; }
+        if (!r) {
+          if (famSuf[cc] === 3) why = '初回の転記結果待ち';
+          else { if (warming) return; why = '記録なし（4時間以上、1回も届いていない）'; }
+        }
         else if (r.ok === false && /^🔑/.test(String(r.msg || ''))) why = '🔑 Seller Center のログインが切れています（ログインは本人。終わると注文画面へ自動で戻ります）';   /* ★2026-11-04 row-sync 1.7.0 がログイン画面から知らせる */
         else if (hrs > 4) why = '最後の成功から ' + (isFinite(hrs) ? Math.floor(hrs) + '時間' : '不明') + '（3時間おきのはず）';
         else if (r.ok === false) why = '最後の実行が失敗';
@@ -72543,7 +72545,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const tabNames = [];
     for (const {cc} of REGIONS) {
       const code = cc.toLowerCase();
-      for (const name of [code + '_p', code + '2_p']) {
+      for (const name of [code + '_p', code + '2_p', code + '3_p']) {
         const gid = gids.get(name);
         if (!gid) continue;
         const rows = prOldCsvRows(await read('/export?format=csv&gid=' + gid));
@@ -75125,11 +75127,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (mirrorSheets.length) {
         say(`📄 利益管理表を読み取り中...（${mirrorSheets.map(s => s.ym).join(' ＋ ')}）`);
         const costRows = [];
-        for (const { id } of mirrorSheets) {
+        for (const { id, ym } of mirrorSheets) {
           for (const region of targets) {
             /* ★2026-10-11 第二アカウント（gs_japan_select）は同じブックの {国}2_p。注文番号で別物なので同じ costs に入る */
-            const tabs2 = [region.cc.toLowerCase() + '_p'].concat((state.accounts || []).filter(a => a && String(a.cc || '').toUpperCase() === region.cc && /sub/i.test(String(a.status || ''))).length ? [region.cc.toLowerCase() + '2_p'] : []);
-            for (const tabName of tabs2) {
+            const market = region.cc.toLowerCase();
+            const tabs = [market + '_p'];
+            if ((state.accounts || []).some(a => a && String(a.cc || '').toUpperCase() === region.cc && (famNoOfAcct(a) === 2 || /sub/i.test(String(a.status || ''))))) tabs.push(market + '2_p');
+            if (ym >= '2026-12' && famInfo(3)?.shops?.[region.cc]) tabs.push(market + '3_p');
+            for (const tabName of tabs) {
             try {
               const tbl = await gvizFetch(id, tabName);
               const seen = new Set();
@@ -75147,7 +75152,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
                   if (cost != null) cr.cost = cost;
                   costRows.push(cr); }
               });
-            } catch (e) { if (!/2_p$/.test(tabName)) say(`　${region.cc} シート: ⚠ ${String(e.message).slice(0, 30)}`); }
+            } catch (e) { if (!/[23]_p$/.test(tabName)) say(`　${region.cc} シート: ⚠ ${String(e.message).slice(0, 30)}`); }
             }
           }
         }
@@ -75916,12 +75921,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         st.textContent = '⚠ 注文の読み直しに失敗したので、いま持っている一覧で続けます: ' + (e && e.message);
       }
       const data = {}, partialImageCounts = {};
-      let orderCount = 0, imgNoPic = 0, imgSkipOrd = 0, imgSub = 0, imgShop2 = 0, unknownShop = 0;
+      let orderCount = 0, imgNoPic = 0, imgSkipOrd = 0, imgShop2 = 0, imgShop3 = 0, unknownShop = 0;
       const imgAmbig = [], imgOneLeft = [], incompleteImages = [];
       /* ★2026-10-24 レビュー#7：第二アカウントの注文は本店の表（{国}_p）に無い＝未マッチに入る。件数を出して「書けなかった」と区別する */
       if (!state.accounts) await loadAccounts().catch(() => {});
       /* ★2026-11-16 05（本人「第3アカウントのやつが抜けてる」）：前は登録簿の status が sub（2店舗目）だけを数えていた＝第3の注文が抜けていた → 系統（SHOP_FAMS）が本店以外の店を数える */
-      const imgSubShops = new Set((state.accounts || []).filter(a => a && a.shop_id && famNoOfAcct(a) !== 1).map(a => String(a.shop_id)));
+      const shop3ByMarket = famInfo(3)?.shops || {};
       REGIONS.filter(r => countries ? countries.includes(r.cc.toLowerCase()) : state.enabled.has(r.cc)).forEach(region => {
         const oc = imgByCc ? { status: 'ok', rows: imgByCc[region.cc] || [] } : state.orders.perCountry.get(region.cc);
         // status==='error'(ライブ取得失敗=△DB)でもDBの行は保持されているので使う。loading中と空だけ除外
@@ -75938,12 +75943,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         else if (opt === 'l7') targetSet = new Set(dates.slice(0, 7));
         const cc = region.cc.toLowerCase();
         oc.rows.forEach(r => {
-          if (combined?.has(region.cc) && (!r.shopId || famNoOfShop(r.shopId) !== 2)) return;
+          const thirdShopId = shop3ByMarket[region.cc];
+          const family = thirdShopId && String(r.shopId) === String(thirdShopId) ? 3 : famNoOfShop(r.shopId);
+          if (combined?.has(region.cc) && family === 1) return;
           if (countries) {
             if (!monthPrefixes.has(r.sn.slice(0, 4))) return;
-            if (!r.shopId || !famNoOfShop(r.shopId)) { unknownShop++; return; }
-            if (famNoOfShop(r.shopId) !== 1) return;
+            if (!r.shopId || !family) { unknownShop++; return; }
+            if (family !== 1) return;
           } else if (targetSet && !targetSet.has(r.sn.slice(0, 6))) return;
+          if (family !== 1 && family !== 2 && (family !== 3 || String(r.shopId) !== String(thirdShopId))) { unknownShop++; return; }
           if (!data[cc]) data[cc] = {};
           // ★まとめ買い（1注文に明細が複数）で画像が入らないことがある、の対策（2026-09-10 本人指摘）。
           //   ① 画像が無い明細まで送ると `IMG_CDN + undefined` の【壊れたURL】をシートに書いてしまう → 送らない
@@ -75963,9 +75971,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           if (!use.length) { imgSkipOrd++; return; }
           /* ★2026-10-24 レビュー#6：明細が2つ以上あるのに画像のある明細が1つだけ → 送らない（GAS が全部の行に同じ画像を書いてしまう）。件数と注文番号を出す */
           if (items.length > 1 && use.length === 1) { imgOneLeft.push(r.cc + ' ' + r.sn); return; }
-          /* ★2026-11-27 05（00 事業本部）：2店舗目（gs_japan_select）の注文は {国}2 の鍵で送る＝転記GAS が {国}2_p の AC に書く（前は本店の表に送って「未マッチ」になり、{国}2_p の画像を書く物が無かった）。3店舗目は表が無いので今までどおり */
-          let ccKey = cc;
-          if (r.shopId && imgSubShops.has(String(r.shopId))) { if (famNoOfShop(r.shopId) === 2 && cc !== 'vn') { ccKey = cc + '2'; imgShop2++; } else imgSub++; }
+          const ccKey = cc + (family > 1 ? String(family) : '');
+          if (family === 2) imgShop2++;
+          if (family === 3) imgShop3++;
           if (!data[ccKey]) data[ccKey] = {};
           data[ccKey][r.sn] = use.map(it => ({ name: it.name, variation: it.variation, img: IMG_CDN + it.image }));
           orderCount++;
@@ -76005,8 +76013,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!sidsImg.length) throw new Error('シートID未設定（⚙️設定に「YYYY-MM: ID」を入力）');
       st.textContent += '\n📄 書き込み先: ' + sheetPlanLabel(planImg);
       /* ★2026-11-27 05 レビュー3・4：2店舗目（{国}2）は本店と別の要求で送る＝{国}2_p が無い表・GAS が受け付けない時も本店の AC は止めない。返事に無い鍵は「⚠ 返事が無い」と出す */
-      const dataMain = {}, data2 = {};
-      Object.keys(data).forEach(k => { if (/2$/.test(k)) data2[k] = data[k]; else dataMain[k] = data[k]; });
+      const dataMain = {}, data2 = {}, data3 = {};
+      Object.keys(data).forEach(k => { if (/3$/.test(k)) data3[k] = data[k]; else if (/2$/.test(k)) data2[k] = data[k]; else dataMain[k] = data[k]; });
       const k2 = Object.keys(data2).filter(k => Object.keys(data2[k] || {}).length);
       const addAgg = res => Object.keys(res || {}).forEach(cc => { const a = aggImg[cc] = aggImg[cc] || { wrote: 0, nomatch: 0, skip: 0 }; a.wrote += (res[cc].wrote || 0); a.nomatch += (res[cc].nomatch || 0); a.skip += (res[cc].skip || 0); });
       for (const [i, sid] of sidsImg.entries()) {
@@ -76036,6 +76044,19 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
             k2.forEach(k => img2Warn.push(month + ' ' + k.toUpperCase() + '_p（' + reason + '）'));
           }
         }
+        for (const [key, orders] of Object.entries(data3)) {
+          const target = month >= '2026-12' ? Object.fromEntries(Object.entries(orders).filter(([sn]) => sn.startsWith(prefix))) : {};
+          if (!Object.keys(target).length) continue;
+          const label = month + ' ' + key.toUpperCase() + '_p';
+          const shopId = shop3ByMarket[key.slice(0, 2).toUpperCase()];
+          try {
+            const response = await depPostChecked({ token: settings.depToken, action: 'images', data: { [key]: target }, sheetId: sid, shopId }, r => r.action === 'images' && r.result != null, '画像 ' + label);
+            addAgg(response.result);
+            if (!response.result[key]) missingResults.push(label + '（返事が無い）');
+          } catch (error) {
+            missingResults.push(label + '（' + String(error?.message || error).slice(0, 80) + '）');
+          }
+        }
       }
       writingMonth = '';
       const warnings = [...img2Warn, ...missingResults].join(' ／ ');
@@ -76056,7 +76077,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (warnings) st.textContent += `\n⚠ 結果を確認できなかった表 ${warnings}`;
       if (reportWarnings) st.textContent += '\n⚠ 原票の注文画像 ' + reportWarnings;
       if (unknownShop) st.textContent += `\n⚠ 店舗を確認できない注文 ${unknownShop}件`;
-      if (imgSub) st.textContent += `\nℹ 3店舗目など本店・2店舗目以外の注文 ${imgSub}件は利益管理表に表が無いので「未マッチ」に入っています`;
+      if (imgShop3) st.textContent += `\nℹ maneki_neko_japan の注文 ${imgShop3}件が対象です`;
       if (imgAmbig.length) st.textContent += `\n⚠ まとめ買いで同じ明細が複数ある注文 ${imgAmbig.length}件は、どの行に入れるか決められません（手で確認してください）\n　 ${imgAmbig.slice(0, 8).join('\n　 ')}${imgAmbig.length > 8 ? '\n　 …ほか' + (imgAmbig.length - 8) + '件' : ''}`;
       outcome = partial ? 'partial' : 'done';
     } catch (e) {
