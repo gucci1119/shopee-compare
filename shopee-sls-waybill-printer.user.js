@@ -2,7 +2,7 @@
 // @name         Shopee SLS Waybill Printer
 // @name:ja      【Shopee】🖨 発送伝票をまとめて印刷
 // @namespace    https://frontier-order-manager.com/
-// @version      6.0.4
+// @version      6.0.5
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-sls-waybill-printer.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-sls-waybill-printer.user.js
 // @description  frontier-order-managerから伝票印刷＋Webチャット自動遷移（検索→会話クリックまで自動）
@@ -83,7 +83,14 @@
     const source = mHash ? hash : search;
     const pkgMatch = source.match(/[&?]pkg=(\d+)/);
     const pkgIdx = pkgMatch ? parseInt(pkgMatch[1]) : 0;
-    history.replaceState(null, '', location.pathname);
+    const shopParams = new URLSearchParams(search).getAll('cnsc_shop_id');
+    const scopedShop = shopParams[0] || '';
+    if (shopParams.length && (shopParams.length !== 1 || !/^\d{1,15}$/.test(scopedShop))) {
+      slsLog('✗ ERROR: 店舗IDを確認できません');
+      return;
+    }
+    const scopedQuery = scopedShop ? '?cnsc_shop_id=' + scopedShop : '';
+    history.replaceState(null, '', location.pathname + scopedQuery);
     const domain = location.hostname;
     const langMap = {
       'seller.shopee.ph': 'en-ph',
@@ -100,6 +107,7 @@
     // 同一ドメインなのでfetchを使用（GM_xmlhttpRequestはdocument-startで不安定）
     const gGet = async (path, params = {}) => {
       const qs = new URLSearchParams(params);
+      if (scopedShop) qs.set('cnsc_shop_id', scopedShop);
       const sep = qs.toString() ? '?' : '';
       const r = await fetch(`https://${domain}${path}${sep}${qs}`, {
         method: 'GET', credentials: 'include',
@@ -111,6 +119,7 @@
     };
     const gPost = async (path, body, ep = {}) => {
       const qs = new URLSearchParams(ep);
+      if (scopedShop) qs.set('cnsc_shop_id', scopedShop);
       const sep = qs.toString() ? '?' : '';
       const r = await fetch(`https://${domain}${path}${sep}${qs}`, {
         method: 'POST', credentials: 'include',
@@ -125,6 +134,10 @@
 
     (async () => {
       try {
+        if (scopedShop) {
+          const seller = await gGet('/api/selleraccount/shop_info/');
+          if (String(seller.data?.shop_id || '') !== scopedShop) throw new Error('伝票リンクの店舗とSeller Centerの店舗が一致しません');
+        }
         // 1. order_sn → order_id
         slsLog(`STEP2: search_order_list_index (${orderSn})...`);
         const s = await gPost('/api/v3/order/search_order_list_index', {
@@ -136,6 +149,7 @@
         });
         const idx = s.data?.index_list?.[0];
         if (!idx) throw new Error('Order not found');
+        if (scopedShop && String(idx.shop_id || '') !== scopedShop) throw new Error('注文の店舗が伝票リンクの店舗と一致しません');
         { const bad = slsSnMismatch(idx, orderSn); if (bad) throw new Error('一覧の先頭が別の注文（' + bad + '）'); }
         slsLog(`STEP2 OK: order_id=${idx.order_id}`);
 
