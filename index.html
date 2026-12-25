@@ -2542,7 +2542,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261225-184700';
+  const APP_BUILD = '20261226-062000';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -36831,6 +36831,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-26', items: [
+      '💰 <b>DB同期で、利益管理表の表が無くなった・名前が変わった時も気づけるようにしました</b>。これまでは、無い名前で読むと Google が別の表を「ok」で返すため、仕入額と入金が読めていないのに何も出ませんでした。本店の表と、前の月にはある2店舗目・3店舗目の表が見つからない時は ⚠ と表の名前を出します。その月にもともと無い表は ⚠ を付けずに1行だけ出します。',
+    ] },
     { date: '2026-12-25', items: [
       '💰 <b>利益管理表の「読めない」「失敗」を、黙って進めないようにしました</b>。①DB同期で2店舗目・3店舗目の表が読めない時、表の名前を1行出します（その月の表がもともと無い時は出しません）。②「利益管理表を更新」で入金（My Income）の転記が失敗・途中で終わった時は、商品画像へ進まずに止まり、止まった所と理由を出します。',
       '📚 <b>「シリーズの提案・作成」を、1回押すだけで出せるようにしました</b>（本人「ワンタッチでできるようにして」「開くって、内訳として直下に開いて欲しい」「少ないってどうカウントしてるん？」）。①行の「出す」を1回押すと、足りなくて枠が空いている国の全部へ、非公開で作る → 読み戻す → 合えば公開、まで順番に進みます。国の札を押すとその国だけに出します。押してから5秒は取り消せます。②「開く」はその行のすぐ下に内訳を開き、もう一度押すと閉じます。直しかけの名前や値段は残ります。③足りない国は「PH 7/30」のように本数で出します（6割未満＝少ない）。④同じシリーズがもうあれば出しません。赤字・安すぎる目安・値段の逆転・写真なしの明細は自動で外し、理由を出します。⑤公開した物は「BR 12/25 公開」と残り、「出した物」で閲覧・いいね・カート・売れた本数・売上・粗利・7日/14日/30日の時の数を見られます。',
@@ -76114,7 +76117,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const mirrorSheets = [...new Set([jstYm(), prevYmOf(jstYm())])].map(ym => ({ ym, id: sheetIdForMonth(ym) })).filter(x => x.id);
       if (mirrorSheets.length) {
         say(`📄 利益管理表を読み取り中...（${mirrorSheets.map(s => s.ym).join(' ＋ ')}）`);
-        const costRows = [], missTabs = [], unsureTabs = [], tabLists = {};
+        const costRows = [], missTabs = [], unsureTabs = [], goneTabs = [], noneTabs = [], tabLists = {};
+        const tabsOf = async bookId => bookId in tabLists ? tabLists[bookId] : (tabLists[bookId] = await profitTabNames(bookId));   // 読めなかった時だけ・1つのブックで1回
         for (const { id, ym } of mirrorSheets) {
           for (const region of targets) {
             /* ★2026-10-11 第二アカウント（gs_japan_select）は同じブックの {国}2_p。注文番号で別物なので同じ costs に入る */
@@ -76125,6 +76129,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
             for (const tabName of tabs) {
             try {
               const tbl = await gvizFetch(id, tabName);
+              /* ★2026-12-26 05-11：無い名前で読むと、Google は「ok」で先頭の表（売上・6列）を返す。{国}_p は仕入額の AL（38列目）まで必ずある＝足りない時は別の表 */
+              if (Array.isArray(tbl.cols) && tbl.cols.length < 38) throw new Error(`表 ${ym} ${tabName} が見つからない（名前が違う？）`);
               const seen = new Set();
               (tbl.rows || []).forEach(row => {
                 const c = row.c || [];
@@ -76143,10 +76149,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
             } catch (e) {
               if (!/[23]_p$/.test(tabName)) say(`　${region.cc} シート: ⚠ ${String(e.message).slice(0, 30)}`);
               else {
-                /* ★2026-12-25 05-11（12/25 レビュー）：一覧に本店の表があり、この表だけ無い時は「もともと無い」＝出さない。それ以外は読めなかった表として出す */
-                if (!(id in tabLists)) tabLists[id] = await profitTabNames(id);
-                const have = tabLists[id];
-                if (!(have && have.has(market + '_p') && !have.has(tabName))) (have ? missTabs : unsureTabs).push(ym + ' ' + tabName.slice(0, -2).toUpperCase() + '_p');
+                /* ★2026-12-25 05-11（12/25 レビュー）：一覧に本店の表があり、この表だけ無い時は「無い表」。それ以外は読めなかった表として出す
+                   ★2026-12-26：無い表のうち、前の月のブックにはある物は ⚠（名前が変わった・消えた見込み）。前の月にも無い物は ⚠ を付けない */
+                const have = await tabsOf(id), label = ym + ' ' + tabName.slice(0, -2).toUpperCase() + '_p';
+                if (have && have.has(market + '_p') && !have.has(tabName)) {
+                  const older = mirrorSheets.find(x => x.ym < ym), before = older ? await tabsOf(older.id) : null;
+                  (before && before.has(tabName) ? goneTabs : noneTabs).push(label);
+                } else (have ? missTabs : unsureTabs).push(label);
               }
             }
             }
@@ -76156,6 +76165,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         await sbUpsert('costs', costRows.filter(r => 'cost' in r), 'cc,sn');
         await sbUpsert('costs', costRows.filter(r => !('cost' in r)), 'cc,sn');
         say(`📄 仕入額/入金ミラー ${costRows.length}件 保存 ✅（今月＋先月）`);
+        if (goneTabs.length) say(`　2店舗目・3店舗目の表: ⚠ 前の月にはあるのに見つからない表 ${goneTabs.join('・')}（表の名前が変わっていないか見てください）`);
+        if (noneTabs.length) say(`　2店舗目・3店舗目の表: その月に無い表 ${noneTabs.join('・')}`);   // ⚠ を付けない
         if (missTabs.length) say(`　2店舗目・3店舗目の表: ⚠ 読めなかった表 ${missTabs.join('・')}`);
         if (unsureTabs.length) say(`　2店舗目・3店舗目の表: 読めず、表があるかも確かめられなかった ${unsureTabs.join('・')}`);   // ⚠ を付けない＝元々無い表で毎回「一部失敗」にしない
       } else {
