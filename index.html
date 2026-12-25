@@ -2542,7 +2542,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261225-033851';
+  const APP_BUILD = '20261225-184700';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -10021,6 +10021,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "▶ 注文明細を入れ替え": "▶ Replace order details",
     "▶ 利益管理表を更新": "▶ Update profit sheet",
     "⏳ My Income を取得中…": "⏳ Loading My Income…",
+    "❌ My Income（F/G）で止まりました。商品画像（AC）は更新していません。": "❌ Stopped at My Income (F/G). Product images (AC) were not updated.",
     "⏳ 商品画像を更新中…": "⏳ Updating product images…",
     "▶ 入金予定額を転記": "▶ Write pending income",
     "▶ 商品画像を転記": "▶ Write item images",
@@ -36831,6 +36832,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-25', items: [
+      '💰 <b>利益管理表の「読めない」「失敗」を、黙って進めないようにしました</b>。①DB同期で2店舗目・3店舗目の表が読めない時、表の名前を1行出します（その月の表がもともと無い時は出しません）。②「利益管理表を更新」で入金（My Income）の転記が失敗・途中で終わった時は、商品画像へ進まずに止まり、止まった所と理由を出します。',
       '📚 <b>「シリーズの提案・作成」を、1回押すだけで出せるようにしました</b>（本人「ワンタッチでできるようにして」「開くって、内訳として直下に開いて欲しい」「少ないってどうカウントしてるん？」）。①行の「出す」を1回押すと、足りなくて枠が空いている国の全部へ、非公開で作る → 読み戻す → 合えば公開、まで順番に進みます。国の札を押すとその国だけに出します。押してから5秒は取り消せます。②「開く」はその行のすぐ下に内訳を開き、もう一度押すと閉じます。直しかけの名前や値段は残ります。③足りない国は「PH 7/30」のように本数で出します（6割未満＝少ない）。④同じシリーズがもうあれば出しません。赤字・安すぎる目安・値段の逆転・写真なしの明細は自動で外し、理由を出します。⑤公開した物は「BR 12/25 公開」と残り、「出した物」で閲覧・いいね・カート・売れた本数・売上・粗利・7日/14日/30日の時の数を見られます。',
       '🖼 <b>「シリーズの提案・作成」の一覧に、写真と日本語名を足しました</b>（本人「画像必要やろ？」）。シリーズ名の左に、売れた数の多い明細から順に写真を4枚まで並べます。押すと大きく出ます。開いた後の明細の写真も、作る時に使う物と同じ写真です。日本語名は、確かな和名がある物だけ出し、日本語でも探せます。'
     ] },
@@ -73105,6 +73107,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
 
   // ---------------- gviz（利益管理表の読み取り・Googleログインセッション利用） ----------------
+  /* ★2026-12-25 05-11：利益管理表のブックにある表の名前。読めない・形が違う時は null（＝表の有無は分からない）。表の読み取りに失敗した時だけ呼ぶ */
+  async function profitTabNames(sheetId) {
+    try {
+      const response = await fetch('https://docs.google.com/spreadsheets/d/' + sheetId + '/htmlview', { credentials: 'omit', signal: AbortSignal.timeout(15000) });
+      if (!response.ok) return null;
+      const names = Array.from((await response.text()).matchAll(/items\.push\(\{name: "([^"]+)", pageUrl:/g), match => match[1]);
+      return names.length ? new Set(names) : null;
+    } catch (_) { return null; }
+  }
   let gvizSeq = 0;
   function gvizFetch(sheetId, sheetName) {
     return new Promise((resolve, reject) => {
@@ -76103,7 +76114,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const mirrorSheets = [...new Set([jstYm(), prevYmOf(jstYm())])].map(ym => ({ ym, id: sheetIdForMonth(ym) })).filter(x => x.id);
       if (mirrorSheets.length) {
         say(`📄 利益管理表を読み取り中...（${mirrorSheets.map(s => s.ym).join(' ＋ ')}）`);
-        const costRows = [];
+        const costRows = [], missTabs = [], unsureTabs = [], tabLists = {};
         for (const { id, ym } of mirrorSheets) {
           for (const region of targets) {
             /* ★2026-10-11 第二アカウント（gs_japan_select）は同じブックの {国}2_p。注文番号で別物なので同じ costs に入る */
@@ -76129,7 +76140,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
                   if (cost != null) cr.cost = cost;
                   costRows.push(cr); }
               });
-            } catch (e) { if (!/[23]_p$/.test(tabName)) say(`　${region.cc} シート: ⚠ ${String(e.message).slice(0, 30)}`); }
+            } catch (e) {
+              if (!/[23]_p$/.test(tabName)) say(`　${region.cc} シート: ⚠ ${String(e.message).slice(0, 30)}`);
+              else {
+                /* ★2026-12-25 05-11（12/25 レビュー）：一覧に本店の表があり、この表だけ無い時は「もともと無い」＝出さない。それ以外は読めなかった表として出す */
+                if (!(id in tabLists)) tabLists[id] = await profitTabNames(id);
+                const have = tabLists[id];
+                if (!(have && have.has(market + '_p') && !have.has(tabName))) (have ? missTabs : unsureTabs).push(ym + ' ' + tabName.slice(0, -2).toUpperCase() + '_p');
+              }
+            }
             }
           }
         }
@@ -76137,6 +76156,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         await sbUpsert('costs', costRows.filter(r => 'cost' in r), 'cc,sn');
         await sbUpsert('costs', costRows.filter(r => !('cost' in r)), 'cc,sn');
         say(`📄 仕入額/入金ミラー ${costRows.length}件 保存 ✅（今月＋先月）`);
+        if (missTabs.length) say(`　2店舗目・3店舗目の表: ⚠ 読めなかった表 ${missTabs.join('・')}`);
+        if (unsureTabs.length) say(`　2店舗目・3店舗目の表: 読めず、表があるかも確かめられなかった ${unsureTabs.join('・')}`);   // ⚠ を付けない＝元々無い表で毎回「一部失敗」にしない
       } else {
         say(`📄 利益管理表ミラー: スキップ（${jstYm()} 等のシートID未設定。⚙️設定に「${jstYm()}: ID」を追加）`);
       }
@@ -76670,6 +76691,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         ast.textContent = rowStatus + '\n⚠ 入金結果を確認できませんでした。画像の更新は保留中です。';
         return out;
       }
+      /* ★2026-12-25 05-11（12/25 レビュー）：failed・始まる前に終わった時（undefined）も画像へ進まない。一部だけ書けた時（partial）は今までどおり進む */
+      if (payout !== 'done' && payout !== 'partial') {
+        const lines = String((document.getElementById('dep-status') || {}).textContent || '').split('\n').map(line => line.trim()).filter(Boolean);
+        const reason = lines.filter(line => line.includes('❌') && !line.startsWith('⚠')).pop() || lines.pop();
+        ast.textContent = rowStatus;
+        ast.append('\n❌ My Income（F/G）で止まりました。商品画像（AC）は更新していません。');   // 別の文字ノード＝英語の辞書が当たる
+        if (reason) ast.append('\n' + reason);
+        return out;
+      }
       ast.textContent = rowStatus + '\n⏳ 商品画像を更新中…';
       const images = await imgRun({ countries: confirmed, imageReports: out.imageReports, manualRun });
       const stageLabel = { done: '更新済み', empty: '対象なし', partial: '一部未確認' };
@@ -76717,6 +76747,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const paint = () => { st.textContent = targets.map(r => `${r.cc}: ${lines[r.cc] || '待機中'}`).join('\n'); };
     let plan = null;   // ★2026-10-24 レビュー#20：catch から「どのシートか」を記録できるよう try の外に（前は事業計画の plan を指していた）
     const failedSheets = [];   // ★レビュー#4：書けなかったシート
+    let sheetErr = '';
     let outcome = 'failed';
     try {
       const live = countries ? await detectShopIds(targets, 12000) : null;
@@ -76747,7 +76778,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         const resp = await depPostChecked({ token: settings.depToken, mode, data, sheetId: sid }, r => r.result != null && r.mode != null, 'F/G');
         // ★1枚目が成功して2枚目で落ちると、throwで集計表示ごと消えて「どこまで書けたか」が分からなくなっていた。
         //   落ちたシートだけを記録して次のシートへ進む。
-        if (!resp.ok) { st.textContent += `\n❌ シート${sids.indexOf(sid) + 1}/${sids.length} は失敗（${resp.error || 'GAS応答エラー'}）。このシートだけやり直してください`;
+        if (!resp.ok) { const why = `\n❌ シート${sids.indexOf(sid) + 1}/${sids.length} は失敗（${resp.error || 'GAS応答エラー'}）。このシートだけやり直してください`;
+          st.textContent += why; sheetErr += why;   // ★2026-12-25 05-11：下の描き直しで消えていた理由の行を残す
           { const pe = plan.list[sids.indexOf(sid)]; failedSheets.push((pe && pe.ym) || ('シート' + (sids.indexOf(sid) + 1))); }
           continue; }
         targets.forEach(r => {
@@ -76769,10 +76801,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         ? `\n⚠ 一部だけ書きました：成功=${okCc.join('/') || 'なし'} ／ 取得できず=${failed.join('/')}\n　→ 取得できなかった国は、中継（Tampermonkey）とShopeeのログインを確かめてもう一度実行してください（書けた国は二重にはなりません）`
         : (failedSheets.length ? '' : `\n✅ 完了（${sheetPlanLabel(plan)}）`);
       const allSheetsNg = failedSheets.length && failedSheets.length === sids.length;
-      if (failedSheets.length) st.textContent += `\n⚠ 書けなかったシート：${failedSheets.join('・')}（上の❌の行）→ そのシートだけもう一度実行してください`;
+      if (failedSheets.length) st.textContent += sheetErr + `\n⚠ 書けなかったシート：${failedSheets.join('・')}（上の❌の行）→ そのシートだけもう一度実行してください`;
       depRunsSave(depRecordRow('入金F/G', plan, (failed.length ? ('一部だけ 成功=' + okCc.join('/') + ' 失敗=' + failed.join('/')) : (allSheetsNg ? '失敗' : failedSheets.length ? '一部だけ' : '完了'))
         + (failedSheets.length ? ' 書けなかったシート=' + failedSheets.join('/') : ''), manualRun));
-      outcome = failed.length || failedSheets.length ? 'partial' : 'done';
+      /* ★2026-12-25 05-11：どのシートにも書けた結果が無い時は failed（前は partial で画像へ進んでいた） */
+      outcome = failedSheets.length && !Object.keys(agg).length ? 'failed' : (failed.length || failedSheets.length ? 'partial' : 'done');
     } catch (e) {
       if (isTimeoutErr(e)) {
         st.textContent += depTimeoutMsg();
