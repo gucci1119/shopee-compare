@@ -1866,6 +1866,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           <button type="button" id="pc-q-dryreq" class="smd-btn" style="font-size:11px;padding:2px 9px" title="実際に Shopee に出す時と同じ順で、出す先の Request page・公開・予約出品・写真の決まり・値段の差・同じ見積もり番号などを読むだけ。Shopee には何も書きません">🧪 出す前の確認だけ（Shopee には書かない）</button>
           <button type="button" id="pc-q-updreq" class="smd-btn" style="font-size:11px;padding:2px 9px" title="同じ見積もり番号の明細を、今の見積もりの名前・値段・在庫・写真・SKU に書き換えます（明細を増やさない・消さない）。注文が入っている明細は止めます。先に試しで変わる所を出します">♻ 作り直す</button>
           <span id="pc-q-msg" class="smd-dim"></span></div>
+        <div id="pc-q-refback" style="display:none;margin:4px 0;padding:5px 9px;border:1px solid #f0d3a8;background:#fff8e6;border-radius:7px;font-size:12px;color:#8a5a00"></div>
         <button type="button" class="smd-btn" id="pc-q-profit-continue" hidden>この価格で今回だけ続ける</button>
       </div>
   </div>
@@ -2542,7 +2543,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261226-231500';
+  const APP_BUILD = '20261227-003000';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -3838,11 +3839,42 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   function varDelLock(shopId, itemId) {
     const k = String(shopId) + ':' + String(itemId);
     const at = _varDelBusy.get(k);
+    { const st = varDelStale(itemId); if (st) throw new Error(st); }
     if (at && Date.now() - at < 10 * 60 * 1000) {
       throw new Error('⏳ この商品の明細削除がまだ実行中です（' + Math.round((Date.now() - at) / 1000) + '秒経過）。\n終わって一覧を開き直してから、もう一度選び直してください。\n※途中で重ねると、選んでいない明細が消えます。');
     }
     _varDelBusy.set(k, Date.now());
     return () => { _varDelBusy.delete(k); };
+  }
+  /* ★2026-12-27 高の読み直し：詰め直し削除は、明細が消えた後に「写真がずれている」などで ok:false を返すことがある。「失敗」と出して一覧も古いままだと、もう一度押した時に別の明細を消す。
+     → 消えたかどうかを返事で見分けて言い、一覧を読み直す。読み直せるまで、その商品の明細の削除は受け付けない（_varDelStale＝商品番号 → この時刻より後に始めた読み直しだけを有効とみなす） */
+  const _varDelStale = new Map();
+  function varDelStale(itemId) {
+    const t = _varDelStale.get(String(itemId)); if (!t) return '';
+    const w = Math.ceil((t - Date.now()) / 60000);
+    return '前の削除のあと、この商品の一覧をまだ読み直せていません' + (w > 0 ? '（サーバー側でまだ動いていることがあります。あと約' + w + '分）' : '') + '。\n出品一覧でこの商品の 🔄 を押して読み直してから、消す明細を選び直してください。\n※古い一覧のまま消すと、選んでいない明細が消えることがあります。';
+  }
+  /* 削除の例外を見分ける：null＝何も動いていない（今までどおりの失敗）／done＝明細は消えている／それ以外＝並びだけ動いた・分からない */
+  function varDelAfter(e) {
+    const r = e && e.res, m = String((e && e.message) || e || '');
+    if (!r || r.mode !== 'shift') return /__DISCONNECTED__/.test(m) ? { done: false, wait: /時間内/.test(m) ? 90000 : 360000, msg: '明細が消えたか分かりません（返事が来ませんでした。サーバー側で続いていることがあります）。' } : null;
+    const nm = a => { const l = a.map(x => String((x && (x.option || x.name)) || '')).filter(Boolean); return l.slice(0, 8).join(' / ') + (l.length > 8 ? ' ほか' + (l.length - 8) + '件' : ''); };
+    const done = Number(r.removed) > 0 && !/一時枠（__del）の削除/.test(String(r.stage_error || '')), why = String(r.error || m).replace(/^⚠\s*/, ''), p = [];
+    if (!done) return { done: false, wait: 0, msg: '削除は終わっていません。' + why };
+    if ((r.photo_mismatch || []).length) p.push('写真がずれている明細があります：' + nm(r.photo_mismatch) + '（店によっては、直って見えるまで十数分かかります）');
+    if ((r.mismatch || []).length) p.push('値段・在庫・SKU がずれている明細があります：' + nm(r.mismatch));
+    if (r.stage_error) p.push(String(r.stage_error));
+    return { done: true, wait: 0, msg: '削除は済みました。' + (p.length ? p.join('\n') : why) };
+  }
+  async function varDelRecover(cc, itemId, sid, e) {
+    const a = varDelAfter(e); if (!a) return null;
+    _varDelStale.set(String(itemId), Date.now() + a.wait);
+    try { const ck2 = cc + '|' + itemId; openCatalogEditor._cache.delete(ck2); openCatalogEditor._infl.delete(ck2); } catch (_) {}
+    if (a.wait) setTimeout(() => { try { refreshOneListing(cc, itemId, sid); } catch (_) {} }, a.wait + 1000);   /* サーバー側がまだ動いているかもしれない間の一覧は当てにならない＝終わる頃に読み直す */
+    else { try { await refreshOneListing(cc, itemId, sid); } catch (_) {} }
+    a.fresh = !_varDelStale.has(String(itemId));
+    a.msg += '\n\n' + (a.fresh ? '一覧は読み直しました。続けて消す時は、今の一覧で選び直してください。' : a.wait ? '約' + Math.ceil(a.wait / 60000) + '分後に、一覧を自動で読み直します。それまで、この商品の明細の削除は押せません。残っていれば、読み直した後の一覧で選び直してください。' : '⚠ 一覧を読み直せませんでした。出品一覧でこの商品の 🔄 を押して読み直すまで、この商品の明細の削除は押せません。');
+    return a;
   }
   /* 🤖自動出品の担当が「2台目（別Googleアカウント）」の時は、🤖の操作だけそちらのGASへ送る。
      ★本体へ送っても断られる（担当でない側は動かない＝同じ作品を二重に出さないための作り）。
@@ -4076,6 +4108,66 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     } catch (e) { console.warn('[詰め直しの後から効いた分] 読めませんでした', e && e.message); }
   }
   setTimeout(() => { shiftPendingApplyTick(); setInterval(shiftPendingApplyTick, 10 * 60000); }, 90000);
+  /* ★2026-12-26 バグ高5：詰め直し削除の返事が来た時、付け替えの前に「当てた」印を付けていた＝JAN の台帳・在庫0固定をまだ読めていない／保存が通らないと、
+     二度と当たらず古い番号に残った（別の作品に JAN・在庫0固定が付く）。→ 返事の移動の表をこの端末に控え（smdShiftTodo）、台帳を読めている時に当て、保存が通ってから印を付けて控えを消す。
+     通らなければ元に戻して控えに残し、10分ごと・次に開いた時にやり直す。同じカタログの分は古い順に1つずつ。保存は通ったのに控えが残った時（途中で閉じた）は、当てる前の値と比べて2回当てない */
+  const SHIFT_TODO_K = 'smdShiftTodo';
+  function shiftTodoGet() { try { const a = JSON.parse(localStorage.getItem(SHIFT_TODO_K) || '[]'); return Array.isArray(a) ? a.filter(x => x && x.rid && Array.isArray(x.moves)) : []; } catch (_) { return []; } }
+  function shiftTodoSet(a) { try { localStorage.setItem(SHIFT_TODO_K, JSON.stringify(a)); return true; } catch (_) { return false; } }
+  function shiftTodoPut(rid, o) { return shiftTodoSet(shiftTodoGet().map(x => x.rid === rid ? Object.assign(x, o) : x)); }
+  function shiftTodoDrop(rid) { return shiftTodoSet(shiftTodoGet().filter(x => x.rid !== rid)); }
+  const shiftLedgerOk = () => !!(settings.sbSecret && productIds && kvOk.product_ids && !_pidsLoading && lstMeta !== null && kvOk.listing_meta && !window._lstMetaLoading);
+  /* 次に当てられる1件：同じカタログにもっと古い控えがある物・当てている途中（5分以内）の物は飛ばす */
+  function shiftTodoNext(skip) { const seen = new Set(); for (const t of shiftTodoGet().sort((a, b) => a.at - b.at)) { const id = String(t.item_id); if (seen.has(id)) continue; seen.add(id); if (skip && skip.has(t.rid)) continue; if (Date.now() - Number(t.busyAt || 0) < 5 * 60000) continue; return t; } return null; }
+  function shiftTodoNow(t) {   /* 動く明細の今の値（JAN など・在庫0固定） */
+    const id = String(t.item_id), k0 = ((lstMeta || {})[id] || {}).keep0m || {}, pid = {}, k = {};
+    [].concat(...t.moves.map(m => [m[0], m[1]]), t.gone || []).map(String).forEach(m => { const x = productIds['id:' + id + '#' + m] || {}; pid[m] = [x.jan, x.mpn, x.own, x.jp].map(v => String(v || '').trim()).join('|'); k[m] = k0[m] ? '1' : ''; });
+    return { pid, k };
+  }
+  function shiftTodoAlready(t, now, part, empty) {   /* 前の回の保存が通っていたか＝今の値が、当てた後の形とぴったり同じ */
+    const b = (t.pre || {})[part]; if (!b) return false; const w = Object.assign({}, b);
+    t.moves.forEach(m => { w[m[1]] = b[m[0]]; }); (t.gone || []).forEach(g => { w[g] = empty; });
+    const ks = Object.keys(w); return ks.some(x => w[x] !== b[x]) && ks.every(x => now[part][x] === w[x]);
+  }
+  function shiftTodoApply(t) {   /* 台帳を読めている時だけ呼ぶ。手元はすぐ変わる。返り値＝保存が通ったか */
+    const now = shiftTodoNow(t), rr = { moves: t.moves, gone: t.gone || [], llog: t.llog || null, revertOnFail: true, skipPid: shiftTodoAlready(t, now, 'pid', '|||'), skipMeta: shiftTodoAlready(t, now, 'k', '') };
+    shiftTodoPut(t.rid, { busyAt: Date.now(), pre: { pid: rr.skipPid ? t.pre.pid : now.pid, k: rr.skipMeta ? t.pre.k : now.k } });
+    let p; try { pidRekeyAfterShift(t.item_id, rr); p = (rr.skipPid && !rr.__metaP) ? Promise.resolve(true) : (rr.savedP || Promise.resolve(false)); } catch (e) { p = Promise.resolve(false); }
+    return p.then(ok => { if (ok) { shiftMarkApplied(t.rid); shiftTodoDrop(t.rid); } else { shiftTodoPut(t.rid, { busyAt: 0, ng: (Number(t.ng) || 0) + 1 }); try { logAct('出品', '詰め直しの付け替えの保存が通らず', String(t.item_id), 'この端末に控えたまま＝10分後にやり直す'); } catch (_) {} } return ok; });
+  }
+  let _shiftTodoBusy = false;
+  async function shiftTodoRun() {
+    if (_shiftTodoBusy || demoOn() || !settings.sbSecret || !shiftTodoGet().length) return;
+    _shiftTodoBusy = true;
+    const body = async () => {
+      const old = shiftTodoGet().filter(t => Date.now() - t.at > 7 * 86400000);
+      old.forEach(t => { shiftTodoDrop(t.rid); try { toast('⚠ 明細の削除（中身を前へ詰めて、末尾だけ消す）の付け替えが7日できませんでした（商品番号 ' + t.item_id + '）。JAN・在庫0固定を出品一覧で確かめてください', 10000); } catch (_) {} try { logAct('出品', '詰め直しの付け替えをあきらめた（7日）', String(t.item_id), JSON.stringify({ moves: t.moves, gone: t.gone }).slice(0, 400)); } catch (_) {} });
+      const skip = new Set(); let t;
+      while ((t = shiftTodoNext(skip))) {
+        if (!shiftLedgerOk()) {
+          try { await ensureProductIds(); } catch (_) {}
+          if (!kvOk.listing_meta || lstMeta === null || window._lstMetaLoading) { try { await Promise.race([lstLoadMeta(), new Promise(z => setTimeout(z, 90000))]); } catch (_) {} }
+          if (!shiftLedgerOk()) return;   /* 読めない＝控えたまま。次の回に */
+          continue;   /* 待っている間に別のタブが当てたかもしれない＝選び直す */
+        }
+        skip.add(t.rid); const n = t.moves.length;
+        if (await shiftTodoApply(t)) { try { toast('🔁 控えておいた明細の番号の付け替え（JAN・在庫0固定）を当てました（商品番号 ' + t.item_id + '・' + n + '件の移動）', 6000); } catch (_) {} }
+      }
+    };
+    try { if (navigator.locks && navigator.locks.request) await navigator.locks.request('smdShiftTodo', { ifAvailable: true }, lk => lk ? body() : null); else await body(); }
+    catch (e) { console.warn('[詰め直しの付け替え] できませんでした', e && e.message); }
+    finally { _shiftTodoBusy = false; }
+  }
+  function shiftTodoTake(params, r) {   /* 返事が来た時 */
+    if (r.__taken) return; r.__taken = true;
+    const t = { rid: params.rid, item_id: String(params.item_id), shop_id: String(params.shop_id || ''), moves: r.moves, gone: r.gone || [], llog: r.llog ? { n: Number(r.llog.n) || 0 } : null, at: Date.now() };
+    if (!shiftTodoSet(shiftTodoGet().concat([t]))) { shiftMarkApplied(params.rid); pidRekeyAfterShift(params.item_id, r); return; }   /* 控えられない端末は今までどおり */
+    const mine = shiftLedgerOk() && shiftTodoGet().filter(x => String(x.item_id) === t.item_id).length === 1;   /* 同じカタログの前の分がまだなら、終わってから順に */
+    if (mine) { shiftTodoApply(t).then(ok => { if (ok) shiftTodoRun(); }); return; }
+    if (!shiftLedgerOk()) { try { toast('⏳ 明細の番号が入れ替わりました。JAN・在庫0固定の付け替えは、台帳を読めたら自動で当てます（この端末に控えました）', 6000); } catch (_) {} }
+    shiftTodoRun();
+  }
+  setTimeout(() => { shiftTodoRun(); setInterval(shiftTodoRun, 10 * 60000); }, 60000);
   /* ★2026-11-04 事業本部の決め：Mac の道具で詰め直し削除した分（10/24〜11/4）は、JAN 台帳（product_ids）と在庫0固定（keep0m）が古い番号に残った。
      01 の一覧のカタログごとに名前で当て直す。仕入れ目安の控え（llog_cost_*）は GAS が削除のたびに今の番号へ付け替えている＝その ja（和名）を正にする。
      JAN 台帳の1件（jp＝出した時の和名）→ 同じ和名の控えの今の番号へ移す。当たらない物は外す（違う作品に残すより安全＝「JAN 未取得」に戻る）。jp の無い物は触らない。
@@ -4260,9 +4352,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
        GAS が同じ rid で pending を書く＝それを担当の PC が当てられるように */
     const hasMv = x => !!(x && Array.isArray(x.moves) && (x.moves.length || (x.gone || []).length));
     try { r = await gasCall(Object.assign({ via: 'portal' }, params), timeoutMs); }   /* 新3-6：ポータルから呼んだ印（GAS が hist に残す） */
-    catch (e) { if (e && e.res) { if (hasMv(e.res)) shiftMarkApplied(params.rid); try { pidRekeyAfterShift(params.item_id, e.res); } catch (_) {} } else if (/__DISCONNECTED__/.test(String((e && e.message) || ''))) { try { shiftResultPoll(params, t0); } catch (_) {} } throw e; }
-    if (hasMv(r)) shiftMarkApplied(params.rid);
-    try { pidRekeyAfterShift(params.item_id, r); } catch (_) {}
+    catch (e) { if (e && e.res) { if (hasMv(e.res)) { try { shiftTodoTake(params, e.res); } catch (_) {} } } else if (/__DISCONNECTED__/.test(String((e && e.message) || ''))) { try { shiftResultPoll(params, t0); } catch (_) {} } throw e; }
+    if (hasMv(r)) { try { shiftTodoTake(params, r); } catch (_) {} }   /* ★2026-12-26 バグ高5：印は、保存が通ってから付ける */
     return r;
   }
 
@@ -4482,7 +4573,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   async function paDelSrc(sid, e) {
     const base = { token: settings.writeToken, shop_id: sid, item_id: e.item_id, mids: String(e.model_id), vnames: String(e.vari || '') };
     if (!String(e.vari || '').trim()) return { ok: false, error: '明細名が無いので外していません（番号だけでは外さない）' };   /* ★11/12 3回目 低10 */
-    const shift = async () => { try { return await gasCallShift(Object.assign({ action: 'delete_variation_shift' }, base), 300000); } catch (err) { const em = String((err && err.message) || err); if (/__DISCONNECTED__|通信が切れ/.test(em)) return { ok: false, unknown: true, error: '外せたか分かりません（通信が途中で切れました）。出品一覧で元のカタログを確かめてください' }; return { ok: false, error: em }; } };   /* ★3回目 中3 */
+    const shift = async () => { try { return await gasCallShift(Object.assign({ action: 'delete_variation_shift' }, base), 300000); } catch (err) { const em = String((err && err.message) || err); if (/__DISCONNECTED__|通信が切れ/.test(em)) return { ok: false, unknown: true, error: '外せたか分かりません（通信が途中で切れました）。出品一覧で元のカタログを確かめてください' }; const a = await varDelRecover(e.cc, e.item_id, sid, err); if (a && a.done) { try { toast('⚠ ' + a.msg, 10000); } catch (_) {} return { ok: true, warn: a.msg }; } return { ok: false, error: em }; } };   /* ★3回目 中3 */   /* ★2026-12-27：消えているのに「外せなかった」と言わない */
     let tail = false;
     try { const md = await openapiGetModels(sid, e.item_id); const ms = ((md && md.models) || []).map(m => ({ id: m.model_id, ti: Number(Array.isArray(m.tier_index) ? m.tier_index[0] : m.tier_index) || 0 }));
       const me = ms.find(m => String(m.id) === String(e.model_id)); if (!me) return { ok: false, error: '元の明細が Shopee の今のカタログに見当たりません（外していません）' };
@@ -4502,6 +4593,58 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (norm(m.name) !== norm(e.vari || e.name)) throw new Error('元の番号の明細が「' + String(m.name || '').slice(0, 40) + '」に入れ替わっています（詰め直し削除の後など）。何もしていません。画面を🔄更新してください');
     const stk = Math.max(0, parseInt(m.stock, 10) || 0);
     return { stock: stk, name: String(m.name || ''), img: String(m.img || '') };   /* ★11/12 再レビュー低10：明細の写真（一覧に無い時の代わり） */
+  }
+  /* ★2026-12-26 バグ高4：明細名を1件だけ変える（名前がちょうど同じ明細だけ）。今までの rename_models は before を含む名前を全部置き換える（「Mario」を直すと「Mario 2」も変わる）。
+     新しい口 rename_models_exact は、古い版の台が知らずに断る＝似た名前を巻き込まない。断られた・返事が来ない時は今の名前を読み直し、もう新しい名前なら「済み」、元のままなら書いていないと言って止める */
+  const tierOptNames = d => { const a = []; ((d && d.tier_variation) || []).forEach(t => (t.option_list || []).forEach(o => a.push(String(o.option || '')))); return a.length ? a : ((d && d.models) || []).map(m => String(m.name || '')); };
+  const renPending = r => !!(r && r.pending);   /* 「書いた・確認待ち」の印（GAS の候補 20261227-0100 の欄の名前） */
+  async function openapiRenameExact(shopId, itemId, before, after, mem) {   /* mem.l＝読み直した今の名前（続けて直す時に使い回す） */
+    const bn = String(before == null ? '' : before), an = String(after == null ? '' : after), T = '明細名「' + bn + '」→「' + an + '」: ', eq = (x, y) => x.trim() === y.trim();
+    if (!settings.writeToken) throw new Error('書き込みキーが未設定です（⚙️設定）');
+    if (!bn.trim() || !an.trim()) throw new Error(T + '名前が空になるので送りません');
+    mem = mem || {};
+    const isDone = l => l.some(x => eq(x, an)) && !l.some(x => eq(x, bn));
+    const fin = async pend => {
+      if (mem.l) mem.l = mem.l.map(x => eq(x, bn) ? an : x);
+      try { await soldBaseRename(itemId, bn, an, true); } catch (_) {}   /* 販売数の控えは明細名が鍵＝名前を変えたら付け替える */
+      return { ok: true, changed: 1, pending: !!pend };
+    };
+    /* ★2026-12-27 高の読み直し1：確認待ちのまま次の名前を書くと、GAS が読む「今の明細名」がまだ古く、前の直しを元の名前に戻す。新しい名前が見えるまで数秒おきに読み直す */
+    const seen = async () => { mem.l = null; for (let k = 0; k < 6; k++) { await new Promise(z => setTimeout(z, k ? 5000 : 3000)); try { const l = tierOptNames(await openapiGetModels(shopId, itemId)); if (isDone(l)) { mem.l = l; return true; } } catch (_) {} } return false; };
+    if (mem.l && isDone(mem.l)) return fin();
+    let r = null, err = null;
+    try { r = await gasCall({ action: 'rename_models_exact', token: settings.writeToken, shop_id: shopId, item_id: itemId, before: bn, after: an }, 90000); } catch (e) { err = e; }
+    const got = r || (err && err.res) || null;
+    if (renPending(got)) return fin(!(await seen()));
+    if (r && (Number(r.changed) === 1 || r.already)) return fin();
+    if (r && Number(r.changed) > 1) throw new Error(T + r.changed + '件の明細名が変わりました。Shopee の編集ページで明細名を確かめてください');
+    const told = !!(err && err.res), why = String((err && err.message) || '').replace('__DISCONNECTED__', ''), oldGas = /unknown action|知らない ?action/i.test(why);
+    let l = null;
+    for (let k = 0; k < (told ? 1 : 3); k++) {
+      if (k || (err && !told)) await new Promise(z => setTimeout(z, 3000));
+      try { l = tierOptNames(await openapiGetModels(shopId, itemId)); } catch (_) { continue; }
+      if (isDone(l)) { mem.l = l; return fin(); }
+      if (!l.some(x => eq(x, bn))) break;
+    }
+    if (l) mem.l = l;
+    const stop = m => { const e = new Error(T + m); e.smdStop = true; return e; };
+    if (told && !oldGas) throw new Error(T + why);
+    if (!l) throw stop('書けたか分かりません（返事が来ず、今の明細名も読めません）。少し待ってもう一度押してください');
+    if (err && l.some(x => eq(x, bn))) throw stop('書けていません（読み直しても元の名前のまま）。いま使える台が古い版で「1件だけ直す」を持っていないか、返事が届きませんでした。似た名前の明細を巻き込まないよう、ここで止めました。少し待ってもう一度押すか、Shopee の編集ページで直してください');
+    throw new Error(T + '今の Shopee にこの名前の明細が見つかりません（変わっていません）。読み直してからやり直してください');
+  }
+  /* 1つの出品の明細名を続けて直す。pairs＝[[元, 後], …]。今は1件ずつ送る。GAS に「元と後の名前の組」をまとめて渡す口ができたら、ここの中だけ替える（呼ぶ側はそのまま）。
+     o.on(k)＝k件目を送る前、o.done(元, 後)＝1件済んだ後 */
+  async function openapiRenameMany(shopId, itemId, pairs, o) {
+    o = o || {}; const mem = {}; let pend = 0;
+    for (let i = 0; i < pairs.length; i++) {
+      const [b, a] = pairs[i], left = pairs.length - i - 1; if (o.on) o.on(i);
+      const r = await openapiRenameExact(shopId, itemId, b, a, mem);
+      if (o.done) await o.done(b, a);
+      if (!r.pending) continue; pend++;
+      if (left) { const e = new Error('明細名「' + b + '」→「' + a + '」は書きましたが、Shopee にまだ出ていません。続けて書くと元の名前に戻ることがあるので止めました。残り' + left + '件は送っていません。数分たってからもう一度押してください（直った物は飛ばします）'); e.smdStop = true; throw e; }
+    }
+    return { n: pairs.length, pend };
   }
   async function openapiGetModels(shopId, itemId) {
     if (!settings.openapiUrl) throw new Error('サーバー接続先が未設定です（⚙️設定）');
@@ -4996,11 +5139,11 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     renderOrders();
   }
   // 公式APIで価格/在庫を複数モデルまとめて更新。list=[{model_id,price}] / [{model_id,stock}]
-  async function openapiUpdateModelList(action, shopId, itemId, list) {
+  async function openapiUpdateModelList(action, shopId, itemId, list, extra) {
     shopeeWriteGuard(action === 'update_price_list' ? '価格の更新' : (action === 'update_stock_list' ? '在庫の更新' : action), list);
     if (!settings.openapiUrl) throw new Error('サーバー接続先が未設定です（⚙️設定）');
     if (!settings.writeToken) throw new Error('書き込みキーが未設定です（⚙️設定）');
-    const qs = 'action=' + action + '&token=' + encodeURIComponent(settings.writeToken) + '&shop_id=' + encodeURIComponent(shopId) + '&item_id=' + encodeURIComponent(itemId) + '&list=' + encodeURIComponent(JSON.stringify(list));
+    const qs = 'action=' + action + '&token=' + encodeURIComponent(settings.writeToken) + '&shop_id=' + encodeURIComponent(shopId) + '&item_id=' + encodeURIComponent(itemId) + '&list=' + encodeURIComponent(JSON.stringify(list)) + (extra || '');
     /* ★2026-10-22 本人「書き込みしたのに残るやつある」：価格・在庫の書き込みだけは本体に直に投げていて、本体の1日の枠が切れた日に失敗していた。
        値段・在庫は同じ値を送り直しても害がない（冪等）ので、枠が切れた台は避け、枠切れで断られたら別の台で書き直す */
     let base = settings.openapiUrl;
@@ -5033,13 +5176,15 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const openapiUpdatePriceList = (shopId, itemId, list) => openapiUpdateModelList('update_price_list', shopId, itemId, list).then(async r => { if (r && r.ok) { try { lst._priceWriteSeq = (lst._priceWriteSeq || 0) + 1; lst._leakHtmlCache = null; } catch (_) {} const _lk = new Set(((r.lockSkipped || (r.result && r.result.lockSkipped)) || []).map(x => String(x.model_id))); if (_lk.size) { try { toast('🔒 手で決めた値段の明細 ' + _lk.size + '件は書いていません（手で決めた値段のまま）'); } catch (_) {} } await sbReflectPrices(itemId, _lk.size ? (list || []).filter(x => !_lk.has(String(x.model_id))) : list);   /* ★2026-11-06 全体レビュー 高2：本人の値段で飛ばした明細は DB に写さない */
     /* ★2026-10-22 レビュー：GAS が値段を書くために外したまとめ買い割引を戻せなかった時（bundleBackErr）は、黙らずに出して記録する（別の台でやり直すと外れたまま誰も気づかない） */
     try { const pm = r.result && r.result.promo; if (pm && pm.bundleBackErr && pm.bundleBackErr.length) { toast('⚠ 値段は書けましたが、まとめ買い割引に戻せませんでした（item ' + itemId + '）。🧺割引への戻しが必要です', true); logAct('価格調整', '⚠まとめ買い割引を戻せず', String(itemId), JSON.stringify(pm.bundleBackErr).slice(0, 200)); } } catch (_) {} } return r; }); // 価格を書いたらマージン漏れ検知のキャッシュを無効化（値上げして直したのに赤字表示が残るのを防ぐ）
-  const openapiUpdateStockList = (shopId, itemId, list) => openapiUpdateModelList('update_stock_list', shopId, itemId, list);
+  /* ★2026-12-27 高の読み直し5：forcePin は、在庫0固定の明細を「本当に増やしますか？」で OK した時だけ true（GAS は印が無いと1以上への書き込みを断る）。ほかの所から渡さない */
+  const openapiUpdateStockList = (shopId, itemId, list, forcePin) => openapiUpdateModelList('update_stock_list', shopId, itemId, list, forcePin === true ? '&force_pin=1' : '');
+  const pinSkipN = r => (((r || {}).pinSkipped || ((r || {}).result || {}).pinSkipped) || []).length;   /* GAS が在庫0固定で外した明細の数 */
   /* ★2026-10-13 限定版の明細を「限定版」として出し直す作業（本人「限定版は、明細変更も必要でしょ」「赤字を出したくない」）を Claude が
      ページの外から1件ずつ回すための入口。after が空（＝削除になる）や before が短すぎる時は断る＝名前の置換で別の明細を巻き込まない */
   try { window.__smdRenameModel = async (shopId, itemId, before, after) => {
     if (!String(after || '').trim()) throw new Error('変更後が空（削除になる）なので断りました');
     if (String(before || '').trim().length < 4) throw new Error('変更前が短すぎます');
-    return openapiRenameModels(shopId, itemId, before, after);
+    return openapiRenameExact(shopId, itemId, before, after);   /* ★2026-12-27：名前がまるごと同じ1件だけ（前は「含む」の置き換えで、似た名前も変わった） */
   }; } catch (_) {}
   try { window.__smdAddVariation = async (shopId, itemId, option, price, stock, image) => {   /* 末尾に明細を1つ足す（既存の位置は動かさない）。値上げを断られた限定版の移し先（本人「別明細へ移植必要ですね」2026-10-13） */
     if (!String(option || '').trim() || !(Number(price) > 0)) throw new Error('明細名と価格が要ります');
@@ -5592,15 +5737,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (!chk.model_name && !chk.expect_sku) console.warn('__smdOaUpdate: 明細名か SKU を6つ目に渡すと、model_id のずれを GAS が止めます');
     return openapiUpdate(action, Object.assign({ shop_id: shopId, item_id: itemId, model_id: modelId }, chk, action === 'update_stock' ? { stock: val } : { price: val }));
   }; } catch (_) {}
-  // 公式APIで明細名(バリエ名)を置換（tierのoption名 before→after。after='' は削除も可）
-  async function openapiRenameModels(shopId, itemId, before, after) {
-    if (!settings.writeToken) throw new Error('書き込みキーが未設定です（⚙️設定）');
-    const r = await gasCall({ action: 'rename_models', token: settings.writeToken, shop_id: shopId, item_id: itemId, before: before, after: (after == null ? '' : after) }, 60000);
-    // ★販売数の控えは【明細名】が鍵。名前を変えると控えに届かなくなり、
-    //   消した分を足し戻す補正が黙って消える（2026-09-07 Codexの指摘）。名前を変えたら控えも付け替える。
-    if (r && r.ok !== false) { try { await soldBaseRename(itemId, before, after); } catch (_) {} }
-    return r;
-  }
+  /* ★2026-12-27：前の「含む」の置き換え（似た名前の明細も変わる）は外した。明細名の直しは openapiRenameExact（1件）・openapiRenameMany（続けて）だけ */
   // 公式APIで既存出品にバリエ(明細)を1つ追加（tierにオプション追記→add_model）
   // 明細（バリエーション）の並び替え。order=新しい順の明細名。区切りは \u0001（名前にカンマが入り得るため）
   // ★明細(バリエ)を削除。Shopee側でモデル削除＋オプションの詰め直し（番号が飛ばない）まで行う。
@@ -6846,6 +6983,21 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ★しごとの進み具合を、開いている画面のその場にも映す（右下パネルを見に行かなくて済むように）
   const JOB_MIRROR = {};
   const JOB_T0 = {};
+  /* ★2026-12-26：写真のまとめての差し替えの結果。入った数は返事の applied をそのまま言う（0 の時に「全件」と言わない）。前の写真のままの明細名（stale）と理由も出す */
+  const varImgRes = (v, n) => {
+    const r = (v && v.result) || {}, a = r.applied != null ? Number(r.applied) || 0 : n;
+    const nm = x => (x && typeof x === 'object') ? String(x.option || x.name || '') : String(x || ''), ls = k => (Array.isArray(r[k]) ? r[k] : []).map(nm).filter(Boolean);
+    const st = ls('stale'), bad = v.status === 'done' ? a < n : true;
+    const why = [v.status === 'error' ? (v.error || r.error || '理由が返りませんでした') : (bad ? (r.error || r.verifyNote || '') : ''), st.length ? '前の写真のままの明細: ' + st.slice(0, 8).join('・') + (st.length > 8 ? ' ほか' + (st.length - 8) + '件' : '') : ''].filter(Boolean).join('／');
+    return { a, bad, head: v.status === 'error' ? '⚠ 失敗' : !bad ? '✓ 完了 ' + a + '/' + n + '件' : a > 0 ? '⚠ 一部だけ ' + a + '/' + n + '件' : '⚠ 1枚も変わっていません 0/' + n + '件', why };
+  };
+  /* 手元の写真（編集画面・出品一覧の控え）を差し替えてよい物。入らなかった明細がどれか分からない時は触らない（終わった後の Shopee の読み直しに任せる） */
+  const varImgOk = (v, items) => {
+    const r = (v && v.result) || {}; if (r.applied == null || Number(r.applied) >= items.length) return items;
+    const ng = new Set(['stale', 'changed', 'miss'].reduce((s, k) => s.concat(Array.isArray(r[k]) ? r[k] : []), []).map(x => String((x && typeof x === 'object') ? (x.option || x.name || '') : x).trim().toLowerCase()));
+    const left = items.filter(x => !ng.has(String(x.option || '').trim().toLowerCase()));
+    return left.length === Number(r.applied) ? left : [];
+  };
   // step に「▸ ○○（このカタログ NN%）」が入っていたら、全体バーとは別にサブバーを出す。
   // 全体%だけだと、1カタログの中で何をしているのか・固まっていないかが分からない。
   function jobSubBar(label) {
@@ -8877,6 +9029,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "↺ 列と並びをリセット": "↺ Reset columns and order",
     "↻ 失敗した行だけ取り直す": "↻ Retry only the failed rows",
     "↕ 並び順を保存": "↕ Save the order",
+    "並び順の保存は、今は止めています（保存すると値段・在庫・SKU が消える恐れがあるため）。順番は Seller Centre で変えてください。": "Saving the order is turned off for now (it could wipe prices, stock and SKUs). Please change the order in Seller Centre.",
     "↧ 内訳を選択月に登録": "↧ Save the breakdown to the selected month",
     "↑登録欄へ": "↑ To the entry form",
     "→ 新SKU": "→ New SKU",
@@ -13932,13 +14085,36 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   function pcNewItem(keepDeal) {
     pcOv = {}; pcOvShop = { '2': {}, '3': {} }; pcRatioRestore();
     if (!keepDeal) pcQuote.deal = null;
-    pcQuote.link = ''; pcQuote.req = null; pcQuote.pick = null; pcQuote.verifyNote = ''; pcQuote.optName = ''; pcQuote.optList = null; pcQuote.ref = ''; pcQuote.refKey = ''; pcQuote.refFixed = false;
+    pcQuote.link = ''; pcQuote.req = null; pcQuote.pick = null; pcQuote.verifyNote = ''; pcQuote.optName = ''; pcQuote.optList = null; pcQuote.ref = ''; pcQuote.refKey = ''; pcQuote.refFixed = false; pcQuote.refWho = ''; pcQuote.refBack = null;
     pcQuote.reqProfitBlock = null; pcQuote.reqProfitReview = null; pcQuote.reqProfitApproved = null;
     { const paidNet = document.getElementById('pc-q-paid-net'); if (paidNet) paidNet.value = ''; }
     { const pl0 = document.getElementById('pc-q-pplink'); if (pl0) pl0.value = ''; } pcQuote.ppFor = null;   /* ★2026-10-24 価格計算レビュー2：前の人の PayPal リンクを次の人の文面に入れない */
     const ta = document.getElementById('pc-q-text'); if (ta) delete ta.dataset.edited;
   }
-  function pcRefFix() { const q = pcQuote; if (!q.ref) return; q.refFixed = true; try { localStorage.setItem(q.refKey || ('smdQuoteRef|' + q.ref), JSON.stringify({ ref: q.ref, at: Date.now() })); } catch (_) {} }
+  /* ★2026-12-26 バグ高2：確定した照合番号が「誰の番号か」（国|相手）。相手・国を替えた時に、前の人の番号・Request page のリンク・PayPal のリンクが次の人の文面に残っていた */
+  const pcRefWho = (cc, buyer) => String(cc || '') + '|' + String(buyer || '').trim().toLowerCase();
+  function pcRefFix() { const q = pcQuote; if (!q.ref) return; q.refFixed = true; q.refWho = q.last ? pcRefWho(q.last.cc, q.last.buyer) : ''; try { localStorage.setItem(q.refKey || ('smdQuoteRef|' + q.ref), JSON.stringify({ ref: q.ref, at: Date.now() })); } catch (_) {} }
+  /* 番号を外した知らせと「同じ人なので元の番号に戻す」。番号・リンクは控えに置くだけで、押すまで文面には出さない */
+  function pcRefBackDraw(cc, buyer) {
+    const box = document.getElementById('pc-q-refback'); if (!box) return;
+    if (pcQuote.refFixed) pcQuote.refBack = null;   /* 新しい番号が決まった */
+    const k = pcQuote.refBack; if (!k) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = '';
+    box.innerHTML = '⚠ ' + (cc !== k.cc ? '国が ' + esc(k.cc) + ' から替わった' : '相手が「' + esc(k.buyer || '名前なし') + '」から「' + esc(buyer || '名前なし') + '」に替わった') + 'ので、見積もり番号 <b>' + esc(k.keep.ref) + '</b> と、その Shopee・PayPal のリンクを外しました。'
+      + (cc !== k.cc ? '国を ' + esc(k.cc) + ' に戻すと、元の番号に戻すボタンが出ます' : '<button type="button" id="pc-q-refback-btn" class="smd-btn" style="font-size:11px;padding:2px 9px">↩ 同じ人なので元の番号に戻す</button>');
+    const b = document.getElementById('pc-q-refback-btn'); if (b && cc === k.cc) b.onclick = pcRefRestore;
+  }
+  function pcRefRestore() {
+    const q = pcQuote, k = q.refBack, L = q.last || {}; if (!k || L.cc !== k.cc) return;
+    if (q.addBusy) { try { toast('🛒 の処理が終わってから押してください', true); } catch (_) {} return; }
+    Object.assign(q, k.keep); q.refBack = null; q.refFixed = true; q.refCc = L.cc; q.refWho = pcRefWho(L.cc, L.buyer);
+    q.refKey = 'smdQuoteRef|' + L.cc + '|' + String(L.buyer || '').toLowerCase() + '|' + String(L.title || q.q || '').toLowerCase();
+    try { localStorage.setItem(q.refKey, JSON.stringify({ ref: q.ref, at: Date.now() })); } catch (_) {}
+    { const pl = document.getElementById('pc-q-pplink'); if (pl) pl.value = k.pp || ''; }
+    { const ta = document.getElementById('pc-q-text'); if (ta) delete ta.dataset.edited; }
+    { const m = document.getElementById('pc-q-msg'); if (m) m.textContent = '↩ 元の見積もり番号 ' + q.ref + ' とリンクに戻しました'; }
+    pcQuoteRender();
+  }
   /* 30日を過ぎた照合番号の控えを消す */
   try { for (let i = localStorage.length - 1; i >= 0; i--) { const k = localStorage.key(i); if (k && k.indexOf('smdQuoteRef|') === 0) { try { const o = JSON.parse(localStorage.getItem(k) || 'null'); if (!o || Date.now() - (o.at || 0) > 30 * 86400000) localStorage.removeItem(k); } catch (_) { localStorage.removeItem(k); } } } } catch (_) {}
   function pcRatioRestore() { const ri = document.getElementById('pc-ratio'); if (ri && window._pcRatioBase != null) { ri.value = window._pcRatioBase; window._pcRatioBase = null; } }
@@ -13999,6 +14175,24 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
        → 見積もりごとに照合番号（R+年月日+国+3字）を作り、PayPal の商品名・Request page の明細 SKU（REQ_番号）・文面に同じ番号を入れる＝Shopee の注文の明細 SKU で後から結び付く */
     /* ★2026-10-24 本人「称号番号はどこから？」：ポータルを読み直すと作り直されていた＝PayPal のリンクと Request page の SKU で番号が食い違う恐れ
        → 国・相手・商品名が同じなら同じ番号を使い続ける（この端末に30日控える） */
+    /* ★2026-12-26 バグ高2：番号を確定した後に相手か国が替わったら、番号の確定を外す（下で新しい番号になり、前の人のリンク・明細名・PayPal のリンクも外れる）。商品名の直しだけなら今までどおり同じ番号。
+       同じ人の名前を直しただけ（空 → 名前・WhatsApp の表示名 → Shopee のユーザー名）の時は番号を保ち、そのことを出す。名前を打っている途中（確定前）は見ない */
+    if (pcQuote.refFixed && !pcQuote.buyerTyping) {
+      const who = pcRefWho(cc, buyer), w0 = pcQuote.refWho || '';
+      if (!w0) pcQuote.refWho = who;
+      else if (w0 !== who) {
+        const cut = w0.indexOf('|'), b0 = w0.slice(cut + 1), b1 = buyer.toLowerCase(), sn = /^[a-z0-9._-]{3,40}$/;
+        if (w0.slice(0, cut) === cc && b1 && (!b0 || (!sn.test(b0) && sn.test(b1)))) {
+          pcQuote.refWho = who;
+          const mN = document.getElementById('pc-q-msg'); if (mN) mN.textContent = '見積もり番号 ' + pcQuote.ref + ' と PayPal・Shopee のリンクは、' + (b0 ? '「' + b0 + '」さんの時の物のまま使います' : '名前を入れる前の物のまま使います') + '（別の人の見積もりなら「基本をリセット」を押してください）';
+        } else {
+          { const keep = {}; ['ref', 'link', 'optName', 'optList', 'req', 'pick', 'verifyNote', 'agreedReq', 'reqProfitBlock', 'reqProfitReview', 'reqProfitApproved', 'ppFor'].forEach(f => { keep[f] = pcQuote[f]; });
+            pcQuote.refBack = { cc: w0.slice(0, cut), buyer: b0, keep, pp: String((document.getElementById('pc-q-pplink') || {}).value || '') }; }
+          pcQuote.refFixed = false; pcQuote.ref = ''; pcQuote.refKey = ''; pcQuote.refWho = ''; pcQuote.req = null; pcQuote.pick = null; pcQuote.verifyNote = ''; pcQuote.agreedReq = null;
+          pcQuote.reqProfitBlock = null; pcQuote.reqProfitReview = null; pcQuote.reqProfitApproved = null;
+        }
+      }
+    }
     { const rk = 'smdQuoteRef|' + cc + '|' + String(buyer || '').toLowerCase() + '|' + String(title || pcQuote.q || '').toLowerCase();
       if (!pcQuote.refFixed && (!pcQuote.ref || pcQuote.refKey !== rk)) {   /* 確定（PayPal を作った・Request page に足した）後は商品名を直しても変えない */
         /* ★2026-11-20 05（03 営業部の決め・本人「これは新しく作った見積もりだから、まだ送ってないですよ」）：商品名も探した語も空の時は鍵が「国＋相手」だけになり、同じお客さんの別の見積もりが同じ番号になっていた
@@ -14009,6 +14203,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         pcQuote.ref = got; pcQuote.refKey = rk; pcQuote.refCc = cc; pcQuote.link = ''; pcQuote.optName = ''; pcQuote.optList = null;
         { const pl1 = document.getElementById('pc-q-pplink'); if (pl1 && pl1.value) { pl1.value = ''; pcQuote.ppDropped = '相手・商品が変わったので'; } } pcQuote.ppFor = null;   /* ★2026-10-24 価格計算レビュー2 */   /* ★2026-10-24 レビュー：相手・商品が変わったら前のリンクを使わない */
       } }
+    pcRefBackDraw(cc, buyer);
     const REF = pcQuote.ref;
     /* ★2026-10-23 本人「MYRとVNDは非対応なのでMY/VNの場合はJPYで作成します」：支払いリンクは円＝文面の PayPal の金額も円で書き、現地通貨のめやすを添える */
     const ppNoCur = cc === 'MY' || cc === 'VN';
@@ -14457,10 +14652,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   /* ★2026-11-05 03 営業部：PayPal の明細に「(used, Japanese ver.)」を決め打ちしない（北米版の新品などがある）。
      見積もりの仕入れ先（pcQuote.deal の名前・状態）と英語の商品名から、中古／新品と版が読めた時だけ付ける。読めなければ付けない */
   function pcItemTag(title) {
-    const d = pcQuote.deal || {}, t = String(d.name || '') + ' ' + String(d.cond || '') + ' ' + String(title || '');
-    const isNew = /新品|未開封|未使用|シュリンク付|\bnew\b|sealed|brand new/i.test(t) && !/中古|used|pre-?owned/i.test(t);
-    const isUsed = !isNew && (/中古|used|pre-?owned/i.test(t) || !!pcCondOf(d));
-    const ver = /北米版|北米|US版|USA版|\b(?:US|NA|North American?)\b(?: ver| version)?/i.test(t) ? 'North American' : /欧州版|EU版|ヨーロッパ版|\bEU\b|PAL/i.test(t) ? 'European' : /アジア版|\bAsia(?:n)?\b/i.test(t) ? 'Asian' : /海外版|輸入版|import/i.test(t) ? 'overseas' : /日本版|国内版|国内正規|Japanese ver/i.test(t) ? 'Japanese' : '';
+    /* ★2026-12-26 バグ高1：「未使用に近い」が new、Among Us・The Last of Us が North American、Shadow Palace が European、New Super Mario が new になっていた。
+       新品かどうかは仕入れ先の状態（無い時だけ日本語の出品名）で決め、英語の商品名の new では決めない。版は「◯◯版」か、大文字だけの US／NA／EU／PAL の時だけ */
+    const d = pcQuote.deal || {}, nmJ = String(d.name || ''), t = nmJ + ' ' + String(title || '');
+    const st = String(d.cond || '').replace(/^(定額|即決)$/, '').trim(), usedW = /中古|\bused\b|pre-?owned/i.test(t + ' ' + st);
+    const isNew = !usedW && (st ? /^(新品|未開封)/.test(st) : /新品(?!同様|同等|並|に近|では|の?(?:電池|ケース|バッテリー|交換|フィルム))|未開封(?!では)|未使用(?!に近|同様|同等|並|では)/.test(nmJ));
+    const isUsed = !isNew && (usedW || !!pcCondOf(d));
+    const tV = t.replace(/\b(?:of|among|with|for|to|between|the|join|all|about|let|and|by|my)\s+(?:US|NA|EU|PAL)\b/gi, ' ');   /* 作品名の us・pal を版と見ない */
+    const ver = /北米(?!未発売)|US版|USA版|\bNorth American?\b/i.test(t) || /(?:^|[^A-Za-z])(?:US|USA|NA)(?![A-Za-z'’])/.test(tV) ? 'North American' : /欧州版|EU版|PAL版|ヨーロッパ版|\bEuropean (?:ver|version|edition)\b/i.test(t) || /(?:^|[^A-Za-z])(?:EU|PAL)(?![A-Za-z'’])/.test(tV) ? 'European' : /アジア版|\bAsian? (?:ver|version|edition)\b/i.test(t) ? 'Asian' : /海外版|輸入版|\bimport(?:ed)? (?:ver|version|edition)\b/i.test(t) ? 'overseas' : /日本版|国内版|国内正規|Japanese ver/i.test(t) ? 'Japanese' : '';
     const c = isNew ? 'new' : isUsed ? 'used' : '';
     const parts = [c, ver ? ver + ' ver.' : ''].filter(Boolean), partsL = [c, ver ? ver + ' version' : ''].filter(Boolean);
     const VJ = { 'North American': '北米版', European: '欧州版', Asian: 'アジア版', overseas: '海外版', Japanese: '日本版' }, partsJ = [c === 'new' ? '新品' : c === 'used' ? '中古' : '', ver ? VJ[ver] : ''].filter(Boolean);
@@ -14879,12 +15078,22 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     pcQuote.reqProfitReview = null;
     const continueProfit = document.getElementById('pc-q-profit-continue');
     if (continueProfit) continueProfit.hidden = true;
-    pcQuote._unk = false; pcQuote._updNoop = false; pcQuote.reqProfitBlock = null; pcQuote.userProfitNote = ''; pcQuote.addedN = 0;   /* ★11/7 全体レビュー 高4・高5：前の回の印を持ち越さない */
+    pcQuote._unk = false; pcQuote._updNoop = false; pcQuote.otherDone = null; pcQuote.reqProfitBlock = null; pcQuote.userProfitNote = ''; pcQuote.addedN = 0;   /* ★11/7 全体レビュー 高4・高5：前の回の印を持ち越さない */
     /* ★2026-11-05 03 営業部（本人「明細たすの遅すぎますね」）：手順ごとの秒数を操作ログに残す（どこが遅いかを数えて言えるように） */
     const _T0 = Date.now(), _TS = [], _mk = (l) => { _TS.push(l + ' ' + ((Date.now() - _T0) / 1000).toFixed(1) + '秒'); try { window.__reqT = _TS.slice(); } catch (_) {} };
     { const B8 = window._pcBundle; if (B8 && B8.mapDone === false) { const tw = Date.now(); while (B8.mapDone === false && Date.now() - tw < 8000) await new Promise(z => setTimeout(z, 300)); } }   /* ★2026-11-06 レビュー：値段を取る前に、まとめ買い割引の控えを読み終える */
     try { if (window._pcEnDone === false && window._pcEnP) { const m8 = document.getElementById('pc-q-msg'); if (m8) m8.textContent = '英語の商品名を作り終わるのを待っています…'; await window._pcEnP; } } catch (_) {}   /* ★2026-11-06 全体レビュー（操作性）：自動の英語名づけの途中で押しても「日本語のまま」で止めない */
     const L = pcQuote.last, msg = document.getElementById('pc-q-msg'); if (!L) { msg.textContent = '先に仕入額を入れてください'; return; }
+    /* ★2026-12-26 バグ高3：足している1分ほどの間に別の人の見積もりに替わると、前の人のリンク・明細名が今の人の文面に入っていた。
+       始めた時の見積もり（L）と今の見積もりが同じ人・同じ国・同じ番号の時だけ、画面の見積もりと文面に書く。替わっていたら、足した結果だけを名前つきで出す */
+    const refKey0 = pcQuote.refKey || '';
+    const sameQuote = () => { const a = pcQuote.last || {}, s = v => String(v || '').trim(); return s(a.cc) === s(L.cc) && s(a.buyer) === s(L.buyer) && s(a.ref) === s(L.ref) && s(pcQuote.ref) === s(L.ref); };
+    const doneForOther = (head, link, name, tail) => {
+      try { if (link && L.ref) localStorage.setItem(refKey0 || ('smdQuoteRef|' + L.ref), JSON.stringify({ ref: L.ref, at: Date.now() })); } catch (_) {}
+      const tx = head + '：' + L.buyer + ' さん（' + L.cc + '・見積もり番号 ' + (L.ref || 'なし') + '）の分' + (name ? '・明細「' + name + '」' : '') + (link ? '・' + link : '') + '。途中で別の見積もりに替わったので、いまの文面には入れていません' + (tail ? '。' + tail : '');
+      pcQuote.otherDone = { msg: tx, buyer: L.buyer, ref: L.ref || '', link: link || '', option: name || '' };
+      msg.textContent = '⚠ ' + tx;
+    };
     if (!L.buyer) { msg.textContent = '相手のユーザー名を入れてください（明細の写真の Reserved for に入れます）'; return; }
     if (!/^[A-Za-z0-9._-]{3,40}$/.test(String(L.buyer).trim())) { msg.textContent = '⚠ 相手「' + L.buyer + '」が Shopee のユーザー名の形ではありません（表示名・電話番号は公開の明細名と写真に出てしまう）。Shopee のユーザー名に直してください'; return; }   /* ★2026-10-24 レビュー */
     if (/[\u3040-\u30ff\u4e00-\u9fff]/.test(String(L.title || ''))) { msg.textContent = '⚠ 商品名（英語）が日本語のままです。お客さんに見える明細名・文面に入るので、英語に直してから押してください'; try { document.getElementById('pc-q-title').focus(); } catch (_) {} return; }   /* ★2026-10-24 */
@@ -14994,6 +15203,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         if (hitC && DRY) pcQuote.dryRes = { pass: false, already: true, blockers: ['同じ照合番号の明細がもうあります（' + pcReqCatLabel(hitC, L.cc) + '）'] };   /* ★11/12 レビュー低12 */
         if (hitC) {
           const rgA = regionByCc(L.cc) || {}, linkA = 'https://' + (rgA.buyer || 'shopee.com.br') + '/product/' + hitC.shop_id + '/' + hitC.item_id, nmA = String(hitM.n || hitM.name || '').trim();
+          if (!sameQuote()) { doneForOther(UPD ? '作り直していません' : 'もう足してあります', linkA, nmA); return; }   /* ★12/26 高3 */
           pcQuote.link = linkA; pcQuote.optName = nmA; pcQuote.pick = { shop_id: hitC.shop_id, item_id: hitC.item_id, cc: L.cc, buyer: L.buyer, ref: rf0 };
           pcQuote.req = { itemId: String(hitC.item_id), modelName: nmA, modelImg: String(hitM.img || ''), modelPrice: Number(hitM.price) || null, preDays: null, listed: hitC.status === 1, madeNew: false, already: true, rid: rf0 };   /* ★11/7 中11：予約の日数は読んでいない＝null（0 と言わない）／中20：明細の本当の値段 modelPrice */
           msg.innerHTML = '✅ もう足してあります（' + esc(pcReqCatLabel(hitC, L.cc)) + '・明細「' + esc(nmA) + '」）。二重には足しません：<a href="' + esc(linkA) + '" target="_blank" rel="noopener">' + esc(linkA) + '</a>';
@@ -15133,6 +15343,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         if (!uu || uu.ok === false) throw new Error('作り直せませんでした：' + String((uu && uu.error) || '返事なし').slice(0, 160) + '。明細は前のままの見込みです（推測）');
         if (uu.catalog_name) pick.c.name = uu.catalog_name;
         const af = uu.after || {}, rgU = regionByCc(L.cc) || {}, linkU = 'https://' + (rgU.buyer || 'shopee.com.br') + '/product/' + pick.c.shop_id + '/' + pick.c.item_id;
+        if (!sameQuote()) {   /* ★12/26 高3 */
+          doneForOther('✅ 作り直しました', linkU, String(af.name || nm), chg);
+          try { logAct('出品', '依頼品の明細を作り直した', String(af.name || nm), pcReqCatLabel(pick.c, L.cc) + ' ' + chg); } catch (_) {}
+          try { refreshOneListing(L.cc, pick.c.item_id, pick.c.shop_id); } catch (_) {}
+          return;
+        }
         pcQuote.link = linkU; pcQuote.optName = String(af.name || nm); pcQuote.pick = { shop_id: pick.c.shop_id, item_id: pick.c.item_id, cc: L.cc, buyer: L.buyer, ref: _rf };
         pcQuote.req = { itemId: String(pick.c.item_id), modelName: String(af.name || nm), modelImg: String(af.img || rImgs[0] || ''), modelPrice: af.price != null ? Number(af.price) : null, preDays: null, listed: true, madeNew: false, updated: true, changes: uu.changes || [], catalogName: String(pick.c.name || ''), rid: _rf };
         msg.innerHTML = '♻ ✅ 作り直しました（' + esc(pcReqCatLabel(pick.c, L.cc)) + '・明細「' + esc(String(af.name || nm)) + '」・' + esc(chg) + (pcQuote._nameKept ? '・名前は今のまま' : '') + '）：<a href="' + esc(linkU) + '" target="_blank" rel="noopener">' + esc(linkU) + '</a>';
@@ -15151,6 +15367,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           /* ★11/7 全体レビュー 中9：止める理由が「足し済み」だけ（DB が古い間に押し直した）なら、失敗でなく「もう足してあります」（リンク入り）で返す */
           if (!dr.pass && (dr.blockers || []).length && dr.blockers.every(b => /足し済み/.test(String(b)))) { try { await pcReqKvDel(kv); } catch (_) {}
             const rgK = regionByCc(L.cc) || {}, linkK = 'https://' + (rgK.buyer || 'shopee.com.br') + '/product/' + pick.c.shop_id + '/' + pick.c.item_id;
+            if (!sameQuote()) { doneForOther('もう足してあります', linkK, nm); return; }   /* ★12/26 高3 */
             pcQuote.link = linkK; pcQuote.optName = nm; pcQuote.pick = { shop_id: pick.c.shop_id, item_id: pick.c.item_id, cc: L.cc, buyer: L.buyer, ref: _rf };
             pcQuote.req = { itemId: String(pick.c.item_id), modelName: nm, modelImg: '', preDays: dr.pre ? (Number(dr.dts) || null) : null, listed: String(dr.st || '') === 'NORMAL', madeNew: false, already: true, catalogName: String(pick.c.name || ''), rid: _rf };
             msg.innerHTML = '✅ もう足してあります（' + esc(pcReqCatLabel(pick.c, L.cc)) + '・' + esc(dr.blockers.join('／').slice(0, 120)) + '）。二重には足しません：<a href="' + esc(linkK) + '" target="_blank" rel="noopener">' + esc(linkK) + '</a>';
@@ -15192,16 +15409,16 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         if (!(await oldLive())) return;
         res = await gasSerial(() => gasCall({ action: 'add_variations_bulk', token: settings.writeToken, shop_id: pick.c.shop_id, item_id: pick.c.item_id, kv: kv }, 300000));
       }
-      pcQuote.addedN = (res && Number(res.added)) || 0;   /* ★11/13 03：成功の返事に足した数（added） */
+      if (sameQuote()) pcQuote.addedN = (res && Number(res.added)) || 0;   /* ★11/13 03：成功の返事に足した数（added） */
       if (!res || res.ok === false || !(Number(res.added) > 0)) throw new Error((res && (res.error || JSON.stringify(res).slice(0, 120))) || '返事がありません');
       const partialMsg = (Number(res.added) + (Number(res.skipped) || 0)) < nAdd ? 'まとめ買いの明細が ' + nAdd + ' 件中 ' + (Number(res.added) + (Number(res.skipped) || 0)) + ' 件しか入りませんでした（入った分は残っています・仕入れ目安の記録は書きました。もう一度押すと入っていない分だけ Shopee に出します）' : '';   /* ★11/7 高7：押し直しで前に入っていた分（skipped）も数える */   /* ★2026-11-06 全体レビュー 中5：控えを書いてから止める */
-      pcQuote.verifyNote = String((res && res.verifyNote) || '');   /* ★2026-11-05 Shopee の返事は断り文だったが明細は入っていた（GAS が読み直して確かめた） */
+      if (sameQuote()) pcQuote.verifyNote = String((res && res.verifyNote) || '');   /* ★2026-11-05 Shopee の返事は断り文だったが明細は入っていた（GAS が読み直して確かめた） */
       if (madeNew && !(one && one.act === 'req_add' && (one.testOnly || one.testDel))) {   /* ★複製に付いてくる仮の明細 test を消す（位置を動かさない消し方）→ 写真を付け直す（test に画像が無いので足す時は画像なしで入る）。新しい GAS（20261107-0130〜）は req_add の中で test に表紙の写真を付けて足し、test を消す＝ここはしない */
         msg.textContent = '仮の明細（test）を消して、写真を付けています…';
         await new Promise(z => setTimeout(z, 3000));
         const gm = await gasCall({ action: 'get_models', shop_id: pick.c.shop_id, item_id: pick.c.item_id }, 60000);
         const tm = (((gm || {}).data || {}).models || []).find(m => String(m.name || '').trim().toLowerCase() === 'test');
-        if (tm) { const dr = await gasSerial(() => gasCallShift({ action: 'delete_variation_shift', token: settings.writeToken, shop_id: pick.c.shop_id, item_id: pick.c.item_id, mids: String(tm.model_id), vnames: String(tm.name || 'test') }, 300000)); if (!dr || dr.ok === false) throw new Error('仮の明細 test を消せませんでした: ' + String((dr && dr.error) || '').slice(0, 80)); await new Promise(z => setTimeout(z, 3000)); }
+        if (tm) { const dr = await gasSerial(() => gasCallShift({ action: 'delete_variation_shift', token: settings.writeToken, shop_id: pick.c.shop_id, item_id: pick.c.item_id, mids: String(tm.model_id), vnames: String(tm.name || 'test') }, 300000).catch(eT => { const a = varDelAfter(eT); if (a && a.done) return { ok: true }; throw eT; })); if (!dr || dr.ok === false) throw new Error('仮の明細 test を消せませんでした: ' + String((dr && dr.error) || '').slice(0, 80)); await new Promise(z => setTimeout(z, 3000)); }
         const ik = 'reqimg_' + pick.c.item_id + '_' + Date.now().toString(36);
         await pcReqKvUpsert([{ k: ik, v: { items: [{ option: nm, url: rImg }] }, updated_at: new Date().toISOString() }]);
         const ir = await gasSerial(() => gasCall({ action: 'set_variation_images_bulk', token: settings.writeToken, shop_id: pick.c.shop_id, item_id: pick.c.item_id, kv: ik }, 300000));
@@ -15220,6 +15437,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       let bdIn = null; if (BQ && one && one.act === 'req_add' && one.bundleIn != null) bdIn = !!one.bundleIn; else if (BQ) { try { const ipr = await gasCall({ action: 'item_promotion', token: settings.writeToken, shop_id: pick.c.shop_id, item_id_list: String(pick.c.item_id) }, 60000); const it9 = ((((ipr || {}).res || {}).response || {}).success_list || [])[0]; if (ipr && ipr.ok !== false && it9) bdIn = (it9.promotion || []).some(x => /bundle/i.test(String(x.promotion_type || '')) && /ongoing/i.test(String(x.promotion_staging || 'ongoing'))); } catch (_) {}
         }
       if (BQ && bdIn !== null) { { try { const rw = await sbGetAll('app_kv', 'select=v&k=eq.req_bundle_map'); const m = ((rw || [])[0] || {}).v || { cc: {} }; m.cc = m.cc || {}; const had = Array.isArray(m.cc[L.cc]); const a = (m.cc[L.cc] || []).map(String).filter(x => x !== String(pick.c.item_id)); if (bdIn) a.push(String(pick.c.item_id)); if (!bdIn && !had) throw 0; m.cc[L.cc] = a;   /* ★2026-11-06 全体レビュー 中6：外れたページは控えから外す（その国の行がある時だけ） */ m.at = new Date().toISOString(); m.src = 'item_promotion（Request page に足した時）'; await sbUpsert('app_kv', [{ k: 'req_bundle_map', v: m, updated_at: m.at }]); } catch (_) {} } }
+      if (!sameQuote()) {   /* ★12/26 高3：足した結果は名前つきで出し、いまの見積もり（別の人）には何も書かない */
+        doneForOther('✅ Shopee に出しました', 'https://' + ((regionByCc(L.cc) || {}).buyer || 'shopee.com.br') + '/product/' + pick.c.shop_id + '/' + pick.c.item_id, nm, v2.ok ? '' : '足した後の読み直しで ' + v2.why + '（Seller Center で確かめてください）');
+        try { refreshOneListing(L.cc, pick.c.item_id, pick.c.shop_id); } catch (_) {}
+        try { _mk('明細の写真の読み直し'); logAct('出品', '依頼品をRequest pageへ', nm, pcReqCatLabel(pick.c, L.cc) + ' ' + price + (L.ppL ? '＋PayPal ' + L.ppL : '') + '（途中で別の見積もりに替わった） ⏱ ' + _TS.join('・')); } catch (_) {}
+        return;
+      }
       pcQuote.req = { itemId: String(pick.c.item_id), modelName: nm, modelImg: mImg || rImg || '', preDays: v2.r.pre ? v2.r.dts : 0, listed: v2.r.st === 'NORMAL', madeNew: madeNew, catalogName: String(pick.c.name || ''), rid: pcQuote.ref || L.ref || '',
         models: BQ ? names.map((n, i) => ({ name: n, price: pList[i], sku: skuOf(i), en: BQ.items[i].en })) : null, bundleDeal: BQ ? pcBundleDealPct() : 0, bundleDealIn: bdIn };   /* quote-card-spec 19.6 */
       if (!v2.ok) throw new Error('足した後の読み直しで ' + v2.why + '（明細は足してあります。Seller Center で確かめてください）');
@@ -15229,12 +15452,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if ((L.plan === '1' && ((document.getElementById('pc-q-stage') || {}).value === 'deal')) || ((document.getElementById('pc-q-stage') || {}).value === 'paid')) { delete ta.dataset.edited; try { pcQuoteRender(); } catch (_) {} }   /* ★2026-11-04 paid（PayPal の入金確認後）もリンクと明細名の入った文で描き直す */   /* ★2026-10-24 ①の案内文はリンク入りで描き直す */
       else { const add = (BQ && BQ.perItem) ? '\n\nReady! We\'ve set up each item separately: ' + names.map((n, i) => (i + 1) + ') "' + n + '" (' + (((regionByCc(L.cc) || {}).cur || '') + pList[i]) + ')').join(', ') + '\n' + link + '\nYou can place a separate order for each item.' : BQ ? '\n\nReady! Here is the link — please add these ' + nAdd + ' options to your cart (1 each) and buy them together:\n' + names.map(n => '  - "' + n + '"').join('\n') + '\n' + link : '\n\nReady! Here is the link — please choose the option "' + nm + '":\n' + link; ta.value = ta.value + add; ta.dataset.edited = '1'; }
       msg.innerHTML = '✅ Shopee に出しました（' + esc(pcReqCatLabel(pick.c, L.cc)) + '・公開中・予約出品10日を読み直しで確かめました' + (BQ ? '・まとめ買い ' + nAdd + '明細 ' + esc(pList.join(' + ')) + (bdIn === true && !pcBundleDealPct() ? '・<b style="color:#d93025">⚠ このページはまとめ買い割引に入っていて、Shopee が会計で ' + ((PC_BD_TIERS.find(x => nAdd >= x[0]) || [0, 0])[1]) + '% 引きます。値段には入れていないので、粗利は見積もりより少なくなります（記録では割引のページが無い国でした＝記録を直しました）</b>' : bdIn === true ? '・まとめ買い割引に入っています' : bdIn === false ? '・⚠ このページはまとめ買い割引に入っていません（お客さんの値引きは無し＝粗利は見積もりより多め）' : '・まとめ買い割引に入っているかは読めませんでした') : '') + '）。文面にリンクを入れました → 📋 コピーするか 💬 入力欄へ' + (pcQuote.verifyNote ? '<br><span class="smd-dim">' + esc(pcQuote.verifyNote) + '</span>' : '')
-        + (madeNew ? '<br><b style="color:#1a7f37">🆕 新しい Request page（' + esc(String(pick.c.item_id)) + '）に足して、仮の明細 test を消し、公開しました</b>' : '');
+        + (madeNew ? '<br><b style="color:#1a7f37">🆕 新しい Request page（' + esc(String(pick.c.item_id)) + '）に足して、仮の明細 test を消し、公開しました</b>' : '')
+        + ((() => { const a = pcQuote.last || {}; return Math.abs((Number(a.shopL) || 0) - (Number(L.shopL) || 0)) > 0.005 ? '<br><b style="color:#d93025">⚠ 足している間に値段が変わりました：Shopee の明細は ' + esc(String(L.shopL)) + ' ' + esc(L.ISO || '') + '・いまの見積もりは ' + esc(String(a.shopL)) + ' ' + esc(a.ISO || '') + '。文面を送る前にそろえてください（♻ 作り直す か、値段を戻す）</b>' : ''; })());   /* ★12/26 高3 */
       if (false) { const pb2 = document.getElementById('pc-q-reqpub'); if (pb2) pb2.onclick = () => { pb2.disabled = true; pb2.textContent = '⏳ 公開しています…'; gasCall({ action: 'unlist_item', token: settings.writeToken, shop_id: pick.c.shop_id, item_id: pick.c.item_id, unlist: 0 }, 60000).then(ur => { if (ur && ur.ok === false) throw new Error(ur.error || ''); pb2.textContent = '✅ 公開しました'; }).catch(eP => { pb2.disabled = false; pb2.textContent = '❌ 公開できませんでした（もう一度）'; try { toast('公開できませんでした: ' + String((eP && eP.message) || eP).slice(0, 80)); } catch (_) {} }); }; }
       try { const pt = (res && res.promo && res.promo.text) || ''; if (pt) msg.innerHTML += '<br><span style="color:' + (/⚠|戻せません/.test(pt) ? '#d93025;font-weight:700' : '#5a6b8c') + '">🏷 販促から一度外して Shopee に出しました：' + esc(pt) + '</span>'; if (res && res.pubErr) msg.innerHTML += '<br><span style="color:#d93025">公開できなかった理由：' + esc(String(res.pubErr).slice(0, 200)) + '</span>'; } catch (_) {}   /* ★2026-11-07 18項目の5・7 */
       try { refreshOneListing(L.cc, pick.c.item_id, pick.c.shop_id); } catch (_) {}
       try { _mk('明細の写真の読み直し'); logAct('出品', '依頼品をRequest pageへ', nm, pcReqCatLabel(pick.c, L.cc) + ' ' + price + (L.ppL ? '＋PayPal ' + L.ppL : '') + ' ⏱ ' + _TS.join('・')); } catch (_) {}
-    } catch (e) { if (pcQuote._dryKv) { const k9 = pcQuote._dryKv; pcQuote._dryKv = ''; try { pcReqKvDel(k9).catch(() => {}); } catch (_) {} } msg.textContent = '❌ 足せませんでした: ' + String((e && e.message) || e).slice(0, 120) + '（Shopee の画面で確かめてから、もう一度押すか手で足してください）'; try { _mk('止まった'); logAct('出品', '依頼品をRequest pageへ（足せなかった）', nm, L.cc + ' ' + String((e && e.message) || e).slice(0, 80) + ' ⏱ ' + _TS.join('・')); } catch (_) {} }
+    } catch (e) { if (pcQuote._dryKv) { const k9 = pcQuote._dryKv; pcQuote._dryKv = ''; try { pcReqKvDel(k9).catch(() => {}); } catch (_) {} } msg.textContent = '❌ 足せませんでした' + (sameQuote() ? '' : '（' + L.buyer + ' さん・見積もり番号 ' + (L.ref || 'なし') + ' の分）') + ': ' + String((e && e.message) || e).slice(0, 120) + '（Shopee の画面で確かめてから、もう一度押すか手で足してください）'; try { _mk('止まった'); logAct('出品', '依頼品をRequest pageへ（足せなかった）', nm, L.cc + ' ' + String((e && e.message) || e).slice(0, 80) + ' ⏱ ' + _TS.join('・')); } catch (_) {} }
     finally { btn.disabled = false; }
   }
   /* ★2026-10-25 05：見積もりの仕入れ候補にも仕入れ上限（仕入れ検索と同じ srcCapOf＝受取−1,500・¥3,000超は受取÷1.5）。
@@ -16137,7 +16361,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         const { ref = '', buyer = '', title = '' } = pcQuote.last || {};
         paidNet.dataset.ref = ref; paidNet.dataset.buyer = buyer; paidNet.dataset.title = title;
       }); }
-      ['pc-q-cc', 'pc-q-plan', 'pc-q-buyer', 'pc-q-title', 'pc-q-pplink', 'pc-q-stage'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', () => { const ta = document.getElementById('pc-q-text'); if (ta) delete ta.dataset.edited; pcQuoteRender(); }); if (el) el.addEventListener('change', () => { const ta = document.getElementById('pc-q-text'); if (ta) delete ta.dataset.edited; pcQuoteRender(); }); });
+      ['pc-q-cc', 'pc-q-plan', 'pc-q-buyer', 'pc-q-title', 'pc-q-pplink', 'pc-q-stage'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('input', () => { const ta = document.getElementById('pc-q-text'); if (ta) delete ta.dataset.edited; pcQuote.buyerTyping = id === 'pc-q-buyer'; pcQuoteRender(); }); if (el) el.addEventListener('change', () => { const ta = document.getElementById('pc-q-text'); if (ta) delete ta.dataset.edited; pcQuote.buyerTyping = false; pcQuoteRender(); }); });
       { const ta = document.getElementById('pc-q-text'); if (ta) ta.addEventListener('input', () => { ta.dataset.edited = '1'; }); }
       /* ★2026-10-23 本人「これワンタップでコピーできるように」：文面の欄を1回押したら全文コピー（文字を選んでいる時・直している時は邪魔しない） */
       { const ta = document.getElementById('pc-q-text'); if (ta) { ta.title = '1回押すと全文コピー（直す時はそのまま打てば直せます）'; ta.style.cursor = 'copy';
@@ -16326,7 +16550,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             if (shopAmt0 > 0) { try { delete pcOvShop[planP][cc]; priceCalcRun(); const L0 = pcQuote.last || {}; if (L0.plan === planP) shopCalc0 = Number(L0.shopL) || 0; } catch (_) {} pcOvShop[planP][cc] = shopAmt0; }
             const st0 = document.getElementById('pc-q-stage'); if (st0) { st0.value = stageP; st0.dispatchEvent(new Event('change', { bubbles: true })); }
             /* ★2026-10-24 価格計算レビュー5：&ref=（カードで出した照合番号・R+6桁+国+英数字）が来たらそれを使う＝PayPal の番号と明細 SKU を揃える。形と国が合う時だけ */
-            { const rf = String(p.get('ref') || '').trim().toUpperCase(); if (/^R\d{6}[A-Z]{2}[A-Z0-9]{1,3}$/.test(rf) && rf.slice(7, 9) === cc) { pcQuote.ref = rf; pcQuote.refCc = cc; pcQuote.refKey = 'smdQuoteRef|' + rf; pcQuote.refFixed = true; } }
+            { const rf = String(p.get('ref') || '').trim().toUpperCase(); if (/^R\d{6}[A-Z]{2}[A-Z0-9]{1,3}$/.test(rf) && rf.slice(7, 9) === cc) { pcQuote.ref = rf; pcQuote.refCc = cc; pcQuote.refKey = 'smdQuoteRef|' + rf; pcQuote.refFixed = true; pcQuote.refWho = ''; pcQuote.buyerTyping = false; } }
             try { priceCalcRun(); } catch (_) {}
             if (p.get('mode') !== 'quote') {
               const last = pcQuote.last || {};
@@ -16397,7 +16621,18 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
                   pcQuote.updateMode = updM; pcQuote._updPick = null;   /* ★2026-11-07 作り直し（SR・WA から &update=1） */
                   pcQuote.dryRes = null;   /* ★2026-11-12 03（23.6）：&dry=1＝Shopee に書かず、入れ先・明細名・値段・SKU・止まる所だけ返す */
                   if (dryM) pcQuote.dryOnly = true;
-                  try { await pcQuoteAddReq(); } finally { pcQuote.updateMode = false; if (dryM) pcQuote.dryOnly = false; }
+                  const q0 = { cc: (pcQuote.last || {}).cc, buyer: (pcQuote.last || {}).buyer, ref: pcQuote.ref }; try { await pcQuoteAddReq(); } finally { pcQuote.updateMode = false; if (dryM) pcQuote.dryOnly = false; }
+                  if (pcQuote.otherDone) {   /* ★2026-12-26 バグ高3：途中で別の人の見積もりに替わった＝今の画面の文・リンク・値段を前の人の返事に入れない。unk:true で道具の錠を残す（二重に足さない） */
+                    const oD = pcQuote.otherDone; pcQuote.otherDone = null;
+                    try { sessionStorage.setItem(ridKey, 'done'); sessionStorage.setItem(ridKey + '|msg', oD.msg.slice(0, 400)); } catch (_) {}
+                    pcRequestReply(p, { smdReqStatus: 'err', msg: oD.msg.slice(0, 400), unk: true, buyer: p.get('buyer') || '', ref: oD.ref, rid: p.get('rid') || oD.ref, link: '', option: '', text: '' }, pcChatOrigin(pcQuote.o));
+                    return; }
+                  { const a = pcQuote.last || {}, s = v => String(v || '').trim();   /* 足せなかった・足す前に止まった時も同じ：別の人に替わっていたら、いまの画面の文・リンク・値段を返さない */
+                    if (s(a.cc) !== s(q0.cc) || s(a.buyer) !== s(q0.buyer) || s(pcQuote.ref) !== s(q0.ref)) {
+                      const tX = ('途中で別の見積もりに替わったので、文面は返していません。' + ((mm && mm.textContent) || 'Request page に足せませんでした')).slice(0, 400);
+                      try { sessionStorage.setItem(ridKey, 'done'); sessionStorage.setItem(ridKey + '|msg', tX); } catch (_) {}
+                      pcRequestReply(p, { smdReqStatus: 'err', msg: tX, unk: !!pcQuote._unk, buyer: p.get('buyer') || '', ref: q0.ref || '', rid: p.get('rid') || q0.ref || '', link: '', option: '', text: '' }, pcChatOrigin(pcQuote.o));
+                      return; } }
                   if (dryM) { const dR = pcQuote.dryRes; pcQuote.link = ''; pcQuote.req = null; pcQuote.optName = ''; pcQuote.optList = null; pcQuote.pick = null;
                     if (pcQuote.reqProfitBlock) { tell(false, '出す前の確認：' + pcQuote.reqProfitBlock.msg); pcQuote.dryRes = null; return; }
                     tell(!!(dR && dR.pass), dR ? ('出す前の確認（Shopee には書いていません）：' + (dR.pass ? '通ります' : '止まります：' + (dR.blockers || []).join('／')) + '・入れ先 ' + (dR.target || (dR.newPage ? '新しい Request page' : '?'))) : ('試しができませんでした：' + String((mm && mm.textContent) || '').slice(0, 240)));
@@ -31158,6 +31393,32 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     try { const kv = await sbGetAll('app_kv', 'select=v&k=eq.plan_cfg'); pl.tpl = (kv && kv[0] && kv[0].v) || null; pl.tplAt = Date.now(); } catch (_) { pl.tpl = null; }
     return pl.tpl;
   }
+  /* ★2026-12-26 バグ高7：直す時はこちらを使う。plCfg() は読めなかった時も null（＝まだ無い）を返すので、既定値（内訳が空）を土台にして保存し、全PCの固定費の内訳・報告の目標を消していた。
+     保存の土台（plan.base）も無かったので、別のPCの変更も上書きしていた。→ サーバーから読めた物だけを土台にし、読めなければ null を返して書かせない（📈 renderPlan と同じ寄せ方） */
+  async function plCfgEdit() {   /* 毎回、保存中の物を待ってから読む（2回目から読まないと、別のPCで足した行を古い内訳で消す） */
+    let kv = null, why = '';
+    for (let i = 0; i < 3; i++) {
+      try { await plan._saveQ; } catch (_) {}
+      const gen0 = plan._saveGen || 0; kv = null; why = '';
+      try { kv = await sbGetAll('app_kv', 'select=v&k=eq.plan_cfg'); } catch (e) { why = String((e && e.message) || e); }
+      if (!Array.isArray(kv) || ((plan._saveGen || 0) === gen0 && !plan._saving)) break;
+      kv = null; why = 'ほかの保存と重なりました';   /* 読んでいる間に保存が走った＝この読みは古い */
+    }
+    if (!Array.isArray(kv)) { try { toast('⚠ いまの設定を読めなかったので保存していません（固定費の内訳を消さないため）。少し待ってもう一度直してください' + (why ? '：' + why.slice(0, 80) : ''), true); } catch (_) {} return null; }
+    const sv = (kv[0] && kv[0].v && typeof kv[0].v === 'object') ? kv[0].v : null;
+    if (!plan.cfg) plan.cfg = sv ? snapBase_(sv) : (planLoadLocal() || planCfgDefault());
+    else if (sv) planCfgReplace_(plan.cfg, plan.base ? mergeMine_(sv, plan.cfg, plan.base) : snapBase_(sv));
+    plan.base = sv ? snapBase_(sv) : null; plan.cfgOk = true;
+    return plan.cfg;
+  }
+  /* 直して保存する。保存できなかったら手元も直す前に戻す（戻さないと、もう一度押した時に次の行が消える・「＋足す」が二重になる） */
+  async function plCfgPut(cfg, mut) {
+    const back = snapBase_(cfg); mut(cfg); pl.tpl = cfg;
+    if ((await planSave()) || !settings.sbSecret) return true;
+    planCfgReplace_(cfg, back);
+    if (!demoOn()) { try { localStorage.setItem('smdPlanCfg', JSON.stringify(back)); } catch (_) {} }
+    return false;
+  }
   const plNextYm = ym => { const [y, m] = ym.split('-').map(Number); return m === 12 ? (y + 1) + '-01' : y + '-' + String(m + 1).padStart(2, '0'); };
   // その月の出荷件数（件数連動の外注費に使う）：キャンセル・未払いを除き、伝票発行済か発送済み以降
   async function plShippedCount(ym) {
@@ -32152,7 +32413,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     try { exp._allRows = null; } catch (_) {}
   }
   function amzWire(host, ym, data, expRows) {
-    const on = host.querySelector('#amz-auto-on'); if (on) on.addEventListener('change', async () => { const cfg = (await plCfg()) || planCfgDefault(); cfg.amzAuto = on.checked; plan.cfg = cfg; pl.tpl = cfg; await planSave(); });
+    const on = host.querySelector('#amz-auto-on'); if (on) on.addEventListener('change', async () => { const want = on.checked, cfg = await plCfgEdit(); if (!cfg || !(await plCfgPut(cfg, g => { g.amzAuto = want; }))) on.checked = !want; });
     host.querySelectorAll('.amz-done-dt').forEach(d => d.addEventListener('toggle', () => { try { localStorage.setItem('smdAmzDoneOpen', d.open ? '1' : '0'); } catch (_) {} }));   /* ★11/16 開いた・畳んだを覚える */
     host.querySelectorAll('.amz-act').forEach(b => b.addEventListener('click', async () => {
       if (!settings.sbSecret) { alert('この端末は書き込みキー未設定です（⚙️設定）'); return; }
@@ -32234,10 +32495,16 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       <div id="pl-ymt-prev" style="font-size:12px;margin-top:6px">${kvInfo ? `この月の取込：<b>${kvInfo.n}件・${fmtJpy(kvInfo.total)}</b> <span class="smd-dim">（${esc(String(kvInfo.at || '').slice(0, 10))} 取込・1件平均 ${fmtJpy(kvInfo.n ? kvInfo.total / kvInfo.n : 0)}）</span>` : '<span class="smd-dim">この月はまだ取り込んでいません。毎月1日にヤマトから「Ｗｅｂ請求書掲載のお知らせ」が届いたら、請求明細CSVを落としてここへ。</span>'}</div></div>`;
   }
   function plWire(host, ym) {
-    const on = host.querySelector('#pl-auto-on'); if (on) on.addEventListener('change', async () => { const cfg = await plCfg(); if (!cfg) { alert('固定費の内訳がまだ無いので、先に📈事業計画で入れてください'); on.checked = false; return; } cfg.fixAuto = on.checked; plan.cfg = cfg; await planSave(); toast(on.checked ? '毎月自動で登録します（月が変わって最初に開いた時）' : '自動登録を止めました'); });
+    const on = host.querySelector('#pl-auto-on'); if (on) on.addEventListener('change', async () => { const want = on.checked, cfg = await plCfgEdit(); if (!cfg) { on.checked = !want; return; } if (!(cfg.fixBreak || []).length) { alert('固定費の内訳がまだ無いので、先に📈事業計画で入れてください'); on.checked = false; return; } if (!(await plCfgPut(cfg, g => { g.fixAuto = want; }))) { on.checked = !want; return; } toast(want ? '毎月自動で登録します（月が変わって最初に開いた時）' : '自動登録を止めました'); });
     const run = host.querySelector('#pl-auto-run'); if (run) run.addEventListener('click', async () => { run.disabled = true; try { const r = await expAutoPost(ym, { force: true }); toast(r.skipped ? '⚠ ' + r.skipped : `入れました：追加${r.added}件・更新${r.updated}件（計 ${fmtJpy(r.total)}）` + (r.remind.length ? `／手入力待ち ${r.remind.length}件` : '') + ((r.manual || []).length ? `／手入力済みの区分は飛ばしました（${r.manual.join('・')}）` : ''), !!r.skipped); if (r.changed) renderExpenses(); } catch (e) { alert('登録に失敗: ' + ((e && e.message) || e)); } run.disabled = false; });
     // 内訳のその場編集（本人 2026-09-23「もっと細かく編集できた方がいい」）
-    const fbSave = async (mut) => { const cfg = (await plCfg()) || planCfgDefault(); if (!Array.isArray(cfg.fixBreak)) cfg.fixBreak = []; mut(cfg); plan.cfg = cfg; pl.tpl = cfg; const st = host.querySelector('#pl-fb-stat'); if (st) st.textContent = '保存中…'; try { await planSave(); plan._cache = null; renderExpenses(); } catch (e) { if (st) st.textContent = '保存できませんでした: ' + ((e && e.message) || e); } };
+    const fbKey = a => JSON.stringify((a || []).map(x => Object.keys(x || {}).filter(k => x[k] !== undefined).sort().map(k => [k, x[k]])));   /* DB は項目の並びを変えて返すので、並びに左右されない形で比べる */
+    let fbSeen = fbKey((plan.cfg || pl.tpl || {}).fixBreak);   /* いまこの表に出ている内訳 */
+    const fbSave = (mut, kind) => (plan._fbQ = (plan._fbQ || Promise.resolve()).catch(() => {}).then(() => fbRun(mut, kind)));   /* 続けて直しても1つずつ */
+    const fbRun = async (mut, kind) => { const st = host.querySelector('#pl-fb-stat');
+      const cfg = await plCfgEdit(); if (!cfg) { if (st) st.textContent = '⚠ いまの設定を読めなかったので保存していません（もう一度直してください）'; return; }
+      if (fbKey(cfg.fixBreak) !== fbSeen) { pl.tpl = cfg; try { toast('⚠ 内訳がほかの所で変わっていたので読み直しました。もう一度直してください（別の行を直さないため、いまの1回は保存していません）', true); } catch (_) {} renderExpenses(); return; }   /* 行の番号で直すので、並びが違う時は当てない */
+      if (st) st.textContent = '保存中…'; try { if (!(await plCfgPut(cfg, g => { if (!Array.isArray(g.fixBreak)) g.fixBreak = []; mut(g); if (kind !== 'del') fbSeen = fbKey(g.fixBreak); }))) { fbSeen = fbKey(cfg.fixBreak); if (st) st.textContent = '⚠ 保存できませんでした（通信を確かめて、もう一度直してください）'; if (kind !== 'add') renderExpenses(); return; }   /* 「＋足す」は打った字を残すため描き直さない（表は変わっていない） */ plan._cache = null; renderExpenses(); } catch (e) { if (st) st.textContent = '保存できませんでした: ' + ((e && e.message) || e); } };
     const onChange = (cls, fn) => host.querySelectorAll('.' + cls).forEach(el => el.addEventListener('change', () => { const i = +el.dataset.i; fbSave(cfg => { const x = cfg.fixBreak[i]; if (x) fn(x, el.value.trim()); }); }));
     onChange('pl-fb-name', (x, v) => { if (v) x.name = v; });
     onChange('pl-fb-ecat', (x, v) => { x.ecat = v || undefined; });
@@ -32263,8 +32530,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           try { logAct('入出金・経費', '固定費 その月の実額', ym + ' ' + x.name, v + '円'); } catch (_) {} exp._allRows = null; toast(`${ym} の「${x.name}」を ${fmtJpy(v)} にしました`); renderExpenses(); } catch (e) { undo(); alert('保存できませんでした: ' + ((e && e.message) || e)); } };
       el.addEventListener('change', save); el.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); el.blur(); } }); });
     host.querySelectorAll('.pl-fb-put').forEach(b => b.addEventListener('click', () => { const inp = host.querySelector('.pl-fb-cur[data-i="' + b.dataset.i + '"]'); if (inp) { if (inp.dataset.busy) return; if (!String(inp.value).trim()) inp.value = inp.placeholder || ''; inp.dispatchEvent(new Event('change')); } }));
-    host.querySelectorAll('.pl-fb-del').forEach(el => el.addEventListener('click', () => { const i = +el.dataset.i; if (!confirm('この項目を内訳から消しますか？（登録済みの経費は消えません）')) return; fbSave(cfg => { cfg.fixBreak.splice(i, 1); }); }));
-    const addBtn = host.querySelector('#pl-fb-add'); if (addBtn) addBtn.addEventListener('click', () => { const g = id => (host.querySelector('#' + id) || {}).value || ''; const name = g('pl-fb-nname').trim(); const amt = Math.round(Number(String(g('pl-fb-namt')).normalize('NFKC').replace(/[^0-9.]/g, '')) || 0); const mode = g('pl-fb-nmode') || 'auto'; if (!name) { alert('項目名を入れてください'); return; } if (mode !== 'perOrder' && !(amt > 0)) { alert('金額を入れてください'); return; } fbSave(cfg => { cfg.fixBreak.push({ name, amount: amt, freq: g('pl-fb-nfreq') || 'monthly', ecat: g('pl-fb-necat') || plEcatOf(name), mode, unit: mode === 'perOrder' ? amt : undefined }); }); });
+    host.querySelectorAll('.pl-fb-del').forEach(el => el.addEventListener('click', () => { const i = +el.dataset.i; if (!confirm('この項目を内訳から消しますか？（登録済みの経費は消えません）')) return; fbSave(cfg => { cfg.fixBreak.splice(i, 1); }, 'del'); }));
+    const addBtn = host.querySelector('#pl-fb-add'); if (addBtn) addBtn.addEventListener('click', () => { const g = id => (host.querySelector('#' + id) || {}).value || ''; const name = g('pl-fb-nname').trim(); const amt = Math.round(Number(String(g('pl-fb-namt')).normalize('NFKC').replace(/[^0-9.]/g, '')) || 0); const mode = g('pl-fb-nmode') || 'auto'; if (!name) { alert('項目名を入れてください'); return; } if (mode !== 'perOrder' && !(amt > 0)) { alert('金額を入れてください'); return; } fbSave(cfg => { cfg.fixBreak.push({ name, amount: amt, freq: g('pl-fb-nfreq') || 'monthly', ecat: g('pl-fb-necat') || plEcatOf(name), mode, unit: mode === 'perOrder' ? amt : undefined }); }, 'add'); });
     const f = host.querySelector('#pl-ymt-file'); const card = host.querySelector('#pl-ymt-card'); const prev = host.querySelector('#pl-ymt-prev');
     const handle = async files => {
       if (!files || !files.length) return;
@@ -32942,6 +33209,16 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const shopIdOf = cc => (settings.shopIds || {})[cc];
       const actIcon = a => a === 'stock0' ? '0️⃣' : '🚫';
       const actWord = a => a === 'stock0' ? '在庫0' : '取り下げ';
+      /* ★2026-12-26 バグ高10：1国だけ取り下げても商品ごと「対応済み」になり、残りの国が売れる状態のまま候補から消えていた。
+         → 紐付けごとに済みの印（doneAt）を付け、全部済んだ時だけ「対応済み」にする。対応済みになった時・仕入先が在庫ありに戻った時は印を消す（次に売切れた時にまた全部出す） */
+      const dsClearDone = id => { let n = 0; (cfg.watchLinks[id] || []).forEach(l => { if (l && l.doneAt) { delete l.doneAt; n++; } }); return n; };
+      const dsAfterExec = id => { const ls = cfg.watchLinks[id] || []; if (ls.length && ls.every(l => l && l.doneAt)) { cfg.watchStatus[id] = 'delisted'; dsClearDone(id); return true; } return false; };
+      /* 描くだけの時は共有の設定に書かない（2台が開いていると、古い方が新しい登録を消す）。在庫が戻った時刻はこの端末にだけ控え、それより前の済みの印は使わない。3日より古い印も使わない（ほかの端末で在庫が戻ったのを見ていた時のため） */
+      { let bk = {}; try { bk = JSON.parse(localStorage.getItem('smdDsBack') || '{}') || {}; } catch (_) { bk = {}; }
+        const now = Date.now(), was = JSON.stringify(bk), old = now - 3 * 86400000;
+        Object.keys(bk).forEach(id => { if (!(bk[id] > old)) delete bk[id]; });
+        items.forEach(it => { const ls = (cfg.watchLinks[it.id] || []).filter(l => l && l.doneAt); if (ls.length && stOf(it.id) === 'stock') bk[it.id] = now; ls.forEach(l => { if (l.doneAt <= (bk[it.id] || 0) || l.doneAt < old) delete l.doneAt; }); });
+        if (JSON.stringify(bk) !== was) { try { localStorage.setItem('smdDsBack', JSON.stringify(bk)); } catch (_) {} } }
       // 紐付け1件の売切れ時アクションを実行：unlist=取り下げ / stock0=在庫0（model指定なければ全model or 単品）
       const dsExecLink = async (link) => {
         // その出品(item_id=link.li)自身のshop_idを優先＝複数垢の国でも別垢の売切れ品を正しく取り下げる（国別fallbackだと2垢目が取り下がらない）
@@ -32981,7 +33258,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const delistBanner = oos.length
         ? `<div style="background:#fdecea;border:1.5px solid #f3b7b0;border-left:4px solid #d93025;border-radius:8px;padding:10px 13px;margin-bottom:12px">
              <div style="font-weight:700;font-size:13px;color:#b71c1c">🚫 取り下げ候補 ${oos.length}件 <span style="font-weight:400;font-size:11px;color:#8a3b34">（仕入先が売切れ＝再仕入不可。紐付けごとに🚫取り下げ or 0️⃣在庫0を実行）</span></div>
-             <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">${oos.map(it => { const ls = linksOf(it.id); const btns = ls.length ? ls.map((l, idx) => `<button class="ds-exec" data-id="${esc(it.id)}" data-idx="${idx}" title="Shopee公式APIで${esc(l.cc)}${l.model_name ? '(' + esc(mdlName(l.model_name)) + ')' : ''}を【${actWord(l.action)}】" style="border:1px solid ${l.action === 'stock0' ? '#a8650a' : '#d93025'};background:#fff;color:${l.action === 'stock0' ? '#a8650a' : '#d93025'};border-radius:12px;padding:2px 9px;font-size:10.5px;cursor:pointer;font-weight:700">${actIcon(l.action)} ${esc(l.cc)}${l.model_name ? '·' + nm(mdlName(l.model_name), '120px') : ''} ${actWord(l.action)}</button>`).join(' ') + (ls.length >= 2 ? ` <button class="ds-exec-all" data-id="${esc(it.id)}" title="紐付けた全${ls.length}件をそれぞれの設定(取り下げ/在庫0)で一括実行（売れたら他国も＝二重販売防止）" style="border:1px solid #b71c1c;background:#b71c1c;color:#fff;border-radius:12px;padding:2px 9px;font-size:10.5px;cursor:pointer;font-weight:700">🌐 全${ls.length}件実行</button>` : '') : `<span class="smd-dim" style="font-size:10px">🔗紐付けすると公式APIで取り下げ/在庫0できます</span>`; return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid #f0c4bf;border-radius:8px;padding:5px 9px;font-size:11px">🚫 ${nm(titleOf(it) || dSrcOf(it.url) || 'この商品', '180px')} <a href="${hrefOk(dUrlOf(it))}" target="_blank" rel="noopener" style="color:#1565c0;font-size:10px">仕入先↗</a><span style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap;align-items:center">${btns} <button class="ds-delisted" data-id="${esc(it.id)}" title="取り下げ済みとして候補から外す" style="border:1px solid #1a7f37;background:#eafaf0;color:#1a7f37;border-radius:12px;padding:2px 9px;font-size:10.5px;cursor:pointer;font-weight:700">✓済</button></span></div>`; }).join('')}</div>
+             <div style="margin-top:8px;display:flex;flex-direction:column;gap:6px">${oos.map(it => { const ls = linksOf(it.id); const btns = ls.length ? ls.map((l, idx) => `<button class="ds-exec" data-id="${esc(it.id)}" data-idx="${idx}" title="Shopee公式APIで${esc(l.cc)}${l.model_name ? '(' + esc(mdlName(l.model_name)) + ')' : ''}を【${actWord(l.action)}】${l.doneAt ? '（この売切れでは済み）' : ''}" style="${l.doneAt ? 'opacity:.55;' : ''}border:1px solid ${l.action === 'stock0' ? '#a8650a' : '#d93025'};background:#fff;color:${l.action === 'stock0' ? '#a8650a' : '#d93025'};border-radius:12px;padding:2px 9px;font-size:10.5px;cursor:pointer;font-weight:700">${l.doneAt ? '✅ ' : ''}${actIcon(l.action)} ${esc(l.cc)}${l.model_name ? '·' + nm(mdlName(l.model_name), '120px') : ''} ${actWord(l.action)}</button>`).join(' ') + (ls.length >= 2 ? ` <button class="ds-exec-all" data-id="${esc(it.id)}" title="紐付けた全${ls.length}件をそれぞれの設定(取り下げ/在庫0)で一括実行（売れたら他国も＝二重販売防止）" style="border:1px solid #b71c1c;background:#b71c1c;color:#fff;border-radius:12px;padding:2px 9px;font-size:10.5px;cursor:pointer;font-weight:700">🌐 全${ls.length}件実行</button>` : '') : `<span class="smd-dim" style="font-size:10px">🔗紐付けすると公式APIで取り下げ/在庫0できます</span>`; return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:#fff;border:1px solid #f0c4bf;border-radius:8px;padding:5px 9px;font-size:11px">🚫 ${nm(titleOf(it) || dSrcOf(it.url) || 'この商品', '180px')} <a href="${hrefOk(dUrlOf(it))}" target="_blank" rel="noopener" style="color:#1565c0;font-size:10px">仕入先↗</a><span style="margin-left:auto;display:flex;gap:5px;flex-wrap:wrap;align-items:center">${btns} <button class="ds-delisted" data-id="${esc(it.id)}" title="取り下げ済みとして候補から外す" style="border:1px solid #1a7f37;background:#eafaf0;color:#1a7f37;border-radius:12px;padding:2px 9px;font-size:10.5px;cursor:pointer;font-weight:700">✓済</button></span></div>`; }).join('')}</div>
              <div class="smd-dim" style="font-size:10.5px;margin-top:7px">🚫取り下げ=unlist_item（新規の純無在庫向け）／0️⃣在庫0=update_stock（<b>既に売れている商品はこちら＝取り下げ/削除されない</b>。単品/特定明細に対応）。実行前に確認あり・⚙️設定にOpenAPI URL/WRITE_TOKENが必要。紐付け無しは「✓済」で手動記録。</div>
            </div>`
         : '';
@@ -33020,8 +33297,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       c.innerHTML = card('📦 監視カタログ', `（登録 ${items.length} 件） <button id="ds-refresh" style="border:1px solid #cdd7ea;background:#fff;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer">🔄 更新</button>`, rows + linkerUI + addUI);
 
       c.querySelectorAll('.ds-unwatch').forEach(b => b.addEventListener('click', () => { if (!confirm('この登録を削除します。よろしいですか？')) return; cfg.items = cfg.items.filter(x => x.id !== b.dataset.id); delete cfg.watchStatus[b.dataset.id]; delete cfg.watchLinks[b.dataset.id]; save(); renderDsCatalog(); }));
-      c.querySelectorAll('.ds-status').forEach(s => s.addEventListener('change', () => { cfg.watchStatus[s.dataset.id] = s.value; save(); renderDsCatalog(); }));
-      c.querySelectorAll('.ds-delisted').forEach(b => b.addEventListener('click', () => { cfg.watchStatus[b.dataset.id] = 'delisted'; save(); renderDsCatalog(); }));
+      c.querySelectorAll('.ds-status').forEach(s => s.addEventListener('change', () => { cfg.watchStatus[s.dataset.id] = s.value; dsClearDone(s.dataset.id); save(); renderDsCatalog(); }));
+      c.querySelectorAll('.ds-delisted').forEach(b => b.addEventListener('click', () => { cfg.watchStatus[b.dataset.id] = 'delisted'; dsClearDone(b.dataset.id); save(); renderDsCatalog(); }));
       c.querySelectorAll('.ds-link').forEach(b => b.addEventListener('click', () => { dropshipLinkTarget = (dropshipLinkTarget === b.dataset.id) ? null : b.dataset.id; renderDsCatalog(); }));
       c.querySelectorAll('.ds-compose').forEach(b => b.addEventListener('click', () => {
         const it = cfg.items.find(x => x.id === b.dataset.id); if (!it) return;
@@ -33039,26 +33316,26 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         showPage('list'); renderListPage();
         if (typeof toast === 'function') toast(name ? '✍️ 出品を作るに引き継ぎました（仕入元URL＝画像自動取得）' : '✍️ 出品を作るを開きました。タイトル/画像は先に🔄更新で取得すると自動入力されます');
       }));
-      c.querySelectorAll('.ds-unlink').forEach(b => b.addEventListener('click', () => { const id = b.dataset.id, idx = +b.dataset.idx; if (!cfg.watchLinks[id]) return; cfg.watchLinks[id].splice(idx, 1); if (!cfg.watchLinks[id].length) delete cfg.watchLinks[id]; save(); renderDsCatalog(); }));
+      c.querySelectorAll('.ds-unlink').forEach(b => b.addEventListener('click', () => { const id = b.dataset.id, idx = +b.dataset.idx; if (!cfg.watchLinks[id]) return; cfg.watchLinks[id].splice(idx, 1); if (!cfg.watchLinks[id].length) delete cfg.watchLinks[id]; else if (dsAfterExec(id)) toast('残りの紐付けは全部済んでいるので「対応済み」にしました'); save(); renderDsCatalog(); }));   /* ★2026-12-26 バグ高10：まだの国の紐付けを外すと、全部済みなのに候補に残っていた */
       c.querySelectorAll('.ds-exec').forEach(b => b.addEventListener('click', async () => {
         const id = b.dataset.id, idx = +b.dataset.idx; const link = (cfg.watchLinks[id] || [])[idx]; if (!link) return;
         const label = actWord(link.action);
         if (!confirm(`${link.cc}${link.model_name ? '（明細: ' + mdlName(link.model_name) + '）' : ''} のShopee出品を公式APIで【${label}】にします。よろしいですか？`)) return;
         const orig = b.textContent; b.disabled = true; b.textContent = label + '中…';
-        try { await dsExecLink(link); if (typeof toast === 'function') toast(`${actIcon(link.action)} ${link.cc} を${label}しました（Shopeeで確認）`); cfg.watchStatus[id] = 'delisted'; save(); renderDsCatalog(); }
+        try { await dsExecLink(link); if (typeof toast === 'function') toast(`${actIcon(link.action)} ${link.cc} を${label}しました（Shopeeで確認）`); link.doneAt = Date.now(); dsAfterExec(id); save(); renderDsCatalog(); }
         catch (e) { alert(label + 'に失敗: ' + (e.message || e)); b.disabled = false; b.textContent = orig; }
       }));
       c.querySelectorAll('.ds-exec-all').forEach(b => b.addEventListener('click', async () => {
-        const id = b.dataset.id, ls = (cfg.watchLinks[id] || []);
-        if (!ls.length) return;
+        const id = b.dataset.id, ls = (cfg.watchLinks[id] || []).filter(l => l && !l.doneAt);   /* 済んだ国は飛ばす */
+        if (!ls.length) { if (dsAfterExec(id)) { save(); toast('全部済んでいるので「対応済み」にしました'); } else toast('紐付けがありません。画面を描き直します', true); renderDsCatalog(); return; }
         const missing = ls.filter(l => !shopIdOf(l.cc));
         if (missing.length) { alert('shop_id未取得の国があります：' + missing.map(l => l.cc).join(',') + '（出品管理で同期してください）'); return; }
         if (!confirm(`この商品の紐付け ${ls.length}件（${ls.map(l => l.cc + ':' + actWord(l.action)).join(' / ')}）を公式APIで一括実行します。よろしいですか？`)) return;
         b.disabled = true; b.textContent = '実行中…';
         let ok = 0; const fail = [];
-        for (const l of ls) { try { await dsExecLink(l); ok++; } catch (e) { fail.push(l.cc); } }
+        for (const l of ls) { try { await dsExecLink(l); l.doneAt = Date.now(); ok++; } catch (e) { fail.push(l.cc); } }
         if (typeof toast === 'function') toast(`🌐 ${ok}/${ls.length}件を実行しました` + (fail.length ? `（失敗:${fail.join(',')}）` : ''), fail.length > 0);
-        if (!fail.length) cfg.watchStatus[id] = 'delisted';
+        dsAfterExec(id);
         save(); renderDsCatalog();
       }));
       const rf = document.getElementById('ds-refresh'); if (rf) rf.addEventListener('click', async () => { dropshipLoaded = false; dropshipListings = null; await renderDropship(); });
@@ -35884,7 +36161,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         try {
           await sbDelete('fx_rates', 'cc=in.(' + REGIONS.map(r => r.cc).join(',') + ')');
           logAct('為替レート', '固定を解除', '', '日次レートに戻す');
-          await applyFxRates(); pf.ym = null; try { plan._cache = null; } catch (_) {}
+          await applyFxRates(); pf.ym = null; pf.grossYm = null; pf.grossTotal = null; try { plan._cache = null; } catch (_) {}   /* ★2026-12-26 バグ高6 */
           renderFx();
         } catch (e) { alert('解除に失敗: ' + e.message); }
       }); }
@@ -35896,7 +36173,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         await sbUpsert('fx_rates', ups);
         ups.forEach(u => { const rg = REGIONS.find(x => x.cc === u.cc); if (rg) rg.rateJpy = u.rate_jpy; });
         logAct('為替レート', '更新', '', ups.map(u => u.cc + '=' + u.rate_jpy).join(' '));
-        pf.ym = null; // 利益ページを次に開くとき新レートで再計算
+        pf.ym = null; pf.grossYm = null; pf.grossTotal = null; // 利益ページを次に開くとき新レートで再計算（★2026-12-26 バグ高6：月の粗利の控えも捨てる）
         document.getElementById('fx-msg').textContent = '保存しました（利益・売上などに反映）';
       } catch (e) { document.getElementById('fx-msg').textContent = '失敗: ' + e.message; }
     });
@@ -36835,6 +37112,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-27', items: [
+      '✏️ <b>明細名を1つ直すと、似た名前の明細まで変わっていたのを直しました</b>。名前がちょうど同じ明細だけを変えます。続けて直しても、前に直した名前は戻りません。',
+      '📦 <b>「在庫0に固定」した明細は、自動の処理では在庫が戻らなくなりました</b>。画面で増やす時は「本当に増やしますか？」と聞き、OK した時だけ増やします。',
+      '💬 <b>見積もり</b>：Among Us などの作品名の文字を「北米版」「新品」と読み違えるのを直しました。相手や国を替えた時に、前の人の照合番号・リンクが残るのも直しました。',
+      '↕ <b>明細の並び順の保存を止めました</b>。保存すると値段・在庫・SKU が消える恐れがあるためです。順番は Seller Centre で変えてください。',
+      '🤖 <b>自動出品</b>：「出さない」を押した作品が、別の国や次の回でまた出るのを直しました。仕入れの目安は、同じ作品と確かめた出品だけで決めます。',
+    ] },
     { date: '2026-12-26', items: [
       '📅 <b>タイ・マレーシア・ベトナムの手数料を、実際に引かれている率に合わせました</b>（2026-12-26 23:30〜の注文と、これからの値付け）。合計は TH 20.06→27.73%・MY 22.95→26.97%・VN 26.0→31.48%（2027-01-01 から 32.04%）。VN は1注文 3,000₫ の定額も引きます（1/1 から 3,056₫）。前の注文の粗利と、今ある出品の値段は変わりません。変わるのは、新しく出す物の値段（第3の自動の公開は別に直します）・見積もり・これからの注文の粗利です。設定の手数料の表は前の数字のままですが、直さなくて大丈夫です。',
       '📅 <b>ベトナムの手数料の改定（2027-01-01〜 合計 26.0→26.51%）を入れました</b>。税が 8%→10% になるためです。販売 14.5→14.8%・プログラム 5.5→5.6%・決済 6.0→6.11%。注文の粗利は、その注文の日の率で数えます（12/31 までは 26.0%）。価格計算・見積もりは、台湾の時と同じく30日先の率なので、今日から 26.51% です。🤖の値段の表は 1/1 まで今の率のままです。「既定に戻す」のベトナムの率も、古い値から今の率に直しました。',
@@ -42752,17 +43036,23 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if (!confirm('書込先: ' + gwd.summary + '\n\n' + total + '件をShopeeから削除します（カタログ ' + groups.length + '件）。\n' + detail
         + '\n\n残りの明細の順番は崩れません。元に戻せません。よろしいですか？')) return;
       const b2 = ov.querySelector('.dc-del'); b2.disabled = true;
-      let ok = 0, ng = [];
+      let ok = 0, ng = []; const after = [];
+      const lockRows = id => ov.querySelectorAll('.dc-pick').forEach(c => { if (String(c.dataset.item) === String(id)) { c.checked = false; c.disabled = true; } });   /* 消した商品は番号が動いている＝この窓ではもう選ばせない */
       for (const g2 of groups) {
         b2.textContent = '⏳ 削除中… ' + (ok + ng.length + 1) + '/' + groups.length + 'カタログ';
         try {
-          const r = await gasCallShift({ action: 'delete_variation_shift', token: settings.writeToken, shop_id: g2.shop_id, item_id: g2.item_id, mids: [...g2.mids].join(','), vnames: g2.names.join('\u0001') }, 300000);
+          const _unlockDC = varDelLock(g2.shop_id, g2.item_id);
+          let r;
+          try { r = await gasCallShift({ action: 'delete_variation_shift', token: settings.writeToken, shop_id: g2.shop_id, item_id: g2.item_id, mids: [...g2.mids].join(','), vnames: g2.names.join('\u0001') }, 300000); }
+          finally { _unlockDC(); }
           if (!r || !r.ok) throw new Error((r && r.error) || '削除に失敗');
-          ok += g2.mids.size;
-        } catch (e) { ng.push('item ' + g2.item_id + ': ' + apiErrJa((e && e.message) || e)); }
+          ok += g2.mids.size; lockRows(g2.item_id);
+        } catch (e) { const a = await varDelRecover(cc, g2.item_id, g2.shop_id, e); if (a) { lockRows(g2.item_id); after.push('item ' + g2.item_id + '：' + a.msg); if (a.done) { ok += g2.mids.size; continue; } }
+          ng.push('item ' + g2.item_id + ': ' + apiErrJa((e && e.message) || e)); }
       }
       b2.disabled = false; b2.textContent = '🗑 チェックした明細をShopeeから削除';
       try { logAct('出品', '重複明細を削除', String(itemId), cc + ' ' + ok + '件'); } catch (_) {}
+      if (after.length) alert(after.join('\n\n'));
       if (ng.length) { if (msg) { msg.style.color = '#d93025'; msg.textContent = ok + '件削除／失敗 ' + ng.length + '件: ' + ng[0]; } return; }
       toast('🗑 ' + ok + '件 削除しました');
       close(); if (onDone) onDone();
@@ -43575,13 +43865,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
               JOB_T0[key] = Date.now();
               JOB_MIRROR[key] = (v) => {
                 if (!go || !go.isConnected) return;
-                if (v.status === 'done') { go.disabled = false; go.innerHTML = '✓ 完了 ' + ((v.result && v.result.applied) || items.length) + '/' + items.length + '件 ' + jobBar(100); delete JOB_MIRROR[key]; return; }
-                if (v.status === 'error' || v.status === 'cancel') { go.disabled = false; go.innerHTML = v.status === 'cancel' ? '⏹ 止めました' : ('⚠ 失敗: ' + esc(v.error || '')); delete JOB_MIRROR[key]; return; }
+                if (v.status === 'done') { go.disabled = false; { const q = varImgRes(v, items.length); go.innerHTML = esc(q.head) + (q.bad ? (q.why ? '：' + esc(q.why) : '') : ' ' + jobBar(100)); } delete JOB_MIRROR[key]; return; }
+                if (v.status === 'error' || v.status === 'cancel') { go.disabled = false; const q = varImgRes(v, items.length); go.innerHTML = v.status === 'cancel' ? '⏹ 止めました' : (esc(q.head) + ': ' + esc(q.why)); delete JOB_MIRROR[key]; return; }
                 go.innerHTML = '② Shopeeへ反映中 ' + jobBar(jobPct(v.pct), (v.step || '') + jobEta(key, v.pct || 0));
               };
               jobPollStart();
               // 反映が終わったら、開いたままのエディタのサムネも新しい画像に差し替える
-              JOB_DONE_CB[key] = () => { applyVarThumbs(items); applyVarImagesToList(cc, itemId, items); };
+              JOB_DONE_CB[key] = (v) => { const g = varImgOk(v, items); if (!g.length) return; applyVarThumbs(g); applyVarImagesToList(cc, itemId, g); };
               gasSerial(() => gasCall({ action: 'set_variation_images_bulk', token: settings.writeToken, shop_id: sidCat, item_id: itemId, kv: kv, job: key }, 300000))
                 .catch(e => jobRemoteFail(key, e && e.message));
               try { logAct('出品', '明細画像の一括差替', repName || (pi.name || ''), cc + ' ' + items.length + '件 → ' + label); } catch (_) {}
@@ -43655,12 +43945,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           JOB_T0[keyD] = Date.now();
           JOB_MIRROR[keyD] = (v) => {
             if (!msg || !msg.isConnected) return;
-            if (v.status === 'done') { fx.disabled = false; msg.textContent = '✓ 完了 ' + ((v.result && v.result.applied) || ok2.length) + '/' + ok2.length + '件' + (why ? '（取れなかった分: ' + why + '）' : ''); delete JOB_MIRROR[keyD]; return; }
-            if (v.status === 'error' || v.status === 'cancel') { fx.disabled = false; msg.textContent = v.status === 'cancel' ? '⏹ 止めました' : ('⚠ 失敗: ' + esc(v.error || '')); delete JOB_MIRROR[keyD]; return; }
+            if (v.status === 'done') { fx.disabled = false; { const q = varImgRes(v, ok2.length); msg.textContent = q.head + (q.why ? '：' + q.why : '') + (why ? '（取れなかった分: ' + why + '）' : ''); } delete JOB_MIRROR[keyD]; return; }
+            if (v.status === 'error' || v.status === 'cancel') { fx.disabled = false; const q = varImgRes(v, ok2.length); msg.textContent = v.status === 'cancel' ? '⏹ 止めました' : (q.head + ': ' + q.why); delete JOB_MIRROR[keyD]; return; }
             msg.textContent = 'Shopeeへ反映中 ' + Math.round(jobPct(v.pct)) + '%';
           };
           jobPollStart();
-          JOB_DONE_CB[keyD] = () => { try { applyVarThumbs(ok2); applyVarImagesToList(cc, itemId, ok2); } catch (_) {} };
+          JOB_DONE_CB[keyD] = (v) => { try { const g = varImgOk(v, ok2); if (g.length) { applyVarThumbs(g); applyVarImagesToList(cc, itemId, g); } } catch (_) {} };
           gasSerial(() => gasCall({ action: 'set_variation_images_bulk', token: settings.writeToken, shop_id: sidCat, item_id: itemId, kv: kvD, job: keyD }, 300000))
             .catch(e => jobRemoteFail(keyD, e && e.message));
           try { logAct('出品', '明細画像の取り直し', repName || (pi.name || ''), cc + ' ' + ok2.length + '件'); } catch (_) {}
@@ -43691,6 +43981,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       //   本人 2026-08-23「これ、この間直したくない？」
       async function edDeleteModels(targets, btn, why) {
         if (!needOfficial()) return false;
+        { const st = varDelStale(itemId); if (st) { alert(st); return false; } }
         if (!targets.length) { alert('消す明細が選ばれていません'); return false; }
         if (models.length - targets.length < 1) { alert('全部は消せません（最低1件は残してください）'); return false; }
         const gw = await guardWriteCountries([cc]); if (!gw.ok) { alert(gw.msg); return false; }
@@ -43725,12 +44016,16 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           try { await refreshOneListing(cc, itemId, sidCat); } catch (_) {}
           close(); setTimeout(() => openCatalogEditor(cc, host, itemId, repName), 250);
           return true;
-        } catch (e) { if (btn) { btn.disabled = false; btn.textContent = org; } alert('削除に失敗: ' + apiErrJa((e && e.message) || e)); return false; }
+        } catch (e) {
+          const a = await varDelRecover(cc, itemId, sidCat, e);
+          if (a) { if (a.done) { try { logAct('出品', '明細削除', repName || '', cc + ' ' + itemId + ' ' + targets.length + '件（ずれあり）'); } catch (_) {} } alert(a.msg); close(); setTimeout(() => openCatalogEditor(cc, host, itemId, repName), 250); return a.done; }
+          if (btn) { btn.disabled = false; btn.textContent = org; } alert('削除に失敗: ' + apiErrJa((e && e.message) || e)); return false; }
       }
       // ---- 🚫 画像が付いていない明細をまとめて消す ----
       { const nb = body.querySelector('#ed-noimgdel');
         if (nb) nb.addEventListener('click', async () => {
           if (!needOfficial()) return;
+          { const st = varDelStale(itemId); if (st) { alert(st); return; } }
           if (models.length - noImgList.length < 1) { alert('全部は消せません（最低1件は残してください）。先に画像を入れてください'); return; }
           const gwN = await guardWriteCountries([cc]); if (!gwN.ok) { alert(gwN.msg); return; }
           if (!confirm('書込先: ' + gwN.summary + '\n\n画像が付いていない明細 ' + noImgList.length + '件をShopeeから削除します。\n'
@@ -43754,7 +44049,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             toast('🗑 画像が無い ' + noImgList.length + '件を消しました（残り ' + (r.remain != null ? r.remain + '件' : '—') + '）。開き直します');
             try { await refreshOneListing(cc, itemId, sidCat); } catch (_) {}
             close(); setTimeout(() => openCatalogEditor(cc, host, itemId, repName), 250);
-          } catch (e) { nb.disabled = false; nb.textContent = org; alert('削除に失敗: ' + apiErrJa((e && e.message) || e)); }
+          } catch (e) {
+            const a = await varDelRecover(cc, itemId, sidCat, e);
+            if (a) { if (a.done) { try { logAct('出品', '明細削除(画像なし)', repName || '', cc + ' ' + itemId + ' ' + noImgList.length + '件（ずれあり）'); } catch (_) {} } alert(a.msg); close(); setTimeout(() => openCatalogEditor(cc, host, itemId, repName), 250); return; }
+            nb.disabled = false; nb.textContent = org; alert('削除に失敗: ' + apiErrJa((e && e.message) || e)); }
         }); }
       // ---- 行ごとの 🗑（1件）＋ チェックした分をまとめて（詰め直し方式） ----
       const edPickTargets = (mids) => {
@@ -44010,9 +44308,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         const sync = () => {
           if (!osBtn) return;
           const d = dirty(), rn = renamedN();
-          osBtn.disabled = !d;
+          osBtn.disabled = true;   /* ★2026-12-27 05（G24）：並べ替えの保存は、値段・在庫・SKU が載らずに送られるので GAS が断る。直るまで押せなくする */
           if (!osMsg) return;
-          if (d) { osMsg.style.color = ''; osMsg.innerHTML = '並び順が変更されています → このボタンで保存してください' + (rn ? '（名前の変更は下の「Shopeeに保存」で別途反映されます）' : ''); }
+          if (d) { osMsg.style.color = '#b58900'; osMsg.textContent = '並び順の保存は、今は止めています（保存すると値段・在庫・SKU が消える恐れがあるため）。順番は Seller Centre で変えてください。'; }
           else if (rn) { osMsg.style.color = '#b58900'; osMsg.innerHTML = '名前を ' + rn + '件 変更しています → <b>下の「Shopeeに保存」</b>で反映してください <button class="ed-gosave" style="border:1px solid #ee4d2d;background:#fff;color:#ee4d2d;border-radius:6px;font-size:10.5px;padding:1px 8px;cursor:pointer;font-weight:700">保存へ移動</button>'; }
           else { osMsg.style.color = ''; osMsg.textContent = ''; }
           const gs = osMsg.querySelector('.ed-gosave');
@@ -45601,6 +45899,14 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         const cw = countryListingWarnings({ cc, title: effTitle, prices: effPrices });
         const gw = await guardWriteCountries([cc]);
         if (!gw.ok) { alert(gw.msg); return; }
+        /* ★2026-12-27 高の読み直し4：在庫0固定の明細は、ここから在庫を増やさない（増やすのは出品一覧の在庫欄＝「本当に増やしますか？」が出る） */
+        let k0N = 0; const k0Up = m => Number(((m.stock_setting_list || [])[0] || {}).sellable_stock) > 0;
+        if ((patch.model_list || []).some(k0Up)) {
+          if (!(await keep0Ready())) { alert(KEEP0_UNREAD); return; }
+          patch.model_list.forEach(m => { if (k0Up(m) && keep0OfModel(itemId, m.id)) { delete m.stock_setting_list; k0N++; } });
+          if (k0N && Object.keys(patch).length === 1 && !priceCh && !skuCh && !patch.model_list.some(m => m.stock_setting_list)) { alert('在庫を変えた明細 ' + k0N + '件は「在庫0固定」なので、何も書き込んでいません。\n\n増やす時は、出品一覧の在庫の欄から直してください（確かめの窓が出ます）。'); return; }
+          if (k0N) diffs.push('在庫0固定の明細 ' + k0N + '件は在庫を変えません（外しました）');
+        }
         if (!confirm(`書込先アカウント: ${gw.summary}\n\nShopee に出ているカタログ（${cc} / item ${itemId}）に次を書き込みます:\n\n・${(diffs.length ? diffs : summary).join('\n・')}\n\n${cw.length ? '⚠️ ' + cc + 'の出品制約に注意:\n - ' + cw.join('\n - ') + '\n\n' : ''}よろしいですか？`)) return;
         const btn = body.querySelector('.ed-save'), msg = body.querySelector('.ed-msg');
         btn.disabled = true; btn.textContent = '書込中…'; msg.textContent = '';
@@ -45631,25 +45937,20 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
               if (m.stock_setting_list && m.stock_setting_list[0]) stockList.push({ model_id: m.id, stock: parseInt(m.stock_setting_list[0].sellable_stock, 10) || 0 });
             });
             if (priceList.length) { const r = await openapiUpdatePriceList(sidCat, itemId, priceList); if (!(r && r.ok)) throw new Error('価格: ' + ((r && r.error) || '失敗')); done.push('価格' + priceList.length); }
-            if (stockList.length) { const r = await openapiUpdateStockList(sidCat, itemId, stockList); if (!(r && r.ok)) throw new Error('在庫: ' + ((r && r.error) || '失敗')); done.push('在庫' + stockList.length); }
+            if (stockList.length) { const r = await openapiUpdateStockList(sidCat, itemId, stockList); if (!(r && r.ok)) throw new Error('在庫: ' + ((r && r.error) || '失敗')); k0N += pinSkipN(r); done.push('在庫' + (stockList.length - pinSkipN(r))); }
+            if (k0N) done.push('在庫0固定の' + k0N + '件は変えていません');
             // 3) バリエ名の変更・明細SKUは公式の単純APIで安全に書けない（tier再マップが必要）→ブリッジがあれば委譲・無ければ未保存と明示
             const leftover = {};
-            // ★バリエ名は公式APIの rename_models(before→after) で1件ずつ書く。
+            // ★バリエ名は公式APIの rename_models_exact(before→after) で1件ずつ書く。
             //   std_tier_variation_list をブリッジに丸投げすると code=1000100018 で弾かれるため（実測）。
             //   2層バリエだけは対応外なのでブリッジ側へ回す。
             if (patch.std_tier_variation_list != null) {
               if (tiers.length === 1) {
                 const beforeN = (tiers[0].value_list || []).map(o => o.custom_value);
                 const afterN = ((patch.std_tier_variation_list[0] || {}).value_list || []).map(o => o.custom_value);
-                let renamed = 0;
-                for (let i = 0; i < beforeN.length; i++) {
-                  const bn = beforeN[i], an = afterN[i];
-                  if (!an || an === bn) continue;
-                  const r = await openapiRenameModels(sidCat, itemId, bn, an);
-                  if (!(r && r.ok)) throw new Error('明細名「' + bn + '」→「' + an + '」: ' + ((r && r.error) || '失敗'));
-                  renamed++;
-                }
-                if (renamed) done.push('明細名' + renamed);
+                const rPairs = beforeN.map((bn, i) => [bn, afterN[i]]).filter(([bn, an]) => an && an !== bn);
+                if (rPairs.length) { const r = await openapiRenameMany(sidCat, itemId, rPairs);   /* ★2026-12-26 バグ高4：この名前の1件だけ。もう新しい名前なら「済み」で次へ */
+                  done.push('明細名' + r.n + (r.pend ? '（うち' + r.pend + '件は Shopee の反映待ち）' : '')); }
               } else leftover.std_tier_variation_list = patch.std_tier_variation_list;
             }
             const skuModels = (patch.model_list || []).filter(m => m.sku != null).map(m => ({ id: m.id, tier_index: m.tier_index || [], price: m.price, sku: m.sku }));
@@ -45683,6 +45984,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
           // ★GASの枠（urlfetch 2万回/日）が尽きた時は【この端末のブラウザ経由】で書く。
           //   2026-08-22、枠切れで出品も明細も価格も全部止まり半日潰れた。書く道は他にもある（productWrite）ので、
           //   落ちたまま終わらせない。ブリッジは自分のIPなのでGASの枠と無関係。
+          try { openCatalogEditor._cache.delete(ck); } catch (_) {}   /* ★2026-12-26 バグ高4：途中まで書けていることがある＝開き直した時に古い内容を出さない */
           if (isGasQuotaErr(e) && state.mode === 'live' && host) {
             try {
               msg.style.color = '#a8650a'; msg.textContent = '⚠ Shopee接続枠が尽きたので、この端末のブラウザ経由で保存し直しています…';
@@ -45945,7 +46247,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         const list = read.models.map(m => ({ model_id: m.model_id, stock: parseInt(stockByModelId[m.model_id], 10) }))
           .filter(x => Number.isFinite(x.stock) && x.stock >= 0);
         if (!list.length) return { ok: false };
-        try { const r = await openapiUpdateStockList(read.sid, lg.item_id, list); return { ok: !!(r && r.ok), msg: r && r.error }; } catch (e) { return { ok: false, msg: e.message }; }
+        try { const r = await openapiUpdateStockList(read.sid, lg.item_id, list); return { ok: !!(r && r.ok), msg: r && r.error, pin: pinSkipN(r) }; } catch (e) { return { ok: false, msg: e.message }; }
       }
       // ★ブリッジは model_list を丸ごと送るので、【送る直前に読み直す】（2026-09-10 Codex全体レビュー）。
       //   手元の read.pi は「編集画面を開いた時」の中身。価格を保存したあと再読込せずに在庫を保存すると、
@@ -46093,19 +46395,22 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       if (raw === '' || !Number.isFinite(sVal) || sVal < 0) { alert('在庫数（0以上の整数）を入れてください'); return; }
       const gw = await guardWriteCountries(listings.map(l => l.cc));
       if (!gw.ok) { alert(gw.msg); return; }
-      if (!confirm('書込先アカウント:\n' + gw.summary + '\n\n' + listings.length + '出品すべての全明細の在庫を「' + sVal + '」にします。\n※全明細が同じ在庫数になります。時間がかかります。\n\nよろしいですか？')) return;
-      let ok = 0, fail = 0; const fails = [];
+      if (sVal > 0 && !(await keep0Ready())) { alert(KEEP0_UNREAD); return; }
+      if (!confirm('書込先アカウント:\n' + gw.summary + '\n\n' + listings.length + '出品すべての全明細の在庫を「' + sVal + '」にします。\n※全明細が同じ在庫数になります' + (sVal > 0 ? '（在庫0固定の明細は外します）' : '') + '。時間がかかります。\n\nよろしいですか？')) return;
+      let ok = 0, fail = 0, k0N = 0; const fails = [];
       for (const lg of listings) {
         try {
           const read = await readModelsUnified(lg);
           if (!read.models.length) { fail++; fails.push(lg.cc + ': 明細なし'); continue; }
-          const stockByModelId = {}; read.models.forEach(m => stockByModelId[m.model_id] = sVal);
+          const stockByModelId = {}; let n0 = 0; read.models.forEach(m => { if (sVal > 0 && keep0OfModel(lg.item_id, m.model_id)) { n0++; return; } stockByModelId[m.model_id] = sVal; });   /* ★2026-12-27 高の読み直し4：在庫0固定は外す（渡さない明細は今の在庫のまま） */
+          k0N += n0; if (n0 === read.models.length) { ok++; continue; }
           const r = await writeModelStockUnified(lg, read, stockByModelId);
+          k0N += r.pin || 0;
           if (r.ok) ok++; else { fail++; fails.push(lg.cc + ': ' + (r.msg || '失敗')); }
         } catch (e) { fail++; fails.push(lg.cc + ': ' + e.message); }
         msg('在庫書込 ' + ok + '/' + listings.length + (fail ? '（失敗' + fail + '）' : ''));
       }
-      msg('統括在庫 完了: 成功 ' + ok + '/' + listings.length, ok === listings.length ? '#1a7f37' : '#e8710a');
+      msg('統括在庫 完了: 成功 ' + ok + '/' + listings.length + (k0N ? '（在庫0固定の明細 ' + k0N + '件は変えていません）' : ''), ok === listings.length ? '#1a7f37' : '#e8710a');
       if (fails.length) alert('次の国は失敗しました（在庫未変更）:\n\n' + fails.join('\n'));
       try { logAct('出品', '統括在庫', d.rep, '=' + sVal + ' ' + ok + '/' + listings.length); } catch (_) {}
     });
@@ -46187,9 +46492,9 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         if (!changes.length) { alert('在庫の変更がありません（各セルの「在」欄を編集してください）'); return; }
         if (!confirm('書込先: ' + gw.summary + '\n\n' + lg.cc + ' の在庫を' + changes.length + '件 変更します:\n' + changes.slice(0, 12).join('\n') + (changes.length > 12 ? '\n…他' + (changes.length - 12) + '件' : '') + '\n\nShopeeに書き込みます。よろしいですか？')) return;
         b.disabled = true; b.textContent = '…';
-        let ok = false; try { const r = await writeModelStockUnified(lg, read, stockByModelId); ok = r.ok; if (!ok) msg(lg.cc + ' 在庫 失敗 ' + (r.msg || ''), '#d93025'); } catch (e) { msg(lg.cc + ' 在庫 失敗 ' + e.message, '#d93025'); }
+        let ok = false, pin = 0; try { const r = await writeModelStockUnified(lg, read, stockByModelId); ok = r.ok; pin = r.pin || 0; if (!ok) msg(lg.cc + ' 在庫 失敗 ' + (r.msg || ''), '#d93025'); } catch (e) { msg(lg.cc + ' 在庫 失敗 ' + e.message, '#d93025'); }
         b.textContent = ok ? '✓' : '✗'; b.style.color = ok ? '#fff' : '#ffd7d7'; if (!ok) b.disabled = false;
-        if (ok) { msg(lg.cc + ' 在庫書込 成功（' + changes.length + '件）', '#1a7f37'); try { logAct('出品', 'バリエ在庫', d.rep || lg.cc, lg.cc + ' ' + changes.length + '件'); } catch (_) {} }
+        if (ok) { msg(lg.cc + ' 在庫書込 成功（' + (changes.length - pin) + '件' + (pin ? '・在庫0固定の ' + pin + '件は変えていません' : '') + '）', '#1a7f37'); try { logAct('出品', 'バリエ在庫', d.rep || lg.cc, lg.cc + ' ' + changes.length + '件'); } catch (_) {} }
       }));
       // ＋追加：その国の出品に不足バリエを公式APIで足す（tierにオプション追記→add_model）
       ov.querySelectorAll('.uvar-add').forEach(b => b.addEventListener('click', async () => {
@@ -46463,32 +46768,90 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     bulkProg(''); alert(`タイトル置換 完了: 成功${ok} / 失敗${ng} / 対象外${skip}(該当文字なし)${cskip ? ' / 制約でスキップ' + cskip : ''}\n（次回🔄更新で一覧にも反映）` + (cskips.length ? '\n\n■制約スキップ内訳:\n' + cskips.join('\n') : ''));
     try { logAct('出品', 'タイトル置換', items.length + '出品', scope + ' ' + before + '→' + after + ' 成功' + ok + '/失敗' + ng); } catch (_) {}
   }
+  /* ★2026-12-27 高の読み直し2：途中で止まった一括置換の残り（明細ごとの元と後の全名）。最初から押し直すと、置換後が置換前を含む時に「Super Super Mario」のように二重に変わるので、残りだけ続ける */
+  const BULK_REN_K = 'smdBulkRenLeft', BULK_REN_MAX = 300;
+  const bulkRenLeft = v => { try { if (v === undefined) return JSON.parse(localStorage.getItem(BULK_REN_K) || 'null'); if (v) localStorage.setItem(BULK_REN_K, JSON.stringify(v)); else localStorage.removeItem(BULK_REN_K); } catch (_) {} return null; };
   async function bulkApplyModelNameReplace(scope) {
-    const items = bulkGuard(scope); if (!items) return;
+    const left = bulkRenLeft(), cntN = a => a.reduce((s, p) => s + (p.list || []).length, 0), rest = [];
+    let resume = false, items, before, after;
+    if (left && (left.plans || []).length) {
+      resume = confirm(`前の一括置換「${left.before}」→「${left.after || '(削除)'}」が途中です（残り ${left.plans.length}出品・明細 ${cntN(left.plans)}件）。\n\nOK：残りだけ続ける（今の名前を読み、もう直っている物は飛ばします）\nキャンセル：残りは忘れて、新しく始める`);
+      if (!resume) bulkRenLeft(null);
+    }
+    if (resume) { scope = left.scope; before = left.before; after = left.after; items = left.plans.map(p => p.it); }
+    else { items = bulkGuard(scope); if (!items) return; }
     const gwB = await guardWriteCountries(items.map(it => it.cc)); if (!gwB.ok) { alert(gwB.msg); return; }
-    const before = prompt(`🏪 書込先: ${gwB.label}\n明細名(バリエーション名)の「置換前」文字列。選択カタログの${scope === 'all' ? '全国' : scope} 合計${items.length}出品が対象。`, '');
-    if (before == null) return; if (!before) { alert('置換前の文字列を入力してください'); return; }
-    const after = prompt('「置換後」文字列（削除したい場合は空欄のままOK）', '');
-    if (after == null) return;
-    if (!confirm(`${items.length}出品の明細名(バリエ名)内「${before}」→「${after || '(削除)'}」に一括置換します。よろしいですか？`)) return;
-    let ok = 0, ng = 0, skip = 0;
+    if (!resume) {
+      before = prompt(`🏪 書込先: ${gwB.label}\n明細名(バリエーション名)の「置換前」文字列。選択カタログの${scope === 'all' ? '全国' : scope} 合計${items.length}出品が対象。`, '');
+      if (before == null) return; if (!before) { alert('置換前の文字列を入力してください'); return; }
+      after = prompt('「置換後」文字列（削除したい場合は空欄のままOK）', '');
+      if (after == null) return;
+    }
+    const slim = it => ({ cc: it.cc, item_id: it.item_id, host: it.host || '' }), keep = ps => { const a = rest.concat(ps); bulkRenLeft(a.length ? { at: Date.now(), scope, before, after, plans: a } : null); };
+    /* ★2026-12-26 バグ高4：先に今の明細名を読み、明細ごとに元と後の全名を作って1件ずつ送る（前は部分の字のまま送っていた） */
+    let ok = 0, ng = 0, skip = 0, nName = 0, was = 0; const plans = [], notes = [];
+    const note = (it, s) => { if (notes.length < 30) notes.push(it.cc + ' ' + it.item_id + '：' + s); };
     for (let i = 0; i < items.length; i++) {
-      const it = items[i];
+      const it = items[i], sid = shopIdOfListing(it.cc, it.item_id);
+      if (!(settings.openapiUrl && settings.writeToken && sid)) { if (resume) { rest.push(left.plans[i]); ng++; note(it, '店の番号か接続の設定が無いので送れません'); } else plans.push({ it }); continue; }
+      bulkProg(`今の明細名を読み込み ${i + 1}/${items.length}`);
       try {
-        const sid = shopIdOfListing(it.cc, it.item_id);
-        if (settings.openapiUrl && settings.writeToken && sid) { // 公式API優先（update_tier_variation・ライブ/ログイン不要）
-          const r = await openapiRenameModels(sid, it.item_id, before, after);
-          if (r && r.ok) { (r.changed > 0) ? ok++ : skip++; } else ng++;
+        const d = await openapiGetModels(sid, it.item_id), cur = tierOptNames(d), list = []; let hit = 0;
+        if (resume) left.plans[i].list.forEach(([o, a]) => {
+          const has = x => cur.some(y => y.trim() === x.trim());
+          if (has(a) && !has(o)) { was++; return; } hit++;
+          if (has(a) || !has(o)) { note(it, '「' + o + '」→「' + a + '」は、今の Shopee の名前が変わっているので飛ばしました'); return; }
+          list.push([o, a]);
+        });
+        else cur.slice().forEach((o, k) => {
+          if (o.indexOf(before) < 0) return; const a = o.split(before).join(after); if (a === o) return; hit++;
+          if (after.indexOf(before) >= 0 && o.indexOf(after) >= 0) { note(it, '「' + o + '」はもう「' + after + '」が入っているので変えません（二重に変えないため）'); return; }
+          if (!a.trim()) { note(it, '「' + o + '」は名前が空になるので変えません'); return; }
+          if (cur.some((x, q) => q !== k && x.trim() === a.trim())) { note(it, '「' + o + '」→「' + a + '」は同じ名前の明細がもうあるので変えません'); return; }
+          cur[k] = a; list.push([o, a]);
+        });
+        if (list.length) { plans.push({ it, sid, d, list }); nName += list.length; } else if (hit) ng++; else skip++;
+      } catch (e) { ng++; note(it, '今の明細名を読めないので書いていません'); if (resume) rest.push(left.plans[i]); }
+      if (nName > BULK_REN_MAX) { bulkProg(''); alert(`変える明細名が ${BULK_REN_MAX}件を超えます（${i + 1}/${items.length}出品を読んだ所で ${nName}件）。\n一度に変えられるのは ${BULK_REN_MAX}件までです。国を1つずつにするか、選ぶカタログを減らして分けてください。\n\n何も書いていません。`); return; }   /* ★2026-12-27 高の読み直し3 */
+    }
+    bulkProg('');
+    if (!plans.length) { if (resume) keep([]); alert('変える明細名はありません（' + (resume ? 'もう直っていた明細 ' + was + '件' : '該当文字なし ' + skip + '出品') + (ng ? '・書けない ' + ng + '出品' : '') + '）' + (notes.length ? '\n\n' + notes.join('\n') : '')); return; }
+    { const eg = plans.filter(p => p.list).slice(0, 3).map(p => '・' + p.list[0][0] + ' → ' + p.list[0][1]).join('\n');
+      if (!confirm(`${plans.length}出品の明細名(バリエ名)内「${before}」→「${after || '(削除)'}」に一括置換します${resume ? '（前の残り）' : ''}。\n明細名 ${nName}件を1件ずつ書きます。接続は約${nName * 3}〜${nName * 5}回の見込みです（1日の枠は1台2万回・目安）。\n${eg}${notes.length ? '\n\n変えない物:\n' + notes.slice(0, 5).join('\n') : ''}\n\nよろしいですか？`)) return; }
+    const tail = i => plans.slice(i).filter(p => p.list).map(p => ({ it: slim(p.it), list: p.list }));
+    keep(tail(0));   /* 途中で画面を閉じても、残りから続けられる */
+    for (let i = 0; i < plans.length; i++) {
+      const it = plans[i].it, p = plans[i], sid = p.sid;
+      try {
+        if (p.list) { // 公式API優先（ライブ/ログイン不要）
+          const tv = p.d.tier_variation || []; let n = 0;
+          try {
+            await openapiRenameMany(sid, it.item_id, p.list, { on: k => bulkProg(`書込 ${i + 1}/${plans.length}出品（明細 ${k + 1}/${p.list.length}）`), done: async (b0, a0) => {
+              n++;
+              if (tv.length > 1) {   /* 2層：販売数の控えの鍵は「1層目,2層目」の全名 */
+                for (const m of (p.d.models || [])) {
+                  const ps = (m.tier_index || []).map((x, k) => String((((tv[k] || {}).option_list || [])[x] || {}).option || '')); if (ps.indexOf(b0) < 0) continue;
+                  const nb = m.name; m.name = ps.map(x => x === b0 ? a0 : x).join(','); try { await soldBaseRename(it.item_id, nb, m.name, true); } catch (_) {}
+                }
+                tv.forEach(t => (t.option_list || []).forEach(o => { if (o.option === b0) o.option = a0; }));
+              }
+            } });
+            ok++;
+          } catch (e) {
+            ng++; note(it, (n ? n + '件は直しました。' : '') + String((e && e.message) || e)); if (n < p.list.length) rest.push({ it: slim(it), list: p.list.slice(n) });
+            if ((e && e.smdStop) || isGasQuotaErr(e)) { const lf = plans.length - i - 1; if (lf) { ng += lf; rest.push(...tail(i + 1)); notes.push('残り ' + lf + '出品は送っていません（同じ理由で止まるため）'); } keep([]); break; }
+          }
+          keep(tail(i + 1));
         } else if (state.mode === 'live') { // フォールバック=ブリッジ
           const pi = await productRead(it.host, it.item_id); const tiers = pi.std_tier_variation_list || [];
           let changed = false; const nt = JSON.parse(JSON.stringify(tiers));
-          nt.forEach(t => (t.value_list || []).forEach(o => { if (o.custom_value && o.custom_value.indexOf(before) >= 0) { o.custom_value = o.custom_value.split(before).join(after); changed = true; } }));
+          nt.forEach(t => (t.value_list || []).forEach(o => { if (o.custom_value && o.custom_value.indexOf(before) >= 0 && o.custom_value.split(before).join(after).trim()) { o.custom_value = o.custom_value.split(before).join(after); changed = true; } }));
           if (!changed) { skip++; } else { const r = await productWrite(it.host, it.item_id, { std_tier_variation_list: nt }); r.ok ? ok++ : ng++; }
         } else { ng++; }
       } catch (e) { ng++; }
-      bulkProg(`書込 ${i + 1}/${items.length}`);
+      bulkProg(`書込 ${i + 1}/${plans.length}`);
     }
-    bulkProg(''); alert(`明細名置換 完了: 成功${ok} / 失敗${ng} / 対象外${skip}(該当文字なし)\n（次回🔄更新で一覧にも反映）`);
+    bulkProg(''); alert(`明細名置換 ${rest.length ? '途中まで' : '完了'}: 成功${ok} / 失敗${ng} / 対象外${skip}(該当文字なし)${was ? '\nもう直っていた明細 ' + was + '件は飛ばしました' : ''}\n（次回🔄更新で一覧にも反映）` + (rest.length ? `\n\n残りの明細 ${cntN(rest)}件（${rest.length}出品）は控えました。もう一度この「明細名の置換」を押すと、残りだけ続けられます` : '') + (notes.length ? '\n\n' + notes.join('\n') : ''));
     try { logAct('出品', '明細名置換', items.length + '出品', scope + ' ' + before + '→' + after + ' 成功' + ok + '/失敗' + ng); } catch (_) {}
   }
   // 横断カバレッジの数字チップをクリックしたときの操作メニュー（大きめのタップ行）
@@ -50634,11 +50997,14 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
          → 確認待ち（rsAct）と同じ守り：出品ごとに公式APIで今の明細を読み、①名前が同じ ②いま在庫0 ③限定版でない ④在庫0固定でない 明細にだけ書く */
       if (RS_LIM_RE.test(String(e.name || '') + ' ' + String(e.title || ''))) { alert('限定版・特装版は在庫を戻しません（本人 10/22「化粧箱付きは絶対に出さない」）'); return; }
       b.disabled = true; const _bt0 = b.textContent; b.textContent = '⏳ 確かめて戻しています…'; const by = new Map();
+      /* ★2026-12-26 バグ高9（ポータル側）：在庫0固定の印（listing_meta）をまだ読んでいない・読めなかった時、「固定なし」と見て在庫を戻していた → 読めた時だけ進む */
+      if (!kvOk.listing_meta || window._lstMetaLoading) { try { await lstLoadMeta(); } catch (_) {} }
+      if (!kvOk.listing_meta) { b.disabled = false; b.textContent = _bt0; alert('在庫0固定の印を読めなかったので、在庫は戻していません（固定した明細に在庫を戻さないため）。少し待ってもう一度押してください'); return; }
       tgt.forEach(z => { const kk = z.shop_id + '|' + z.item_id; if (!by.has(kk)) by.set(kk, { shop_id: z.shop_id, item_id: z.item_id, list: [] }); by.get(kk).list.push({ model_id: Number(z.model_id) || 0, stock: n }); });
-      let ok = 0, ng = 0, skipped = 0; const skipWhy = [];
+      let ok = 0, ng = 0, skipped = 0; const skipWhy = [], ngWhy = [];
       for (const x of by.values()) {
         let ms0 = null; try { const d0 = await openapiGetModels(x.shop_id, x.item_id); ms0 = (d0 && d0.models) || null; } catch (_) { ms0 = null; }
-        if (!ms0 || !ms0.length) { ng += x.list.length; skipWhy.push('今の明細を読めず'); continue; }
+        if (!ms0 || !ms0.length) { ng += x.list.length; skipWhy.push('今の明細を読めず'); ngWhy.push('今の明細を読めず'); continue; }
         const mt0 = (lstMeta && lstMeta[String(x.item_id)]) || {};
         const list = x.list.filter(it => {
           const mid = Number(it.model_id) || 0;
@@ -50651,11 +51017,11 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
           return true;
         });
         if (!list.length) continue;
-        try { const rsw = await openapiUpdateStockList(x.shop_id, x.item_id, list); if (!(rsw && rsw.ok)) throw new Error((rsw && rsw.error) || '在庫の書き込みに失敗'); ok += list.length; } catch (_) { ng += list.length; }
+        try { const rsw = await openapiUpdateStockList(x.shop_id, x.item_id, list); if (!(rsw && rsw.ok)) throw new Error((rsw && rsw.error) || '在庫の書き込みに失敗'); ok += list.length; } catch (eW) { ng += list.length; ngWhy.push(apiErrJa(String((eW && eW.message) || eW)).slice(0, 120)); }   /* ★2026-12-26：GAS が断った理由（在庫0固定など）をそのまま出す */
       }
       b.textContent = _bt0;
       try { logAct('出品', '在庫0の明細を戻した', e.name, ok + '件 → ' + n + (ng ? '（失敗 ' + ng + '）' : '')); } catch (_) {}
-      if (!ng) { e.zero = e.zero.filter(z => !ccs.has(z.cc)); Object.keys(e.st).forEach(cc => { if (ccs.has(cc)) e.st[cc] = e.st[cc].map(v => v || n); }); toast(ok + '件を ' + n + ' にしました' + (skipped ? '（書かなかった ' + skipped + '件：' + [...new Set(skipWhy)].slice(0, 4).join('・') + '）' : '')); rsDraw(); } else { b.disabled = false; alert(ok + '件は戻しました。' + ng + '件は失敗しました（もう一度押すと残りを試します）'); }
+      if (!ng) { e.zero = e.zero.filter(z => !ccs.has(z.cc)); Object.keys(e.st).forEach(cc => { if (ccs.has(cc)) e.st[cc] = e.st[cc].map(v => v || n); }); toast(ok + '件を ' + n + ' にしました' + (skipped ? '（書かなかった ' + skipped + '件：' + [...new Set(skipWhy)].slice(0, 4).join('・') + '）' : '')); rsDraw(); } else { b.disabled = false; alert(ok + '件は戻しました。' + ng + '件は失敗しました（もう一度押すと残りを試します）' + (ngWhy.length ? '\n\n理由：' + [...new Set(ngWhy)].slice(0, 4).join('\n') : '')); }
     }));
     const bulk = host.querySelector('#rs-bulk');
     if (bulk) bulk.addEventListener('click', async () => {
@@ -50701,11 +51067,26 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
          ②書き込みの返事がエラーでも、Shopee の今の在庫を読んで【戻したい数になっていれば成功】とする（GASが書けたのにエラーページを返すことがある・47400414660 で実測）
          ③失敗は画面を止めるダイアログにせず、その行の中に赤字で出す（もう一度押せばやり直す） */
       RS.failMsg = RS.failMsg || {};
+      /* ★2026-12-26 バグ高9：確認待ちの戻すボタンも、在庫0固定の印（listing_meta）を読めた時だけ進む・固定した明細には書かない */
+      const kept = new Set();
+      if (restore) {
+        if (!kvOk.listing_meta || window._lstMetaLoading) { try { await lstLoadMeta(); } catch (_) {} }
+        if (!kvOk.listing_meta) { all.forEach(k => { RS.pending.delete(k); RS.failMsg[k] = '在庫0固定の印を読めなかったので、戻していません（少し待ってもう一度押してください）'; }); toast('在庫0固定の印を読めなかったので、在庫は戻していません', true); rsDraw(); return; }
+      }
       const hideRow = k => { const cb = host.querySelector('.rs-wsel[data-k="' + CSS.escape(k) + '"]'); const tr = cb && cb.closest('tr'); if (tr) tr.style.display = 'none'; };
       const byItem = new Map(); all.forEach(k => { const w = st0[k]; const gk = w.shop_id + '|' + w.item_id; (byItem.get(gk) || byItem.set(gk, []).get(gk)).push(k); });
       const one = async ks => {
         const w0 = st0[ks[0]];
         const want = ks.map(k => ({ k, w: st0[k], n: qBy[rkOf(st0[k])] || qtyOf(k) }));
+        if (restore) {
+          const mt0 = (lstMeta && lstMeta[String(w0.item_id)]) || {};
+          for (let i = want.length - 1; i >= 0; i--) {
+            const x = want[i]; if (!(mt0.keep0 || (mt0.keep0m && mt0.keep0m[Number(x.w.model_id) || 0]))) continue;
+            want.splice(i, 1); kept.add(x.k); done.push(x.k); delete RS.failMsg[x.k]; RS.doneLocal.add(x.k); RS.pending.delete(x.k); hideRow(x.k);
+            try { logAct('出品', '売れて0の在庫を戻す→在庫0固定のため書かず', x.w.cc + ' ' + x.w.item_id, String(x.w.name || '')); } catch (_) {}
+          }
+          if (!want.length) return;
+        }
         let okAll = !restore, why = '';
         /* ★2026-10-04 戻す前に今の在庫を見る（本人「続けて」）：在庫がもう1以上ある明細に書くと、指定の数で上書き＝3→1に【減らして】いた（PH Chrono Trigger 実測 在庫3）。
            公式API（get_models）で出品ごとに1回だけ読む（同じ出品の明細はまとめて1回）。在庫がある明細は書かずに一覧から外す */
@@ -50742,7 +51123,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
             done.push(x.k); ok++; delete RS.failMsg[x.k]; RS.doneLocal.add(x.k); RS.pending.delete(x.k); hideRow(x.k);
           } else {
             RS.pending.delete(x.k);
-            ng++; RS.failMsg[x.k] = '戻せませんでした：' + why.replace(/（.*$/, '').slice(0, 60) + '（もう一度押せばやり直します）';
+            ng++; RS.failMsg[x.k] = '戻せませんでした：' + (/固定|様子見/.test(why) ? why.slice(0, 160) : why.replace(/（.*$/, '').slice(0, 60) + '（もう一度押せばやり直します）');   /* ★2026-12-26：GAS が決めで断った理由は切らずに出す */
             errs.push(x.w.cc + ' ' + String(x.w.name || '').slice(0, 30));
           }
         });
@@ -50750,14 +51131,14 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       { const q = [...byItem.values()]; await Promise.all(Array.from({ length: Math.min(3, q.length) }, async () => { while (q.length) await one(q.shift()); })); }
       all.forEach(k => RS.pending.delete(k));
       try {
-        if ((a === 'auto' || a === 'watch') && done.length) {
+        if ((a === 'auto' || a === 'watch') && done.some(k => !kept.has(k))) {
           const dq = parseInt(RS.kv.cfg.qty, 10) || 1;
-          const rkDone = [...new Set(done.map(k => rkOf(st0[k])))];
+          const rkDone = [...new Set(done.filter(k => !kept.has(k)).map(k => rkOf(st0[k])))];
           RS.kv.rules = await rsSaveKey('stock_restore_rules', r => { rkDone.forEach(rk => { const n = qBy[rk] || dq; r[rk] = Object.assign(a === 'watch' ? { m: 'watch' } : (n === dq ? { m: 'auto' } : { q: n }), { at: new Date().toISOString() }); }); }, '商品ごとの決め');
         }
         if (done.length) RS.kv.manual = await rsSaveKey('stock_restore_manual', m => { const t = new Date().toISOString(); done.forEach(k => { m[k] = t; }); }, '手で決めた記録');
       } catch (e) { err(e); }
-      toast((a === 'auto' ? '戻しました（次も自動）' : a === 'once' ? '今回だけ戻しました' : a === 'watch' ? '様子見にしました（戻していません）' : '一覧から外しました') + ' ' + ok + '件' + (all.length > keys.length ? '（ほかの国の同じ商品も含む）' : '') + (ng ? '・失敗 ' + ng + '件' : ''), !!ng);
+      toast((a === 'auto' ? '戻しました（次も自動）' : a === 'once' ? '今回だけ戻しました' : a === 'watch' ? '様子見にしました（戻していません）' : '一覧から外しました') + ' ' + ok + '件' + (all.length > keys.length ? '（ほかの国の同じ商品も含む）' : '') + (kept.size ? '・在庫0固定なので書かなかった ' + kept.size + '件' : '') + (ng ? '・失敗 ' + ng + '件' : ''), !!ng);
       rsDraw();   /* 失敗した行は赤字の理由つきで残る（ダイアログは出さない） */
     }
     const rsActSafe = (ks, a) => rsAct(ks, a).catch(e => { alert('処理できませんでした（何も変えていない可能性があります）：' + ((e && e.message) || e)); rsDraw(); });
@@ -53652,6 +54033,22 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     if (hit.length > 1) throw new Error('同じ名前の新しい出品が ' + hit.length + '件あります（' + hit.map(x => x.item_id).join('・') + '）。Seller Center で確かめてください');
     return hit[0] ? String(hit[0].item_id) : '';
   }
+  /* ★2026-12-26 バグ高8：✍️ 公式APIの出品と 📄 カタログ複製は、返事が来ない（2分で時間切れ）と「失敗・再試行を」と出していた＝作られているのに押し直して2つ目ができる（同じ中身のカタログが2つあると片方が消される）。
+     送る直前に印（国・店・名前・時刻）をこの端末に置き、結果がはっきりした時だけ消す。印がある間に押したら、先に Shopee を見て、できていれば作らない。無くても送ってから6分は待つ（サーバー側でまだ作っている途中かもしれない） */
+  const MK_UNK_K = 'smdMakeUnk', mkUnkKey = (cc, shop, name) => cc + '|' + shop + '|' + String(name || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const mkUnkAll = () => { let o = {}; try { o = JSON.parse(localStorage.getItem(MK_UNK_K) || '{}') || {}; } catch (_) {} Object.keys(o).forEach(k => { if (!(Date.now() - Number(o[k]) < 7 * 86400000)) delete o[k]; }); return o; };
+  const mkUnkMem = {};   /* 端末の控えに書けない時も、開いている間は覚える */
+  const mkUnkPut = (key, at) => { if (at) mkUnkMem[key] = at; else delete mkUnkMem[key]; try { const o = mkUnkAll(); if (at) o[key] = at; else delete o[key]; localStorage.setItem(MK_UNK_K, JSON.stringify(o)); } catch (_) {} };
+  const mkUnknown = m => serUnknown(m) || /GAS応答|GAS呼び出しに失敗|応答がありません/.test(String(m || ''));
+  /* 前の回の印があれば Shopee を見る。返り値：null＝印なし・無いのを確かめた（作ってよい）／{ id }＝もう作られている／{ why }＝まだ作らない */
+  async function mkUnkCheck(key, shop, name) {
+    const at = Number(mkUnkMem[key] || mkUnkAll()[key]) || 0; if (!at) return null;
+    let id = ''; try { id = await serFindSent({ shop, name, sentAt: at }); } catch (e) { return { why: String((e && e.message) || e).replace('__DISCONNECTED__', '') }; }
+    if (id) { mkUnkPut(key, 0); return { id }; }
+    const left = 6 * 60000 - (Date.now() - at);
+    if (left > 0) return { why: '前に押した分が、まだ Shopee にできていません。サーバー側で作っている途中かもしれないので、' + Math.ceil(left / 60000) + '分後にもう一度押してください（できていれば、2つ目は作りません）' };
+    mkUnkPut(key, 0); return null;
+  }
   /* 写真の番号の照らし方：足した時に Shopee が付けた番号（imgs）か、元の番号と同じならよい。URL から上げて番号の控えが無い物は、有る無しと重なりだけ見る */
   const serImgOk = (w, m, imgs) => { const got = String(m.img || ''), up = (imgs || {})[w.id]; return !!got && (got === up || got === w.img || (!up && /^https?:/.test(w.img))); };
   const serMods = info => (info.model_list || []).filter(m => Number(m.id) > 0);   /* 明細の無い商品は model_id 0 の1行で返る＝数えない */
@@ -53755,7 +54152,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
           for (let i = 0; i < 4 && !ok; i++) { await serWait(4000); const m1 = serMods(await rd())[0]; ok = !!m1 && String(m1.img) === String(ir.image_id); }
           if (!ok) throw new Error('1本目の写真が Shopee にまだ反映されていません。数分後に「続きから」を押してください');
         }
-        const nr = await openapiRenameModels(shop, nid, ph[0].name, w.en); if (nr && nr.ok === false) throw new Error('1本目の名前を付けられませんでした：' + apiErrJa(nr.error || ''));
+        const nr = await openapiRenameExact(shop, nid, ph[0].name, w.en); if (nr.pending) throw new Error('1本目の名前が Shopee にまだ反映されていません。数分後に「続きから」を押してください');   /* 見えないまま進むと、1本目をもう1つ足してしまう */
         await serWait(3000); info = await rd();
       }
       const have = new Set(serMods(info).map(m => serNz(m.name))), miss = plan.works.filter(w => !have.has(serNz(w.en)));
@@ -63650,11 +64047,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (!r || !Array.isArray(r.moves) || (!r.moves.length && !(r.gone || []).length)) return 0;
     if (r.__rekeyed) return 0; r.__rekeyed = true;   /* ★2026-11-03 同じ返事で2回付け替えない（2回目で1つずれる） */
     /* ★2026-11-03 全体レビュー 10/31 高-2：JAN の台帳をまだ読んでいない画面（値付けの見直し等）では黙って0件だった → 読んでから付け替える */
-    if ((!productIds || _pidsLoading) && typeof ensureProductIds === 'function' && !r.__pidWait) { r.__pidWait = true; r.__rekeyed = false;   /* ★2026-11-04 全体レビュー 新-2：出品一覧の読み始めの仮の {} に当てて捨てない */
+    if (!r.skipPid && (!productIds || _pidsLoading) && typeof ensureProductIds === 'function' && !r.__pidWait) { r.__pidWait = true; r.__rekeyed = false;   /* ★2026-11-04 全体レビュー 新-2：出品一覧の読み始めの仮の {} に当てて捨てない */
       ensureProductIds().then(() => { pidRekeyAfterShift(itemId, r); if (!productIds) try { toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めず付け替えていません（出品一覧を開き直してください）', 8000); } catch (_) {} }).catch(() => { try { pidRekeyAfterShift(itemId, r); toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めず付け替えていません', 8000); } catch (_) {} });
       return 0; }   /* 古い GAS（moves を返さない）・末尾だけの削除は何もしない */
     const id = String(itemId), K = mid => 'id:' + id + '#' + mid; let n = 0;
-    if (productIds && !kvOk.product_ids) { r.__rekeyed = false; try { toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めていないので付け替えていません（出品一覧を開き直すと付け替えます）', true); } catch (_) {} }   /* ★11/7 全体レビュー 中1：保存できない時は手元も変えない */
+    if (r.skipPid) r.__pidSaveP = Promise.resolve(true);   /* ★12/26 高5：JAN の台帳はもう当たっている（保存は通ったが、在庫0固定の方が残った時） */
+    else if (productIds && !kvOk.product_ids) { r.__rekeyed = false; try { toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めていないので付け替えていません（出品一覧を開き直すと付け替えます）', true); } catch (_) {} }   /* ★11/7 全体レビュー 中1：保存できない時は手元も変えない */
     else if (productIds) {
       const snap = {}; r.moves.forEach(mv => { snap[mv[0]] = productIds[K(mv[0])]; });   /* 先に全部控えてから書く（連鎖で1つずつずれない） */
       const undo = {}; r.moves.forEach(mv => { undo[K(mv[1])] = productIds[K(mv[1])]; }); (r.gone || []).forEach(t => { undo[K(t)] = productIds[K(t)]; });   /* ★中1：保存が通らなかった時に戻す元 */
@@ -63668,11 +64066,11 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (r.revertOnFail) { r.__pidSaveP = pSaveR; r.__pidUndo = undo; }
     }
     /* ★2026-11-04 全体レビュー 新-2：在庫0固定（listing_meta）がまだ読めていない・読み込み中なら、読み終わるまで待ってから付け替える（最大2分） */
-    if ((lstMeta === null || window._lstMetaLoading) && !r.__metaWait) { r.__metaWait = true; let tries = 0;
+    if (!r.skipMeta && (lstMeta === null || window._lstMetaLoading) && !r.__metaWait) { r.__metaWait = true; let tries = 0;
       const again = () => { tries++; if ((lstMeta === null || window._lstMetaLoading) && tries < 24) { if (lstMeta === null && typeof lstLoadMeta === 'function' && tries === 1) { try { lstLoadMeta(); } catch (_) {} } setTimeout(again, 5000); return; }
         if (r.__k0Cancel) return; const mt2 = lstMeta && lstMeta[id]; if (mt2 && mt2.keep0m && kvOk.listing_meta) { r.__k0Undo = { id, k0: Object.assign({}, mt2.keep0m) }; const k0 = Object.assign({}, mt2.keep0m), nk0 = Object.assign({}, mt2.keep0m); r.moves.forEach(mv => { if (k0[mv[0]]) nk0[mv[1]] = true; else delete nk0[mv[1]]; }); (r.gone || []).forEach(t => { delete nk0[t]; }); mt2.keep0m = nk0; r.__metaP = saveListingMeta(); } };
       setTimeout(again, 3000); }
-    const mt = (lstMeta && !window._lstMetaLoading) ? lstMeta[id] : null;
+    const mt = (lstMeta && !window._lstMetaLoading && !r.skipMeta) ? lstMeta[id] : null;
     if (mt && mt.keep0m) { r.__k0Undo = { id, k0: Object.assign({}, mt.keep0m) }; const k0 = Object.assign({}, mt.keep0m), nk0 = Object.assign({}, mt.keep0m); r.moves.forEach(mv => { if (k0[mv[0]]) nk0[mv[1]] = true; else delete nk0[mv[1]]; }); (r.gone || []).forEach(t => { delete nk0[t]; }); mt.keep0m = nk0; r.__metaP = saveListingMeta(); }
     /* ★2026-11-15 05（全面改修2・型F/G）：後から当てる道の成否＝JAN の台帳と在庫0固定の、その回の保存が両方通ったか。どちらかが通らなければ両方を元へ戻し（通っていた方は戻した中身を書き直す）、false を返す。
        戻す時は lstMeta[id] を引き直す（保存のたびに lstMeta の中身の物は作り直される）。同じ回に何件も当てた時は後の物から戻す */
@@ -64767,6 +65165,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
   // 明細(model)単位の在庫0固定：カタログ(keep0)がONなら全明細に自動適用、無ければ keep0m[model_id] を見る
   const keep0OfModel = (id, mid) => { const m = metaOf(id); return !!(m.keep0 || (m.keep0m && m.keep0m[mid])); };
+  /* ★2026-12-27 高の読み直し4：在庫を増やす前に、在庫0固定の印を読めているか確かめる（出品一覧を開いていないと、まだ読んでいない） */
+  const keep0Ready = async () => { if (!kvOk.listing_meta || lstMeta === null || window._lstMetaLoading) { try { await lstLoadMeta(); } catch (_) {} } return !!kvOk.listing_meta; };
+  const KEEP0_UNREAD = '「在庫0固定」の印を読めないので止めました（何も書いていません）。固定した明細の在庫を増やさないためです。少し待ってもう一度押してください。';
   // 🏷コンディション/カテゴリ/ブランド：GASが app_kv の listing_specs_<shop_id> に {items:{<item_id>:{cond,cat,brand}}} で保存。全店マージして表示・フィルタ
   let lstSpecs = null; // { <item_id>: {cond, cat, brand} }
   const specOf = (id) => (lstSpecs && lstSpecs[id]) || {};
@@ -65060,6 +65461,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   //   画面が古いままなのに理由も出ず、結局🔄を押す羽目になっていた（本人指摘 2026-08-13）。
   //   → shop_idは設定から補い、DBに書けなくても【画面だけは最新にする】。失敗したら理由を出す。
   async function refreshOneListing(cc, itemId, shopId) {
+    const _rfT0 = Date.now();
     // ★shop_id は【その出品の行が持っている】のが一番確か（アカウントが複数あるので settings.shopIds は
     //   最後に使った1つしか持っていない）。渡ってこなかった時はここで拾う。
     //   これを見ていなかったため「この国のshop_idが分からないため自動更新できません」で止まっていた（2026-08-14）。
@@ -65140,6 +65542,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (document.getElementById('lst-list')) drawListingStatus();
       toast('✓ このカタログを最新にしました' + (settings.sbSecret ? '' : '（この端末は表示のみ。DBは次の自動同期で揃います）'));
     } catch (_) {}
+    if (models.length && (_varDelStale.get(String(itemId)) || Infinity) <= _rfT0) _varDelStale.delete(String(itemId));   /* ★2026-12-27：削除の後の読み直しができた＝次の削除を受け付ける */
   }
   // 🔤 日本語で打っても英語タイトルの出品に当たるようにする。
   //   出品名は英語（Shopee向け）なので「ポケモン」で探しても素直には当たらない。
@@ -65674,10 +66077,17 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     if (typed == null) return;                       // キャンセル
     const finalName = String(typed).trim();
     if (!finalName) { toast('タイトルが空です', true); return; }
+    const uk = mkUnkKey(cc, sid, finalName);   /* ★2026-12-26 バグ高8 */
+    { const u = await mkUnkCheck(uk, sid, finalName);
+      if (u && u.id) { alert('前に押した分で、もう複製ができていました（' + cc + '・商品番号 ' + u.id + '・非公開）。2つ目は作っていません。出品一覧を更新すると出ます'); try { await refreshOneListing(cc, u.id, sid); } catch (_) {} return; }
+      if (u) { alert('複製は作っていません：' + u.why); return; } }
     toast('📄 複製を作っています…（30秒〜1分）');
+    let sentC = false;
     try {
+      mkUnkPut(uk, Date.now()); sentC = true;
       const r = await gasCall({ action: 'clone_item', token: settings.writeToken, shop_id: sid, item_id: itemId, name: finalName, publish: 0 }, 120000);
       if (!r || !r.ok) throw new Error((r && r.error) || '複製に失敗');
+      mkUnkPut(uk, 0); sentC = false;
       try { logAct('出品', 'カタログ複製', finalName, cc + ' ' + itemId + ' → ' + r.item_id); } catch (_) {}
       toast('✅ 複製しました（非公開）。タイトル・親SKUを直し、明細を入れてから公開してください');
       // ★複製したら、そのまま直せるように**編集画面を開く**（作って終わりではなく、必ず手を入れるため）
@@ -65702,7 +66112,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       // ★複製は「作って終わり」ではなく、必ずタイトル・SKU・明細に手を入れる作業。
       //   一覧に戻して探させるのは手間なので、そのまま編集画面を開く。
       try { const rg = regionByCc(cc) || {}; openCatalogEditor(cc, rg.host || '', String(r.item_id), finalName); } catch (_) {}
-    } catch (e) { alert('複製に失敗: ' + apiErrJa((e && e.message) || e)); }
+    } catch (e) { const emC = String((e && e.message) || e);
+      if (sentC && mkUnknown(emC)) { alert('複製ができたか分かりません（返事が来ませんでした）。\n\n少し待って、同じタイトルでもう一度押してください。先に Shopee を見て、できていれば2つ目は作りません。\n\n' + emC.replace('__DISCONNECTED__', '').slice(0, 160)); return; }
+      if (sentC) mkUnkPut(uk, 0);
+      alert('複製に失敗: ' + apiErrJa((e && e.message) || e)); }
   }
   try { lst._cloneSrc = JSON.parse(localStorage.getItem('smd_clone_src') || '{}'); } catch (_) { lst._cloneSrc = {}; }   // 複製元の記憶（🏷属性コピーのやり直し用）
   const _varCntCache = new WeakMap();
@@ -66114,7 +66527,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   //      ※GAS側は大文字小文字を区別するが、こちらの鍵は小文字化済みなので、
   //        **大小だけが違う明細名**があると巻き込む可能性は残る（実害は補正が外れる程度）。
   const soldTermKey = (t) => String(t == null ? '' : t).normalize('NFKC').replace(/\s+/g, ' ').toLowerCase();
-  async function soldBaseRename(itemId, before, after) {
+  async function soldBaseRename(itemId, before, after, exact) {   /* exact＝名前がちょうど同じ明細の控えだけを付け替える（何度呼んでも同じ結果） */
     const bn = soldTermKey(before);
     const an = soldTermKey(after);
     if (!itemId || !bn || bn === an) return;
@@ -66127,8 +66540,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const names = (v && v.names) || null; if (!names) return;
       let hit = 0;
       Object.keys(names).forEach(key => {
-        if (key.indexOf(bn) < 0) return;                       // その名前に含まれていない
-        const nk = soldNameKey(key.split(bn).join(an));
+        if (exact ? key !== soldNameKey(before) : key.indexOf(bn) < 0) return;                       // その名前に含まれていない
+        const nk = exact ? soldNameKey(after) : soldNameKey(key.split(bn).join(an));
         if (!nk || nk === key) return;                         // 空になる／変わらないなら触らない
         if (names[nk] != null) { delete names[key]; hit++; return; }  // 移った先が既にある＝上書きしない
         names[nk] = names[key]; delete names[key]; hit++;
@@ -67838,7 +68251,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '…';
       try {
         if (priceList.length) { const rp = await openapiUpdatePriceList(sidS, id, priceList); if (!(rp && rp.ok)) throw new Error((rp && rp.error) || '価格API失敗'); }
-        if (stockList.length) { const rs = await openapiUpdateStockList(sidS, id, stockList); if (!(rs && rs.ok)) throw new Error((rs && rs.error) || '在庫API失敗'); }
+        if (stockList.length) { const rs = await openapiUpdateStockList(sidS, id, stockList, k0Increase.length > 0); if (!(rs && rs.ok)) throw new Error((rs && rs.error) || '在庫API失敗'); }
         priceList.forEach(pl => { row.price_min = pl.price; row.price_max = pl.price; });
         stockList.forEach(sl => { row.stock = sl.stock; });
         btn.textContent = '✓'; btn.style.background = '#1a7f37'; btn.style.color = '#fff';
@@ -68064,6 +68477,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!settings.openapiUrl || !settings.writeToken) { toast('⚙️設定のOpenAPI URLとWRITE_TOKENが必要です', true); return; }
       const sid = shopIdOfListing(cc, itemId);
       if (!sid) { toast('この出品のshop_idが分かりません', true); return; }
+      { const st = varDelStale(itemId); if (st) { alert(st); return; } }
       const row0 = ((lst.byCc || {})[cc] || []).find(x => String(x.item_id) === String(itemId));
       let ms0 = row0 && row0.models; if (!Array.isArray(ms0)) { try { ms0 = JSON.parse(ms0 || '[]'); } catch (_) { ms0 = []; } }
       const withTi = (ms0 || []).filter(x => x && x.ti != null).sort((a2, b2) => a2.ti - b2.ti);
@@ -68103,7 +68517,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         toast('🗑 ' + targets.length + '件 削除しました（残り ' + (r.remain != null ? r.remain + '件' : '—') + '）');
         await refreshOneListing(cc, itemId, sid);
         try { reopenCatalogEditorIfOpen(cc, itemId); } catch (_) { }
-      } catch (e) { if (btn) { btn.textContent = org; btn.disabled = false; } alert('削除に失敗: ' + apiErrJa((e && e.message) || e)); }
+      } catch (e) {
+        const a = await varDelRecover(cc, itemId, sid, e);
+        if (a) {   /* 消えている（または動いた）＝「失敗」と言わない。読み直せるまでボタンは戻さない */
+          if (a.done) { try { logAct('出品', '明細削除', targets.map(x => x.n).join(' / ').slice(0, 60), cc + ' ' + itemId + ' ' + targets.length + '件（ずれあり） #' + mids); } catch (_) {} }
+          if (btn) { btn.textContent = a.fresh ? org : '🔄が先'; btn.disabled = !a.fresh; }
+          alert(a.msg); try { reopenCatalogEditorIfOpen(cc, itemId); } catch (_) {} return;
+        }
+        if (btn) { btn.textContent = org; btn.disabled = false; } alert('削除に失敗: ' + apiErrJa((e && e.message) || e)); }
     }
     // 行の 🗑（1件）
     document.querySelectorAll('#lst-list .lst-mdel').forEach(el => el.addEventListener('click', () =>
@@ -69788,7 +70209,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         btn.disabled = true; btn.textContent = '書込中…'; msg.textContent = '';
         try {
           if (priceList.length) { const rp = await openapiUpdatePriceList(sidS, id, priceList); if (!(rp && rp.ok)) throw new Error((rp && rp.error) || '価格API失敗'); }
-          if (stockList.length) { const rs = await openapiUpdateStockList(sidS, id, stockList); if (!(rs && rs.ok)) throw new Error((rs && rs.error) || '在庫API失敗'); }
+          if (stockList.length) { const rs = await openapiUpdateStockList(sidS, id, stockList, k0Increase.length > 0); if (!(rs && rs.ok)) throw new Error((rs && rs.error) || '在庫API失敗'); }
           msg.style.color = '#1a7f37'; msg.textContent = '✓ 保存しました（' + chg + '）'; btn.textContent = '保存済 ✓';
           try { if (lst.poCache) delete lst.poCache[id]; } catch (_) {}   /* ★2026-10-29 保存した後は前の読みを捨てる（次に開いた時に古い値が戻らないように） */
           setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = '💾 価格・在庫を保存'; } }, 900); // 連続編集できるよう保存後に再度押せる状態へ戻す
@@ -72089,7 +72510,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (/logistic|channel|shipping/.test(s)) h.push('配送チャネル関連（対象チャネルの制約に抵触。価格上限がチャネル依存のこともあり）');
       if (/token|permission|auth|unauthor|access/.test(s)) h.push('認可/権限エラー（トークン切れ・再認可が必要かも）');
       if (/\bstock|seller_stock/.test(s)) h.push('在庫エラー');
-      if (/timeout|timed out/i.test(s)) h.push('タイムアウト（画像や明細が多いと2分超過することがあります。再試行を）');
+      if (/timeout|timed out/i.test(s)) h.push('タイムアウト（画像や明細が多いと2分を超えることがあります。できているか確かめてから、もう一度）');
       return h.join(' / ');
     };
     // 1国の公式API出品（per-country ボタン＆一括で共用。confirmは呼び出し側）
@@ -72103,6 +72524,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const doVar = jb.hasVar && jb.variations && jb.variations.length >= 2;
       const orig = b ? b.textContent : ''; if (b) { b.disabled = true; b.textContent = '⏳…'; }
       apiBusy.add(cc);  // 以降 finally で必ず解除（=最初のawait前に同期でロック→二重呼び出しは即skip）
+      const uk = mkUnkKey(cc, jb.shop_id, jb.name); let sentA = false;   /* ★2026-12-26 バグ高8 */
       try {
         const _stop = (html, why) => { if (resEl) resEl.innerHTML = '<span style="color:#d93025">❌ ' + html + '</span>'; toast(`${cc}: ${why}`, true); return { cc, error: why }; };
         if (!category || (listOfficialCategoryRequired(jb.shop_id, category.condition) && !category.category_id)) {
@@ -72116,9 +72538,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         { const ceil = PRICE_CEIL[cc]; const ps = [Number(jb.price) || 0].concat((jb.variations || []).map(v => Number(v.price) || 0)); const over = ceil ? ps.filter(x => x > ceil) : []; if (over.length) return _stop(cc + ' の値段の上限 ' + ceil.toLocaleString() + ' を超える値段が ' + over.length + '件あります（' + esc(over.slice(0, 4).map(x => x.toLocaleString()).join(' / ')) + '）。上限内に直してから', '値段が上限超え（' + over.length + '件）'); }
         /* ★#27 同じ店に同じ名前のカタログがあれば作らない（中身が同じカタログが2つあると片方が消される＝9/26 VN 3件。sold が付いた既存の方が消されうる） */
         { try { await ensureListings(); } catch (_) {}
+          if (!lst.loaded) return _stop('出品の一覧を読めなかったので、同じ名前のカタログがあるか確かめられません（二重に作らないため止めました）。少し待ってもう一度押してください', '出品の一覧を読めないので作っていません');   /* ★2026-12-26 バグ高8 */
           const nk = t => String(t || '').replace(/\s+/g, ' ').trim().toLowerCase();
           const dupL = (((lst.byCc || {})[cc]) || []).filter(l => String(l.shop_id || '') === String(jb.shop_id) && [1, 8].includes(Number(l.status)) && nk(l.name) === nk(jb.name));
           if (dupL.length) return _stop('同じ店に同じ名前のカタログがあります（' + dupL.slice(0, 3).map(l => '#' + esc(String(l.item_id))).join('、') + '）。既存のカタログに明細を足すか、名前・表紙を変えてから', '同じ店に同じ名前のカタログがあるので作っていません'); }
+        /* ★2026-12-26 バグ高8：前の回が「作れたか分からない」で終わっていたら、先に Shopee を見る */
+        { if (resEl && (mkUnkMem[uk] || mkUnkAll()[uk])) resEl.innerHTML = '<span class="smd-dim"><span class="smd-spin"></span>前に押した分ができているか、Shopee を見ています…</span>';
+          const u = await mkUnkCheck(uk, jb.shop_id, jb.name);
+          if (u && u.id) { listState._apiDone = listState._apiDone || {}; listState._apiDone[cc + '|' + jb.name] = u.id; return _stop('前に押した分で、もう作られていました（item_id=' + esc(u.id) + '）。2つ目は作っていません。出品一覧で中身を確かめてください', '前に押した分で作成済み item_id=' + u.id); }
+          if (u) return _stop('作っていません：' + esc(u.why), '前に押した分の結果がまだ分かりません'); }
         // 画像をすべてhttp化（httpはそのまま／アップロード画像(data:)はStorageへ上げてURL化）
         if (resEl) resEl.innerHTML = '<span class="smd-dim"><span class="smd-spin"></span>画像を準備中…</span>';
         let imgUrls;
@@ -72135,25 +72563,40 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           await Promise.all(Array.from({ length: Math.min(5, src.length || 1) }, w));
           vars = src.map((v, i) => Object.assign({}, v, { image: imgs[i], sku: String(v.sku || '').trim() || autoSku(jb.name, v.name) })); }
         if (resEl) resEl.innerHTML = `<span class="smd-dim"><span class="smd-spin"></span>作成中…（画像アップロード＋登録${doVar ? '＋バリエ設定' : ''}。通常30〜60秒・最大2分）</span>`;
+        mkUnkPut(uk, Date.now()); sentA = true;
         const r = await openapiAddItem({ shop_id: jb.shop_id, name: jb.name, desc: jb.desc, price: jb.price, stock: jb.stock, weight: jb.weight, images: imgUrls.join('\n'), ...category, publish: pubFlag, variations: doVar ? JSON.stringify(vars) : undefined, tier_name: doVar ? ((listState.varTier || '').trim() || undefined) : undefined });
+        if (!r.item_id) throw new Error('公式API出品に失敗：返事に商品番号がありません');
+        mkUnkPut(uk, 0); sentA = false;
         const rg2 = REGIONS.find(x => x.cc === cc) || {};
         const host = rg2.host || ('seller.shopee.' + cc.toLowerCase());
-        const varFailed = r.variations && r.tier_init && r.tier_init !== 'ok';
-        const vinfo = (r.variations && r.tier_init) ? (r.tier_init === 'ok' ? ` <span style="color:#1a7f37">＋${r.variations}明細✓</span>` : ` <span style="color:#d93025">⚠️バリエ設定失敗＝単品で作成（${esc(String(r.tier_init))}${apiErrorJa(r.tier_init) ? ' → ' + esc(apiErrorJa(r.tier_init)) : ''}）</span>`) : '';
-        const stText = pubFlag ? '公開' : '非公開(下書き)';
+        /* ★2026-12-26 バグ中20：返事に tier_init が無い時も「できた」に数えない。★2026-12-27 高の読み直し7：無い時（前に押した分の返事など）は、決めつけずに今の明細を読んで確かめる */
+        let vSt = !doVar || r.tier_init === 'ok' ? 'ok' : r.tier_init ? 'none' : 'unk', vN = 0;
+        if (vSt === 'unk') { try { const g = await openapiGetModels(jb.shop_id, r.item_id); if (g && Array.isArray(g.models)) { vN = g.models.filter(m => Number(m.model_id) > 0 && (m.tier_index || []).length).length; vSt = vN >= vars.length ? 'ok' : vN ? 'some' : 'none'; } } catch (_) {} }
+        const varFailed = vSt !== 'ok', vWord = { none: '明細の無い出品だけが残りました', some: '明細が ' + vN + '/' + (vars || []).length + '件しか入っていません', unk: '明細ができたか分かりません' }[vSt] || '';
+        const vinfo = !doVar ? '' : !r.tier_init ? (vSt === 'ok' ? ` <span style="color:#1a7f37">＋${vN}明細✓（今の Shopee で確かめました）</span>` : '') : (r.variations && r.tier_init) ? (r.tier_init === 'ok' ? ` <span style="color:#1a7f37">＋${r.variations}明細✓</span>` : ` <span style="color:#d93025">⚠️バリエ設定失敗＝単品で作成（${esc(String(r.tier_init))}${apiErrorJa(r.tier_init) ? ' → ' + esc(apiErrorJa(r.tier_init)) : ''}）</span>`) : '';
+        /* ★2026-12-26：公開かどうかは、押した側の指定でなく返事で言う（押し直しに前の結果が返る・明細の設定に失敗すると GAS が非公開に下げる） */
+        const rSt = String(r.item_status || '').toUpperCase() || (r.unlisted ? 'UNLIST' : '');
+        const stText = rSt ? (rSt === 'NORMAL' ? '公開' : rSt === 'UNLIST' ? '非公開(下書き)' : '状態 ' + rSt) : (r.already || (varFailed && pubFlag)) ? '公開か非公開かは出品一覧で確かめてください' : pubFlag ? '公開' : '非公開(下書き)';
+        const alr = r.already ? '前に押した分で、もう作られていました（2つ目は作っていません）' : '';
         const buyUrl = (rg2.buyer && jb.shop_id && r.item_id) ? `https://${rg2.buyer}/product/${jb.shop_id}/${r.item_id}` : null;
         const editUrl = r.item_id ? editUrlFor(host, r.item_id, jb.shop_id) : `https://${host}/portal/product/list`;
-        if (resEl) resEl.innerHTML = `<span style="color:#1a7f37;font-weight:700">✅ 作成(${stText}) item_id=${r.item_id}</span>${vinfo}<br>${buyUrl ? `<a href="${buyUrl}" target="_blank" style="font-weight:600">🛍️ 販売ページを開く↗</a> ・ ` : ''}<a href="${editUrl}" target="_blank">✏️ Shopeeで編集↗</a>${varFailed ? '<br><span class="smd-dim" style="font-size:10.5px">※明細名が重複/長すぎた可能性。名前を短く一意にして作り直すか、Shopeeの編集画面で明細を追加してください。</span>' : ''}`;
-        toast(`✅ ${cc} 出品成功（${stText}）item_id=${r.item_id}`);
+        if (resEl) resEl.innerHTML = `<span style="color:${varFailed ? '#d93025' : '#1a7f37'};font-weight:700">${varFailed ? '⚠ ' + vWord : alr ? '✅ ' + alr : '✅ 作成'}(${esc(stText)}) item_id=${r.item_id}</span>${vinfo}<br>${buyUrl ? `<a href="${buyUrl}" target="_blank" style="font-weight:600">🛍️ 販売ページを開く↗</a> ・ ` : ''}<a href="${editUrl}" target="_blank">✏️ Shopeeで編集↗</a>${vSt === 'unk' ? '<br><span class="smd-dim" style="font-size:10.5px">※出品はできています。明細が入っているかを、出品一覧か Shopee の編集画面で確かめてください（作り直すと同じ出品が2つになります）。</span>' : varFailed ? '<br><span class="smd-dim" style="font-size:10.5px">※明細名が重複/長すぎた可能性。名前を短く一意にして作り直すか、Shopeeの編集画面で明細を追加してください。</span>' : ''}`;
+        toast(varFailed ? `⚠ ${cc}: ${vSt === 'none' ? '明細を付けられませんでした。明細の無い出品が残っています' : vWord}（${stText}）item_id=${r.item_id}` : `✅ ${cc} ${alr || '出品成功'}（${stText}）item_id=${r.item_id}`, varFailed);
         /* 単品はSKUを出品直後に入れる（add_item は単品のSKUを受け取らない。GASのバージョン上限のため既存の update_item を使う） */
         try { if (!doVar && r.item_id) { const ps = String(listState.parentSku || '').trim() || autoSku('', jb.name); if (ps) await gasCall({ action: 'update_item', token: settings.writeToken, shop_id: jb.shop_id, item_id: r.item_id, sku: ps }, 60000); } } catch (_) {}
         try { logAct('出品', '公式API出品', cc, jb.name + ' item_id=' + r.item_id + ' ' + stText); } catch (_) {}
         try { if (r.item_id) { listState._apiDone = listState._apiDone || {}; listState._apiDone[cc + '|' + jb.name] = r.item_id; } } catch (_) {}   /* ★#23 作った国を覚える（明細だけ失敗した時も＝入れ物はある） */
         // ♾️ 無在庫：監視ソースURLが入っていれば、この出品を自動で在庫監視に紐付け
         try { if ((listState.watchSrcUrl || '').trim() && r.item_id) { if (dropAutoLink(listState.watchSrcUrl.trim(), cc, r.item_id, jb.name)) toast(`♾️ ${cc} を在庫監視に自動紐付けしました`); } } catch (_) {}
-        return { cc, ok: true, item_id: r.item_id };
+        return varFailed ? { cc, error: vSt === 'none' ? '明細を付けられず、明細の無い出品だけが残りました' : vWord, item_id: r.item_id } : { cc, ok: true, item_id: r.item_id };
       } catch (e) {
         const em = String((e && e.message) || e);
+        if (sentA && mkUnknown(em)) {   /* ★2026-12-26 バグ高8：「失敗」と言わない・印を残す */
+          if (resEl) resEl.innerHTML = '<span style="color:#d93025">⚠ <b>作れたか分かりません</b>（返事が来ませんでした）。少し待ってもう一度押すと、先に Shopee を見て、できていれば2つ目は作りません<br><span class="smd-dim" style="font-size:10.5px">原文: ' + esc(em.replace('__DISCONNECTED__', '')) + '</span></span>';
+          toast(`⚠ ${cc}: 作れたか分かりません（返事が来ませんでした）`, true);
+          return { cc, error: '作れたか分からない', unk: true };
+        }
+        if (sentA) mkUnkPut(uk, 0);
         const ja = apiErrorJa(em);                    // 英語エラーの日本語ヒント（原文も残す）
         if (resEl) resEl.innerHTML = '<span style="color:#d93025">❌ 出品失敗' + (ja ? '：<b>' + esc(ja) + '</b>' : '') + '<br><span class="smd-dim" style="font-size:10.5px">原文: ' + esc(em) + '</span></span>';
         toast(`❌ ${cc} 出品失敗: ${ja || em}`.slice(0, 160), true);
@@ -77573,7 +78016,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         state.orders.started = false;
         try { PA.data = null; PA.at = 0; } catch (_) {}   /* ★2026-11-04 レビュー 10/31 中-9：値付けの見直しの控え（前の口座の出品で作った表）も捨てる */
         // ★口座別キャッシュも全破棄（切替後に別アカウントの金額/注文が残る不具合の修正）
-        try { pf.ym = null; pf._invAt = 0; } catch (_) {}
+        try { pf.ym = null; pf._invAt = 0; pf.grossYm = null; pf.grossTotal = null; } catch (_) {}   /* ★2026-12-26 バグ高6：月の粗利の控え（grossYm）が前の口座のまま残り、注文・損益・🧮 に前の口座の粗利が出ていた */
         try { PR.orders = null; PR.at = 0; pf.incMap = new Map(); pf.costMap = new Map(); pf.invMap = null; } catch (_) {}   /* ★レビュー（中）：🏆 商品別の利益も前の口座の入金・注文を使い回さない */
         try { renderDash._cache = null; } catch (_) {}
         try { cust._cache = null; } catch (_) {}
@@ -77624,6 +78067,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (state.acctReady && state.acct && state.acct !== 'all') {
         lst.loaded = false; lst.byCc = {}; lst.covCatData = {}; state.orders.started = false;
         try { PA.data = null; PA.at = 0; } catch (_) {}
+        try { pf.ym = null; pf._invAt = 0; pf.grossYm = null; pf.grossTotal = null; } catch (_) {}   /* ★2026-12-26 バグ高6：店の一覧が届く前の1回目は全口座で計算している＝その粗利を使い回さない */
         showPage(state.page);
       }
     }
