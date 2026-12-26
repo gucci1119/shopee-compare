@@ -2543,7 +2543,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261227-005000';
+  const APP_BUILD = '20261227-010000';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -37113,6 +37113,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-27', items: [
+      '📄 <b>「古い月の利益管理表を読む」を、表を公開しなくても読める形に替えました</b>。使い方は同じです。',
       '🪟 <b>フロント管理が開けなくなっていたのを直しました</b>。候補が増えて、読み込みの大きさの上限を超えていたのが原因です。',
       '✏️ <b>明細名を1つ直すと、似た名前の明細まで変わっていたのを直しました</b>。名前がちょうど同じ明細だけを変えます。続けて直しても、前に直した名前は戻りません。',
       '📦 <b>「在庫0に固定」した明細は、自動の処理では在庫が戻らなくなりました</b>。画面で増やす時は「本当に増やしますか？」と聞き、OK した時だけ増やします。',
@@ -73987,29 +73988,30 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     }
     return orders;
   }
-  async function prOldReadMonthlyTabs(id, ym) {
+  const PR_OLD_GAS_SHA = '10093d06fb483968191266b13eada6a11f8b3ba318ee6fa8ace93d621607145a';
+  /* ★2026-12-26 05-11（共有を絞る・本人「いいよ」12/26）：古い月の表は公開しなくても読める口へ変更。月替わりGAS の doPost（old_tabs）が、各国の _p の 注文番号(X)・F・G・AL の4列だけを返す（折りたたまれた行も含む）。
+     キーはポータルの書き込みキー（GAS は SHA-256 で照らすだけ・保存しない）。公開の gviz／CSV 書き出し／htmlview は使わない */
+  async function prOldReadMonthlyTabs(id, ym, gasUrl) {
     if (!/^[a-zA-Z0-9_-]+$/.test(id)) throw new Error('利益管理表の参照先を確認できません');
-    const base = 'https://docs.google.com/spreadsheets/d/' + id;
-    const read = async path => {
-      const response = await fetch(base + path, { credentials: 'omit', signal: AbortSignal.timeout(15000) });
-      if (!response.ok) throw new Error('利益管理表を読めません HTTP ' + response.status);
-      const body = await response.text();
-      if (body.length > 2000000) throw new Error('利益管理表の1タブの読取上限を超えました');
-      return body;
-    };
-    // グループで折りたたまれた行は GViz に出ない。シート番号で CSV を取得すると含まれる。
-    const info = await read('/htmlview');
-    const gids = new Map(Array.from(info.matchAll(/items\.push\(\{name: "([a-z0-9_]+)", pageUrl: "[^"]+", gid: "([0-9]+)"/g), match => [match[1], match[2]]));
+    if (!gasUrl || !settings.sbSecret) throw new Error('月替わりの GAS の URL か書き込みキーが無い');
+    /* ★2026-12-27 05：鍵を送る先は、自分の月替わり GAS の1つだけ（DB の URL が書き換わっていたら送らない）。URL を替えた時は PR_OLD_GAS_SHA も替える */
+    const urlSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(gasUrl)))].map(b => b.toString(16).padStart(2, '0')).join('');
+    if (urlSha !== PR_OLD_GAS_SHA) throw new Error('月替わりの GAS の URL が登録と違うので、鍵を送りません');
+    const response = await fetch(gasUrl, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'old_tabs', ym, k: settings.sbSecret }), signal: AbortSignal.timeout(150000) });
+    if (!response.ok) throw new Error('利益管理表を読めません HTTP ' + response.status);
+    const j = await response.json();
+    if (!j || !j.ok || !Array.isArray(j.tabs)) throw new Error('利益管理表を読めません（' + String((j && j.error) || '応答が不正').slice(0, 30) + '）');
+    if (j.partial) throw new Error('時間内に読み切れなかったタブがある：' + String((j.skipped || []).join('、')).slice(0, 60));
     const orders = new Map();
     const tabNames = [];
     for (const {cc} of REGIONS) {
       const code = cc.toLowerCase();
       for (const name of [code + '_p', code + '2_p', code + '3_p']) {
-        const gid = gids.get(name);
-        if (!gid) continue;
-        const rows = prOldCsvRows(await read('/export?format=csv&gid=' + gid));
-        if (String(rows[0]?.[23] ?? '').trim() !== 'Order ID') throw new Error(name + ' の注文番号の列を確認できません');
-        for (const [key, item] of prOldCollectTab(rows.slice(1), cc, ym)) orders.set(key, item);
+        const tab = j.tabs.find(x => x && x.name === name);
+        if (!tab) continue;
+        if (!tab.hdr) throw new Error(name + ' の注文番号の列を確認できません');
+        const rows = (tab.rows || []).map(r => { const cells = []; cells[23] = r[0]; cells[5] = r[1]; cells[6] = r[2]; cells[37] = r[3]; return cells; });
+        for (const [key, item] of prOldCollectTab(rows, cc, ym)) orders.set(key, item);
         tabNames.push(name);
       }
     }
@@ -74043,7 +74045,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       let id = null; try { const j = await fetch(u + '?action=sheet_id&ym=' + ym, { credentials: 'omit' }).then(x => x.json()); if (j && j.ok && j.id) id = j.id; } catch (_) {}
       if (!id) { markUnread(ym, 'シートが見つからない'); continue; }
       let sheet;
-      try { sheet = await prOldReadMonthlyTabs(id, ym); }
+      try { sheet = await prOldReadMonthlyTabs(id, ym, u); }
       catch (error) { markUnread(ym, String(error?.message || error)); continue; }
       const { orders: monthOrders, tabNames } = sheet;
       if (!tabNames.length) {
