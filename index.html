@@ -2543,7 +2543,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261227-013000';
+  const APP_BUILD = '20261227-014500';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -37248,6 +37248,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
     { date: '2026-12-27', items: [
+      '📄 <b>2店舗目・3店舗目の利益管理表の表が無くなった時の ⚠ が、また出るようにしました</b>。表を非公開にしたため、表の名前を読めなくなっていました。',
       '🛠 <b>まとめて編集で、選択から外した出品が勝手に戻って書かれることがあったのを直しました</b>。保存の前の確認に、書く出品の名前も出ます。',
       '✏️ <b>明細名の変更を、1つの出品につき1回でまとめて書くようにしました</b>。名前の入れ替え（A↔B）もできます。どれか1つでも書けない名前があれば、その出品は何も書かずに理由を出します（一括置換では、書けない名前だけ外して残りを書きます）。',
       '🆕 <b>出品が「作れたか分からない」時の二重出品を防ぎました</b>。先に Shopee を見て、できていれば2つ目は作りません。フロントの下書きとセットは、商品が無いのを確かめたら画面から出し直せます。題名だけ同じ別の商品につながることも無くし、つながってしまった控えはフロント管理の「この商品ではない（つなぎを外す）」で戻せます。値付けの「②を作って移す」も、無いのを確かめて印を外せます。カタログの複製・単品・Request page も、返事に商品番号が無い時は「できた」「失敗」と決めつけず、確かめるように出ます。',
@@ -74246,10 +74247,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   /* ★2026-12-25 05-11：利益管理表のブックにある表の名前。読めない・形が違う時は null（＝表の有無は分からない）。表の読み取りに失敗した時だけ呼ぶ */
   async function profitTabNames(sheetId) {
     try {
-      const response = await fetch('https://docs.google.com/spreadsheets/d/' + sheetId + '/htmlview', { credentials: 'omit', signal: AbortSignal.timeout(15000) });
+      /* ★2026-12-27 05-11：表を非公開にしたので、名前だけを返す口（月替わりGAS の tab_names）で読む。鍵を送る先は prOldReadMonthlyTabs と同じく PR_OLD_GAS_SHA で照らす */
+      const r = await sbGet('app_kv', 'select=v&k=eq.profit_roll'), gasUrl = r && r[0] && r[0].v && r[0].v.url;
+      if (!gasUrl || !settings.sbSecret) return null;
+      const urlSha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(gasUrl)))].map(b => b.toString(16).padStart(2, '0')).join('');
+      if (urlSha !== PR_OLD_GAS_SHA) return null;
+      const response = await fetch(gasUrl, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'tab_names', id: sheetId, k: settings.sbSecret }), signal: AbortSignal.timeout(30000) });
       if (!response.ok) return null;
-      const names = Array.from((await response.text()).matchAll(/items\.push\(\{name: "([^"]+)", pageUrl:/g), match => match[1]);
-      return names.length ? new Set(names) : null;
+      const j = await response.json();
+      return j && j.ok && Array.isArray(j.names) && j.names.length ? new Set(j.names) : null;
     } catch (_) { return null; }
   }
   let gvizSeq = 0;
@@ -77298,7 +77304,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
                 const have = await tabsOf(id), label = ym + ' ' + tabName.slice(0, -2).toUpperCase() + '_p';
                 if (have && have.has(market + '_p') && !have.has(tabName)) {
                   const older = mirrorSheets.find(x => x.ym < ym), before = older ? await tabsOf(older.id) : null;
-                  (before && before.has(tabName) ? goneTabs : noneTabs).push(label);
+                  (older && !before ? unsureTabs : before && before.has(tabName) ? goneTabs : noneTabs).push(label);   /* ★2026-12-27 05：前の月を読めなかった時は「無い表」と言い切らない */
                 } else (have ? missTabs : unsureTabs).push(label);
               }
             }
@@ -77312,7 +77318,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (goneTabs.length) say(`　2店舗目・3店舗目の表: ⚠ 前の月にはあるのに見つからない表 ${goneTabs.join('・')}（表の名前が変わっていないか見てください）`);
         if (noneTabs.length) say(`　2店舗目・3店舗目の表: その月に無い表 ${noneTabs.join('・')}`);   // ⚠ を付けない
         if (missTabs.length) say(`　2店舗目・3店舗目の表: ⚠ 読めなかった表 ${missTabs.join('・')}`);
-        if (unsureTabs.length) say(`　2店舗目・3店舗目の表: 読めず、表があるかも確かめられなかった ${unsureTabs.join('・')}`);   // ⚠ を付けない＝元々無い表で毎回「一部失敗」にしない
+        if (unsureTabs.length) say(`　2店舗目・3店舗目の表: 読めず、表が消えたのか元から無いのか確かめられなかった ${unsureTabs.join('・')}`);   // ⚠ を付けない＝元々無い表で毎回「一部失敗」にしない
       } else {
         say(`📄 利益管理表ミラー: スキップ（${jstYm()} 等のシートID未設定。⚙️設定に「${jstYm()}: ID」を追加）`);
       }
