@@ -2,7 +2,7 @@
 // @name         Shopee SLS Waybill Printer
 // @name:ja      【Shopee】🖨 発送伝票をまとめて印刷
 // @namespace    https://frontier-order-manager.com/
-// @version      6.0.5
+// @version      6.0.6
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-sls-waybill-printer.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-sls-waybill-printer.user.js
 // @description  frontier-order-managerから伝票印刷＋Webチャット自動遷移（検索→会話クリックまで自動）
@@ -105,21 +105,37 @@
     slsLog(`domain=${domain}, lang=${lang}`);
     slsLog('STEP1: API関数定義 (fetch版)...');
     // 同一ドメインなのでfetchを使用（GM_xmlhttpRequestはdocument-startで不安定）
+    /* ★v6.0.6（2026-12-27 00・本人「伝票発行ここからできない」）：第3は店番号を付けた注文の検索が 120420027 で断られた。
+       呼び方を3つ持ち、注文の検索（読むだけ）が通った物を、その後の全部で使う。
+       plain＝何も付けない（Seller Center が今開いている店がリンクの店と同じ時だけ）／full＝公式の画面と同じ付け方／shop＝店番号だけ（6.0.5 の形） */
+    const regionMap = { 'seller.shopee.ph': 'ph', 'seller.shopee.co.th': 'th', 'banhang.shopee.vn': 'vn', 'seller.shopee.sg': 'sg', 'seller.shopee.com.my': 'my', 'seller.shopee.com.br': 'br', 'seller.shopee.tw': 'tw' };
+    let callMode = 'shop';
+    const scopeTo = (qs) => {
+      if (!scopedShop || callMode === 'plain') return;
+      if (callMode === 'full') {
+        const c = document.cookie.match(/(?:^|;\s*)SPC_CDS=([^;]+)/);
+        if (c) { qs.set('SPC_CDS', c[1]); qs.set('SPC_CDS_VER', '2'); }
+        qs.set('cbsc_shop_region', regionMap[domain] || '');
+      }
+      qs.set('cnsc_shop_id', scopedShop);
+    };
+    const SHOP_LINE = { 1: [1501965253, 1501966099, 695473017, 679971186, 694820126, 695468830, 329040471], 2: [1863977220, 1863979752, 1863981586, 1863982949, 1863984079, 1739757840], 3: [1938012095, 1938012197, 1938012258, 1938012303, 1938012329] };
+    const shopLine = (id) => Object.keys(SHOP_LINE).find(k => SHOP_LINE[k].includes(Number(id))) || '';
     const gGet = async (path, params = {}) => {
       const qs = new URLSearchParams(params);
-      if (scopedShop) qs.set('cnsc_shop_id', scopedShop);
+      scopeTo(qs);
       const sep = qs.toString() ? '?' : '';
       const r = await fetch(`https://${domain}${path}${sep}${qs}`, {
         method: 'GET', credentials: 'include',
         headers: { 'Accept': 'application/json' }
       });
       const d = await r.json();
-      if (d.code !== 0 && d.code !== undefined) throw new Error(`API code=${d.code}`);
+      if (d.code !== 0 && d.code !== undefined) throw new Error(`API code=${d.code}${d.message || d.msg ? '（' + String(d.message || d.msg).slice(0, 120) + '）' : ''}`);
       return d;
     };
     const gPost = async (path, body, ep = {}) => {
       const qs = new URLSearchParams(ep);
-      if (scopedShop) qs.set('cnsc_shop_id', scopedShop);
+      scopeTo(qs);
       const sep = qs.toString() ? '?' : '';
       const r = await fetch(`https://${domain}${path}${sep}${qs}`, {
         method: 'POST', credentials: 'include',
@@ -127,26 +143,46 @@
         body: JSON.stringify(body)
       });
       const d = await r.json();
-      if (d.code !== 0 && d.code !== undefined) throw new Error(`API code=${d.code}`);
+      if (d.code !== 0 && d.code !== undefined) throw new Error(`API code=${d.code}${d.message || d.msg ? '（' + String(d.message || d.msg).slice(0, 120) + '）' : ''}`);
       return d;
     };
     slsLog('STEP1 OK');
 
     (async () => {
       try {
+        const modes = [];
         if (scopedShop) {
-          const seller = await gGet('/api/selleraccount/shop_info/');
-          if (String(seller.data?.shop_id || '') !== scopedShop) throw new Error('伝票リンクの店舗とSeller Centerの店舗が一致しません');
-        }
+          let cur = '';
+          callMode = 'plain';
+          try { cur = String((await gGet('/api/selleraccount/shop_info/')).data?.shop_id || ''); } catch (_) { cur = ''; }
+          if (cur === scopedShop) modes.push('plain');
+          else {
+            callMode = 'shop';
+            const seller = await gGet('/api/selleraccount/shop_info/');
+            if (String(seller.data?.shop_id || '') !== scopedShop) {
+              const ln = shopLine(scopedShop);
+              throw new Error('伝票リンクの店舗とSeller Centerの店舗が一致しません' + (ln ? '。これは第' + ln + 'の注文です。第' + ln + 'の Chrome でリンクを開いてください' : ''));
+            }
+          }
+          modes.push('full', 'shop');
+        } else modes.push('plain');
         // 1. order_sn → order_id
         slsLog(`STEP2: search_order_list_index (${orderSn})...`);
-        const s = await gPost('/api/v3/order/search_order_list_index', {
-          order_list_tab: 100, entity_type: 1,
-          pagination: { from_page_number: 1, page_number: 1, page_size: 1 },
-          filter: { fulfillment_type: 0, is_drop_off: 0, fulfillment_source: 0, action_filter: 0 },
-          search_param: { keyword: orderSn, category: 1 },
-          sort: { sort_type: 3, ascending: false }
-        });
+        let s = null, lastErr = null;
+        for (const md of modes) {
+          callMode = md;
+          try {
+            s = await gPost('/api/v3/order/search_order_list_index', {
+              order_list_tab: 100, entity_type: 1,
+              pagination: { from_page_number: 1, page_number: 1, page_size: 1 },
+              filter: { fulfillment_type: 0, is_drop_off: 0, fulfillment_source: 0, action_filter: 0 },
+              search_param: { keyword: orderSn, category: 1 },
+              sort: { sort_type: 3, ascending: false }
+            });
+            slsLog(`呼び方 ${md} で通った`); break;
+          } catch (e) { lastErr = e; slsLog(`呼び方 ${md}：${e.message}`); }
+        }
+        if (!s) throw lastErr || new Error('注文の検索に失敗');
         const idx = s.data?.index_list?.[0];
         if (!idx) throw new Error('Order not found');
         if (scopedShop && String(idx.shop_id || '') !== scopedShop) throw new Error('注文の店舗が伝票リンクの店舗と一致しません');
@@ -172,7 +208,7 @@
         slsLog(`✓ DONE → awbprint job_id=${job.job_id}`);
         location.href = `https://${domain}/awbprint?job_id=${job.job_id}&shop_id=${idx.shop_id}&lang=${lang}&first_time=${job.is_first_time}`;
       } catch (err) {
-        const isShipped = /code=(10|11|12|13|14)(?!\d)|already|shipped|completed|cancel/i.test(err.message);   /* ★v6.0.3 中18：10005 などに当たらない */
+        const isShipped = /code=(10|11|12|13|14)(?!\d)|already|shipped|completed|cancel/i.test(err.message.replace(/（[^）]*）/g, ''));   /* ★v6.0.3 中18：10005 などに当たらない */
         const msg = isShipped ? '既に発送済のため出力不可' : err.message;
         slsLog(`✗ ERROR: ${msg}`);
         slsLog(`Full: ${err.stack || err.message}`);
