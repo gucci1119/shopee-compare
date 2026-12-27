@@ -2,7 +2,7 @@
 // @name         Shopee New-Listing Auto (Composer)
 // @name:ja      【Shopee出品】🆕 新規出品を自動入力（ポータルの下書きから）
 // @namespace    https://github.com/kawaguchiryoya
-// @version      0.7.4
+// @version      0.7.5
 // @updateURL    https://gucci1119.github.io/shopee-compare/shopee-newlisting.meta.js
 // @downloadURL  https://gucci1119.github.io/shopee-compare/shopee-newlisting.user.js
 // @description  ポータルのコンポーザーが作った出品ジョブ(#smdjob=)を新規出品ページで受け取り、①画像を先行アップロード(image_id化) ②雛形(その国で一度手動作成したcreate_product_info)＋ジョブから create_product_info を組み立て ③パネルの「🚀作成（非公開）／🚀作成＋公開」で公式APIにより実際に作成、まで行う。雛形が無い国はパネルが「雛形なし」表示（先に手動で1件作成→💾保存で登録）。🚀を押すまでは発行しない。
@@ -39,7 +39,39 @@
 
 (function () {
   'use strict';
-  const VER = '0.7.0';
+  const VER = '0.7.5';
+
+  /* ★店の守り（2026-12-27 05・00 の頼み）：作る通信に店番号が無く、ログイン中に選ばれている店へ作られるおそれがあった。
+     URL の cnsc_shop_id・ジョブの店番号と、Shopee の「今の店」（shop_info・読むだけ）が同じ時だけ進む。違う・読めない時は作らずに止める */
+  const SHOP_REGION = { 'seller.shopee.ph': 'ph', 'seller.shopee.co.th': 'th', 'banhang.shopee.vn': 'vn', 'seller.shopee.vn': 'vn', 'seller.shopee.sg': 'sg', 'seller.shopee.com.my': 'my', 'seller.shopee.com.br': 'br', 'seller.shopee.tw': 'tw' };
+  const SHOP_LINE = { 1: [1501965253, 1501966099, 695473017, 679971186, 694820126, 695468830, 329040471], 2: [1863977220, 1863979752, 1863981586, 1863982949, 1863984079, 1739757840], 3: [1938012095, 1938012197, 1938012258, 1938012303, 1938012329] };
+  const shopLineOf = id => Object.keys(SHOP_LINE).find(k => SHOP_LINE[k].includes(Number(id))) || '';
+  const shopLabel = s => (shopLineOf(s.id) ? '第' + shopLineOf(s.id) + ' ' : '') + (s.name || '店番号 ' + s.id);
+  const urlShop = () => { const a = new URLSearchParams(location.search).getAll('cnsc_shop_id'); return !a.length ? '' : a.length === 1 && /^\d{1,15}$/.test(a[0]) ? a[0] : 'bad'; };
+  const BOOT_SHOP = urlShop();   // 途中で URL から番号が消えても、開いた時の店で照らす
+  function shopQuery(want) {
+    const q = new URLSearchParams(), c = document.cookie.match(/(?:^|;\s*)SPC_CDS=([^;]+)/);
+    if (c) q.set('SPC_CDS', c[1]); q.set('SPC_CDS_VER', '2');
+    if (want) { q.set('cnsc_shop_id', want); q.set('cbsc_shop_region', SHOP_REGION[location.hostname] || ''); }
+    return q.toString();
+  }
+  async function shopGuard(job) {
+    const now = urlShop(), js = job && (job.shop_id || job.shopId) ? String(job.shop_id || job.shopId) : '';
+    const all = [...new Set([BOOT_SHOP, now, js].filter(Boolean))];
+    if (all.length > 1 || all.some(x => !/^\d{1,15}$/.test(x))) throw new Error('出品先の店番号が食い違っているので、作らずに止めました。ポータルのボタンから開き直してください。');
+    const want = all[0] || '';
+    let cur = null;
+    try {
+      const d = await (await fetch('/api/selleraccount/shop_info/?' + shopQuery(''), { credentials: 'include', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) })).json();
+      if (d && d.code === 0 && d.data && /^\d{1,15}$/.test(String(d.data.shop_id || ''))) cur = { id: String(d.data.shop_id), name: String(d.data.name || '').slice(0, 40) };
+    } catch (_) {}
+    if (!cur) throw new Error('今の店を読めないので、作らずに止めました。ページを読み直してから、もう一度押してください。');
+    if (want && cur.id !== want) {
+      const n = shopLineOf(want);
+      throw new Error((n && n === shopLineOf(cur.id) ? 'いま開いている店が、出品先の店と違います。画面の上で店を切り替えてください。' : n ? 'これは第' + n + 'の出品です。第' + n + 'の Chrome で開いてください。' : '出品先の店が、この Chrome の店と違います。') + '（いまの店：' + shopLabel(cur) + '。何も作っていません）');
+    }
+    return { want, cur };
+  }
 
   // ===== ジョブ受け取り（URLハッシュ #smdjob=base64(JSON)） =====
   // ジョブ形: { title, description, category, price, weightG, dims:{w,h,d}, images:[url...],
@@ -256,10 +288,52 @@
     log('自動アップ完了：カタログ ' + jobImgResult.catalog.length + ' / バリエ ' + Object.keys(jobImgResult.variations).length + ' 枚', (jobImgResult.catalog.length || Object.keys(jobImgResult.variations).length) ? '#1a7f37' : '#d93025');
     if (fillBtnRefresh) fillBtnRefresh();
   }
+  /* ★二重に作らない（12/27 点検 1）：送る直前に「店＋題名＋親SKU＋明細」の印を残す。消すのは「作られていない」と分かっている code（NOT_MADE）だけ。
+     作れたか分からない時は印を残して止め、「無いのを確かめた」ボタンで外す。公開・非公開のどちらのボタンでも同じ印を見る */
+  const MADE_K = 'smdNlMade|', madeMem = {};   // 端末の控えに書けない時も、開いている間は覚える
+  const madeKey = (shopId, job) => MADE_K + JSON.stringify([shopId, norm(job.title).toLowerCase(), norm(job.parentSku), (job.variations || []).map(v => [norm(v.name).toLowerCase(), norm(v.sku)])]);
+  function madeGet(k) { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); if (v) return v; } catch (_) {} return madeMem[k] || null; }
+  function madePut(k, v) { if (v) madeMem[k] = v; else delete madeMem[k]; try { if (v) localStorage.setItem(k, JSON.stringify(v)); else localStorage.removeItem(k); } catch (_) {} }
+  const NOT_MADE = [120420027, 1000100018, 1000100252];   // 店の指定の断り・引数の不足や誤り・明細の画像の付け方。知らない code は足さない（文の言葉では決めない）
+  let madeEl = null;
+  function madeStop(k, job) {   // 印があれば知らせて止める
+    const m = madeGet(k); if (!m) return;
+    const when = new Date(m.at).toLocaleString('ja-JP'), what = m.id ? '前に作っています（商品番号 ' + m.id + '・' + when + '）' : '前に押した分（' + when + '）が、作れたか分からないままです';
+    if (madeEl) {
+      madeEl.textContent = '⚠ ' + what + ' '; madeEl.style.display = 'block';
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'nl-madeclr'; b.textContent = 'Seller Centre に無いのを確かめた';
+      b.style.cssText = 'padding:3px 8px;border:1px solid #d93025;background:#fff;color:#d93025;border-radius:6px;cursor:pointer;font-size:11px';
+      b.addEventListener('click', () => { if (creating || !confirm('Seller Centre の商品一覧（公開・非公開の両方）で「' + (job.title || '').slice(0, 60) + '」を探して、無いのを確かめましたか？\n\nOK：無かった（次に押すと作ります）\nキャンセル：印を残す')) return; madePut(k, null); madeEl.style.display = 'none'; log('印を外しました。もう一度押すと作ります', '#1565c0'); });
+      madeEl.appendChild(b);
+    }
+    throw new Error(what + '。2つ目を作らないように止めました。Seller Centre の商品一覧（公開・非公開の両方）で確かめてください。無ければ、パネルの「Seller Centre に無いのを確かめた」を押すと作れます。');
+  }
+  /* 店番号の付け方を、読むだけの通信（出品枠の照会）で先に決める。通れば番号あり、120420027 の時だけ番号なし。ほかの返事・通信切れは止める */
+  async function shopNumMode(want) {
+    if (!want) return '';
+    let d = null;
+    try { d = await (await fetch('/api/v3/opt/mpsku/list/get_product_count_limit?' + shopQuery(want), { credentials: 'include', headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) })).json(); } catch (_) {}
+    if (d && d.code === 0) return want;
+    if (d && d.code === 120420027) return '';
+    throw new Error('店番号の付け方を確かめられないので、作らずに止めました' + (d && d.code != null ? '（code=' + d.code + '）' : '') + '。少し待って、もう一度押してください。');
+  }
+  let creating = false;   // 店の確かめや画像を待つ間に、もう一度押しても2つ動かない
+  async function oneAtATime(fn) {
+    if (creating) { log('いま動いています。終わるまで待ってください', '#8a6d3b'); return; }
+    creating = true;
+    try { await fn(); }
+    catch (e) { log('✗ ' + e.message, '#d93025'); alert(e.message); }
+    finally { creating = false; }
+  }
+  const withShop = (job, fn) => oneAtATime(async () => { const s = await shopGuard(job); log('店：' + shopLabel(s.cur), '#1565c0'); await fn(); });   // 画像のボタンにも同じ守り
   // ジョブ＋雛形 から create_product_info を組み立てて作成。publish=falseで非公開(Save and Delist相当)
-  async function createFromJob(job, publish) {
+  const createFromJob = (job, publish) => oneAtATime(() => createFromJob0(job, publish));
+  async function createFromJob0(job, publish) {
     const base = currentTmplBody();
     if (!base) { alert('先に手動で1件「Save and Delist」して作成APIをキャプチャ→「💾保存」で雛形にしてください'); return; }
+    const shop = await shopGuard(job);   // 画像を送る前に、店が合っているかを見る
+    log('作る店：' + shopLabel(shop.cur), '#1565c0');
+    const mk = madeKey(shop.cur.id, job); madeStop(mk, job);
     // 画像未アップなら、この場でジョブ画像(カタログ＋バリエ別)を自動アップ（手動🖼️不要）
     if (!jobImgResult.catalog.length && !Object.keys(jobImgResult.variations).length) {
       const hasJobImgs = (job.images || []).some(u => /^https?:/.test(u)) || (job.variations || []).some(v => v.image && /^https?:/.test(v.image));
@@ -291,14 +365,33 @@
     }
     pi.unlisted = !publish; tmpl.is_draft = false;
     const _nVar = Object.keys(_varIds).length;
-    if (!confirm((publish ? '【公開】' : '【非公開・下書き】') + ' で「' + (job.title || '').slice(0, 40) + '」を作成します。\n※カテゴリ/ブランド/属性/物流は雛形（直近の手動作成）を流用。\n画像：カタログ' + _catIds.length + '枚 / バリエ別' + _nVar + '枚' + (_nVar < vars.length && vars.length > 1 ? '（残りはカタログ1枚目で代替）' : '') + '。\nよろしいですか？')) return;
+    if (!confirm((publish ? '【公開】' : '【非公開・下書き】') + ' で「' + (job.title || '').slice(0, 40) + '」を作成します。\n作る店：' + shopLabel(shop.cur) + (shop.want ? '' : '（開いた URL に店番号がありません。この店でよいか確かめてください）') + '\n※カテゴリ/ブランド/属性/物流は雛形（直近の手動作成）を流用。\n画像：カタログ' + _catIds.length + '枚 / バリエ別' + _nVar + '枚' + (_nVar < vars.length && vars.length > 1 ? '（残りはカタログ1枚目で代替）' : '') + '。\nよろしいですか？')) return;
+    const num = await shopNumMode(shop.want);
+    const again = await shopGuard(job);   // 作る直前に、もう一度店を見る。ここから送るまで何も待たない
+    if (again.cur.id !== shop.cur.id) throw new Error('確認の間に店が切り替わったので、作らずに止めました。');
+    madeStop(mk, job);   // 別のタブで先に押されていないか
+    madePut(mk, { at: Date.now() });
     log('🚀 create_product_info 実行中…');
+    let r = null, st = 0, lost = '';
     try {
-      const cds = (document.cookie.match(/SPC_CDS=([^;]+)/) || [])[1] || '';
-      const r = await fetch('/api/v3/product/create_product_info?SPC_CDS=' + cds + '&SPC_CDS_VER=2', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(tmpl) }).then(x => x.json());
-      if (r && r.code === 0) { log('✅ 作成成功 product_id=' + ((r.data && r.data.product_id) || '?') + (publish ? '（公開）' : '（非公開）'), '#1a7f37'); }
-      else { log('✗ 失敗 code=' + (r && r.code) + ' ' + ((r && (r.user_message || r.msg)) || ''), '#d93025'); }
-    } catch (e) { log('✗ ' + e.message, '#d93025'); }
+      const x = await fetch('/api/v3/product/create_product_info?' + shopQuery(num), { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(tmpl), signal: AbortSignal.timeout(120000) });
+      st = x.status || 0; r = await x.json();
+    } catch (e) { lost = e.message || String(e); }
+    const word = String((r && (r.user_message || r.msg || r.message)) || '');
+    const pid = String((r && ((r.data && r.data.product_id) || r.product_id)) || '').replace(/^0$/, '');
+    if (r && (r.code === 0 || pid)) {   // 商品番号が返れば、code が何でも作られた物として扱う
+      madePut(mk, { at: Date.now(), id: pid || '番号は不明' });
+      log('✅ 作成成功 product_id=' + (pid || '?') + (publish ? '（公開）' : '（非公開）') + (r.code === 0 ? '' : '（code=' + r.code + ' ' + word + '。Seller Centre で中身を確かめてください）'), '#1a7f37');
+    } else if (r && NOT_MADE.includes(r.code) && st < 500) {
+      madePut(mk, null);   // 作られていないと分かっている断り
+      log('✗ 失敗 code=' + r.code + ' ' + word + (r.code === 120420027 ? '（店の指定を Shopee に断られました。ポータルの「公式APIで出品」を使ってください）' : ''), '#d93025');
+      return;
+    } else {
+      const t = '作れたか分かりません（' + (lost || 'code=' + (r && r.code) + ' ' + word).slice(0, 120) + '）。もう一度押す前に、Seller Centre の商品一覧（公開・非公開の両方）を見てください。';
+      log('⚠ ' + t, '#d93025'); alert(t);
+    }
+    let end = null; try { end = (await shopGuard({})).cur; } catch (e) { if (!/いまの店：/.test(e.message)) log('△ 作った後の店を読めませんでした。商品が ' + shopLabel(shop.cur) + ' にあるか確かめてください', '#8a6d3b'); else end = { id: '?', name: '別の店' }; }
+    if (end && end.id !== shop.cur.id) { const t = '作っている間に、店が ' + shopLabel(shop.cur) + ' から ' + (end.id === '?' ? '別の店' : shopLabel(end)) + ' に変わりました。商品がどちらの店にできたか、Seller Centre で確かめてください。'; log('✗ ' + t, '#d93025'); alert(t); }
   }
   (function hookNet() {
     const of = window.fetch;
@@ -383,6 +476,7 @@
           <button class="nl-shopset" style="font-size:10px;padding:2px 6px;cursor:pointer;margin-left:auto" title="ポータルの『📋ショップ画像をuserscriptへ』でコピーしたトークンを貼り付けて登録（このページで1回だけ・以後カタログ末尾に自動追加）">設定</button>
           <button class="nl-shopclr" style="font-size:10px;padding:2px 6px;cursor:pointer" title="ショップ共通画像を解除">クリア</button>
         </div>
+        <div class="nl-made" style="display:none;font-size:11px;background:#fdecea;border:1px solid #f5c2bd;border-radius:6px;padding:6px 8px;margin-bottom:6px;color:#a52a1f"></div>
         <div class="nl-tmpl" style="font-size:10px;color:#888;margin-bottom:8px"></div>
         <div style="font-size:11px;background:#f3eefb;border:1px solid #e0d3f5;border-radius:6px;padding:6px 8px;margin-bottom:8px">
           <b>手順（API出品）</b>：①雛形を選ぶ（無ければ先に手動で1件作成→<b>💾保存</b>で登録）→ ②<b>🚀作成（非公開）</b>で下書き作成、確認後 <b>🚀作成＋公開</b>でライブに。画像は自動で先行アップロード。※<b>🚀作成＋公開</b>は実際にShopeeへ公開されます。下の「作成API」は手動発行時の通信記録（雛形づくり用）。
@@ -392,10 +486,10 @@
         <div class="nl-log" style="max-height:150px;overflow:auto;background:#fafafa;border:1px solid #eee;border-radius:6px;padding:6px;font-size:11px;line-height:1.5;font-family:monospace"></div>
       </div>`;
     document.body.appendChild(box);
-    logEl = box.querySelector('.nl-log'); capEl = box.querySelector('.nl-cap');
+    logEl = box.querySelector('.nl-log'); capEl = box.querySelector('.nl-cap'); madeEl = box.querySelector('.nl-made');
     box.querySelector('.nl-x').addEventListener('click', () => box.remove());
     box.querySelector('.nl-diag').addEventListener('click', () => diagnose());
-    const imgBtn = box.querySelector('.nl-img'); if (imgBtn && job) imgBtn.addEventListener('click', () => autoUploadJobImages(job));
+    const imgBtn = box.querySelector('.nl-img'); if (imgBtn && job) imgBtn.addEventListener('click', () => withShop(job, () => autoUploadJobImages(job)));
     const gasState = box.querySelector('.nl-gasstate'); const refreshGas = () => { if (gasState) gasState.textContent = getGasUrl() ? '設定済✅' : '未設定'; };
     refreshGas();
     box.querySelector('.nl-gas').addEventListener('click', () => { const cur = getGasUrl(); const u = prompt('画像取得GASのURL（…/exec）を貼り付け。空で解除:', cur); if (u == null) return; setGasUrl(u.trim()); refreshGas(); log(u.trim() ? '⚙️ GAS URL設定：' + u.trim().slice(0, 40) + '…' : '⚙️ GAS URL解除', '#1565c0'); });
@@ -435,7 +529,7 @@
       const tok = prompt('ポータルの「★画像テンプレ → 📋 userscriptへ登録」でコピーしたトークンを貼り付け:'); if (!tok) return;
       let raw = null; try { raw = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(tok.trim()))))); } catch (_) {}
       if (!raw || raw.k !== 'shopimg' || !Array.isArray(raw.images)) { alert('ショップ画像トークンではありません（k:shopimg でない）'); return; }
-      registerShopImages(raw.images);
+      withShop(job, () => registerShopImages(raw.images));
     });
     const shopClr = box.querySelector('.nl-shopclr'); if (shopClr) shopClr.addEventListener('click', () => { if (confirm('ショップ共通画像の登録を解除しますか？')) { setShopImgs([]); log('ショップ共通画像を解除', '#8a6d3b'); } });
     box.querySelector('.nl-tmplsave').addEventListener('click', () => {
@@ -450,7 +544,7 @@
     if (loadBtn) loadBtn.addEventListener('click', () => {
       const tok = (box.querySelector('.nl-paste').value || '').trim();
       let raw = null; try { raw = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(tok))))); } catch (_) {}
-      if (raw && raw.k === 'shopimg' && Array.isArray(raw.images)) { registerShopImages(raw.images); return; }
+      if (raw && raw.k === 'shopimg' && Array.isArray(raw.images)) { withShop(job, () => registerShopImages(raw.images)); return; }
       const j = (raw && raw.k === 'nl') ? raw : null;
       if (!j) { alert('読み込めませんでした（トークンが不正か、対応外）'); return; }
       box.remove(); panel(j);
