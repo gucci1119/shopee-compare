@@ -2544,7 +2544,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261227-044500';
+  const APP_BUILD = '20261228-173532';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -3917,17 +3917,19 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     try { if (u === settings.openapiUrl) localStorage.setItem('smdUfBlocked', JSON.stringify({ d: ufPtDay(), at: Date.now(), msg: String(msg || '').slice(0, 160) })); } catch (_) {}
   }
   /* 相方のURL（本体↔2台目）。どちらも同じソースなので、どちらでも同じ処理ができる。 */
-  function gasPeerUrl(u) {
+  /* ★2026-12-28 05（台帳のずれの元）：詰め直し削除（act）は、4台目・6台目へ投げ直さない（古い版のままで、途中の控えを知らない＝JAN の台帳がずれる） */
+  function gasPeerUrl(u, act) {
     const a = settings.openapiUrl || '', b = settings.boshuUrl || '', m = settings.openapiUrlMain || '', c = settings.boshuUrl2 || '', d = settings.boshuUrl3 || '', e5 = settings.boshuUrl4 || '', e6 = settings.boshuUrl5 || '';
-    const all = [a, b, m, c, d, e5, e6].filter(x => x && x !== u).filter(x => !ufUrlBlocked(x));   /* ★2026-09-23 3台目も送り先に。今日すでに枯れた先は飛ばす */
+    const all = [a, b, m, c, d, e5, e6].filter(x => x && x !== u && !(act === 'delete_variation_shift' && (x === d || x === e6))).filter(x => !ufUrlBlocked(x));   /* ★2026-09-23 3台目も送り先に。今日すでに枯れた先は飛ばす */
     return all[0] || '';
   }
   async function gasCall(params, timeoutMs) {
     let base = (params && params._url) || gasUrlFor(params && params.action, params);
+    const act = params && params.action, shiftDel = act === 'delete_variation_shift', NOQ = '接続枠が無いので削除していません（使えるGoogleアカウントの今日の枠が全部切れています）。枠は夕方（16〜17時ごろ）に戻ります。その後でもう一度押してください';   /* ★2026-12-28 05：詰め直し削除だけの扱い */
     if (params && params._url) { params = Object.assign({}, params); delete params._url; }   /* ★2026-09-25 写真集めの候補出しは、担当の台が巡回中（鍵待ち）なら相方の台で読む */
     if (!base) throw new Error('⚙️設定に「OpenAPI同期GAS URL」を入れてください');
     /* 今日すでに枯れている側は最初から避ける（1回むだに叩かない） */
-    if (ufUrlBlocked(base)) { const alt0 = gasPeerUrl(base); if (alt0 && !ufUrlBlocked(alt0)) base = alt0; }
+    if (ufUrlBlocked(base)) { const alt0 = gasPeerUrl(base, act); if (alt0 && !ufUrlBlocked(alt0)) base = alt0; else if (shiftDel) throw new Error(NOQ); }
     if (!gasUrlOk(base)) throw new Error('GAS の URL の形が違います（https://script.google.com/macros/s/…/exec だけ使えます）。⚙️設定を確かめてください');   /* ★2026-10-29 レビュー（脆弱性 2）：鍵（token・rk）を付けて送るので、GAS 以外の所へは送らない */
     const q = Object.assign({}, params, { callback: 'cb' }); delete q.__onHop;
     if (settings.writeToken && !q.token && !q.rk) q.rk = settings.writeToken;   /* ★2026-10-29 本人（事業本部経由）「鍵なしの口を塞いで」：GAS の読む口は全部鍵（rk）を付けて呼ぶ（前は7つだけ＝カテゴリ・属性・ブランド等は鍵なしで呼んでいた）。GAS 側で鍵を必須にする前に、こちらを先に出す */   /* ★2026-09-28 GAS の読み取りの口にも鍵（rk）を付ける。token にすると書き込み扱い（再試行なし）になるので別名 */
@@ -3972,8 +3974,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
               /* ★相方が生きていれば、そちらへ自動で投げ直す（本人の操作を止めない）。
                  書き込み系も投げ直してよい：枠切れ＝Shopeeには1回も届いていないので二重実行にならない。 */
               /* ★2026-09-23 Codex指摘：2台目も枯れていた時に3台目へ回さず終わっていた → 枯れていない相方がある限り順に試す（最大3つ） */
-              for (let hop = 0; hop < 3; hop++) {
-                const alt = gasPeerUrl(base);
+              const midDel = r => !!(shiftDel && r && r.mode);   /* 返事に mode がある＝途中まで動いた。別の台へ送り直さず、その返事のまま出す */
+              if (shiftDel && !midDel(lastRes)) lastErr = NOQ;
+              for (let hop = 0; hop < 3 && !midDel(lastRes); hop++) {
+                const alt = gasPeerUrl(base, act);
                 if (!alt || ufUrlBlocked(alt)) break;
                 try { toast('⛔ こちらの接続枠が尽きたので、もう1つのGoogleアカウントでやり直します', 4000); } catch (_) {}
                 try { if (typeof params.__onHop === 'function') params.__onHop(alt); } catch (_) {}
@@ -3983,14 +3987,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
                 /* ★2026-09-27 本人「いつ完了するのかわからない」「ずっとこの状態」＝やり直しの fetch に時間切れが無く、相方の台が混んでいると永遠に待っていた。
                    本体と同じ時間で打ち切る。書き込みは時間切れ＝「届いたか分からない」（二重に投げない・失敗とも言わない） */
                 const ac2 = new AbortController(); const tm2 = setTimeout(() => ac2.abort(), timeoutMs || 60000);
-                let r2, t2;
+                let r2, t2; if (shiftDel) lastErr = '__DISCONNECTED__もう1つのGoogleアカウントからの返事を読めませんでした。Shopeeで処理が済んでいる可能性があります';   /* 送った後は「していません」と言わない（はっきり断られた時だけ戻す） */
                 try { r2 = await fetch(u2, { credentials: 'omit', signal: ac2.signal }); t2 = await r2.text(); }
                 catch (e2) { lastErr = isWrite ? '__DISCONNECTED__もう1つのGoogleアカウントからの返事が時間内に来ませんでした。Shopeeで処理が済んでいる可能性があります' : ('もう1つのGoogleアカウントに繋がりません（' + String((e2 && e2.message) || e2) + '）'); break; }   /* この外側は catch(_) で握られるので throw でなく lastErr に入れて抜ける */
                 finally { clearTimeout(tm2); }
                 const m2 = /^\s*cb\(([\s\S]*)\)\s*;?\s*$/.exec(t2);
                 if (!m2) break;
                 const res2 = JSON.parse(m2[1]); if (res2 && res2.ok) { ufQuotaDraw(); return res2; }
-                if (res2 && /1\s*日に|for one day|接続枠が尽きている/i.test(String(res2.error || ''))) { ufMarkBlocked(alt, res2.error); continue; }
+                if (res2 && !midDel(res2) && /1\s*日に|for one day|接続枠が尽きている/i.test(String(res2.error || ''))) { ufMarkBlocked(alt, res2.error); if (shiftDel) { if (!/接続枠が尽きている/.test(String(res2.error || ''))) { lastErr = '__DISCONNECTED__途中で接続枠が尽きました。Shopee で一部が済んでいる可能性があります。出品一覧を読み直して確かめてから、必要ならもう一度押してください'; break; } lastErr = NOQ; } continue; }
                 if (res2) { lastErr = String(res2.error || lastErr); lastRes = res2; }   /* 相方の断り文句を本人に見せる（本体の枠切れ文のままにしない）。★2026-11-04 全体レビュー 新-6：相方の返事（moves 入り）を e.res に載せる＝付け替えが0件にならない */
                 break;
               }
@@ -4047,18 +4051,12 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         if (_shiftPollBusy.has(rid)) return; _shiftPollBusy.add(rid);
         let n = 0;
         try {
-          try { await ensureProductIds(); } catch (_) {}
-          if (!productIds || !kvOk.product_ids || _pidsLoading) return;
-          if (lstMeta === null || window._lstMetaLoading) { try { await Promise.race([lstLoadMeta(), new Promise(r0 => setTimeout(r0, 90000))]); } catch (_) {} }
-          if (!kvOk.listing_meta || lstMeta === null) return;
-          if (shiftApplied(rid)) return;
-          const rr = { moves: v.moves || [], gone: v.gone || [], llog: v.llog || null, revertOnFail: true };
-          const tS = Date.now(); n = pidRekeyAfterShift(params.item_id, rr);
-          const saved = n ? await (rr.savedP || pidSaveWait(tS, 70000)) : true;
-          if (!saved) { try { logAct('出品', '詰め直しの付け替え（後から）の保存が通らず', String(params.item_id), '当てた印は付けない＝次の読みでやり直す'); } catch (_) {} return; }
-          shiftMarkApplied(rid);
+          /* ★2026-12-27 05（台帳のずれの元）：返事が来た時と同じ控え（smdShiftTodo）に入れて、同じ道で当てる＝古い分が先・当てる行だけ読む・5分で終わらなければ10分ごとにやり直す */
+          n = (v.moves || []).length;
+          if (!shiftTodoGet().some(x => x.rid === rid) && !shiftTodoSet(shiftTodoGet().concat([{ rid, item_id: String(params.item_id), shop_id: String(params.shop_id || ''), moves: v.moves || [], gone: v.gone || [], llog: v.llog ? { n: Number(v.llog.n) || 0 } : null, at: Number(v.at) || Date.now(), poll: 1 }]))) return;
+          await shiftTodoRun();
         } finally { _shiftPollBusy.delete(rid);
-          if (sec === 300 && !shiftApplied(rid)) { try { toast('⚠ 明細の削除（中身を前へ詰めて、末尾だけ消す）の結果を後から読みましたが、JAN・在庫0固定を付け替えられませんでした（古い番号のまま）。出品一覧を開き直して確かめてください', 10000); } catch (_) {} try { logAct('出品', '詰め直しの付け替え（後から）ができなかった', String(params.item_id), '台帳を読めない・保存が通らない（5分の間に4回）'); } catch (_) {} } }
+          if (sec === 300 && !shiftApplied(rid)) { try { toast('⚠ 明細の削除（中身を前へ詰めて、末尾だけ消す）の結果を後から読みましたが、JAN・在庫0固定をまだ付け替えられていません（古い番号のまま）。この端末に控えたので、10分ごとに自動でやり直します', 10000); } catch (_) {} try { logAct('出品', '詰め直しの付け替え（後から）ができなかった', String(params.item_id), '台帳を読めない・保存が通らない（5分の間に4回）'); } catch (_) {} } }
         if (!shiftApplied(rid)) return;
         try { toast('🔁 返事が来なかった明細の削除（中身を前へ詰めて、末尾だけ消す）の結果を後から読み、JAN・在庫0固定を付け替えました（' + (v.moves || []).length + '件の移動）', 8000); } catch (_) {}
         try { logAct('出品', '詰め直しの付け替え（後から）', String(params.item_id), '移動 ' + (v.moves || []).length + '・消えた ' + (v.gone || []).length + '・JAN ' + n); } catch (_) {}
@@ -4072,39 +4070,69 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (navigator.locks && navigator.locks.request) { try { return await navigator.locks.request('smdShiftPendingApply', { ifAvailable: true }, async lk => { if (!lk) return; return shiftPendingApplyTick0(); }); } catch (_) { return; } }
     return shiftPendingApplyTick0();
   }
-  async function shiftPendingApplyTick0() {
+  /* ★2026-12-27 05（台帳のずれの元）：誰も当てない道が3つあった。
+       ①道具が番号（rid）を付けて呼ぶと、当てる条件（rid なしだけ）から外れた（12/3 の7カタログで実際に起きた）
+       ②ポータルで返事が来ず、5分以内にタブを閉じると、結果を読みに行く予約（setTimeout）ごと消えた
+       ③担当の PC が2日より長く閉じていると、直近2日の窓から落ちた
+     → ①は GAS が付ける番号（run）のある物から当てる（直しの前の物は、手で直した後かもしれないので当てない）。②は20分たっても当てた跡（台帳の sr:<商品番号>）が無い物を当てる。③は起動後の1回目だけ7日ぶん見る。
+     2回当てない守りは、台帳の保存と同じ1回の書き込みに入る跡（sr）で見る */
+  let _shiftWide = true;
+  const shiftTok = e => e.via === 'portal' && /^p/.test(String(e.rid || '')) ? String(e.rid) : 'h' + e.at;   /* ポータルから呼んだ物の rid は p で始まり必ず1回きり。道具の rid は使い回しがある（p で始まる物もあり得る）ので、結果の時刻で見分ける */
+  /* 当てる相手になる物か。直す前の GAS の物（run なし）は、今までどおり2日まで＝その後に手で直した分をもう一度動かさない */
+  const shiftLive = e => !!(e && Array.isArray(e.moves) && (e.moves.length || (e.gone || []).length) && (e.run || Date.now() - Number(e.at) <= 2 * 86400000)
+    && (e.src === 'pending' || (e.via !== 'portal' && (!e.rid || e.run)) || (e.via === 'portal' && /^p/.test(String(e.rid || '')))));
+  function shiftDue(hist, aats, mk) {   /* 今当てる物を古い順に。まだ20分たっていないポータルの分が間にあれば、順番が入れ替わらないようそこで止める */
+    const out = [];
+    const live = hist.filter(shiftLive).sort((a, b) => Number(a.at) - Number(b.at));
+    for (const e of live) {
+      if (e.appliedAt || aats[String(e.at)]) continue;
+      if (e.src !== 'pending' && e.via === 'portal' && !(Date.now() - Number(e.at) > 20 * 60000)) { if (mk && shiftDone(mk, shiftTok(e))) continue; out.held = live[live.length - 1] !== e; break; }   /* ★2026-12-27 05（台帳のずれの元）：まだ20分たっていないポータルの分で止まる。その後ろに別の分がある時（held）だけ、跡を読んで「もう当たっている」なら飛ばす */
+      out.push(e);
+    }
+    return out;
+  }
+  async function shiftPendingApplyTick0(only) {   /* only＝shift_result_<店>_<商品>：そのカタログだけを今見る（自分より古い分を先に当てる時。担当の PC でなくてもよい＝当て中の札と跡で2回当てない） */
     try {
-      if (!settings.sbSecret || demoOn() || (typeof pcIsOwner === 'function' && !pcIsOwner())) return;
-      const since = new Date(Date.now() - 2 * 86400000).toISOString();
-      const rows = await sbGet('app_kv', 'select=k,v&k=like.shift_result_*&updated_at=gte.' + encodeURIComponent(since));
-      const arows = await sbGet('app_kv', 'select=k,v&k=like.shift_applied_*&updated_at=gte.' + encodeURIComponent(new Date(Date.now() - 8 * 86400000).toISOString()));
+      if (!settings.sbSecret || demoOn() || (!only && typeof pcIsOwner === 'function' && !pcIsOwner())) return;
+      const wide = !only && _shiftWide, since = new Date(Date.now() - (wide ? 7 : 2) * 86400000).toISOString();
+      const rows = await sbGet('app_kv', only ? 'select=k,v&k=eq.' + encodeURIComponent(only) : 'select=k,v&k=like.shift_result_*&updated_at=gte.' + encodeURIComponent(since));
+      const arows = await sbGet('app_kv', only ? 'select=k,v&k=eq.' + encodeURIComponent(shiftAppliedKey(only)) : 'select=k,v&k=like.shift_applied_*&updated_at=gte.' + encodeURIComponent(new Date(Date.now() - 8 * 86400000).toISOString()));
       if (!Array.isArray(rows) || !Array.isArray(arows)) return;   /* 読めなければ当てない（当てた印が読めないまま当てると2回当てる） */
+      if (wide) _shiftWide = false;
       const amap = {}; arows.forEach(x => { if (x && x.k) amap[x.k] = x.v || {}; });
       /* 当てる物＝履歴（hist）の中で、まだ当てていない「後から効いた（pending）」か「ポータル以外から呼んだ（rid なし＝Mac の道具など）」の物。古い順に1つずつ。
          ポータルから呼んで返事が来た物（rid あり・direct）は呼んだ PC が当てている＝当てない。履歴の無い前の形（11/4 05:30 以前）は途中が失われているので当てない */
       for (const row of (rows || [])) {
         const v = row && row.v; if (!v || !Array.isArray(v.hist)) continue;
         const m = /^shift_result_\d+_(\d+)$/.exec(String(row.k || '')); if (!m) continue;
+        await shiftLock(m[1], async () => {   /* ★2026-12-27 05（台帳のずれの元）：同じタブの中で、同じカタログの付け替えを重ねない（1つの保存が決まってから次） */
         /* ★2026-11-04 全体レビュー 3回目：新3-1 pending はこの端末の「当てた rid」を見ない（GAS が後から1回だけ書く物）／新3-6 rid の無い物でも、ポータルから呼んだ印（via:portal）は呼んだ PC が当てている＝当てない／
            新3-4 当てた印は別の鍵（shift_applied_*）。前の形（hist の appliedAt）も当てた扱い */
         const av = amap[shiftAppliedKey(row.k)] || { ats: {} }, aats = av.ats || {};
-        const todo = v.hist.filter(e => e && !e.appliedAt && !aats[String(e.at)] && Array.isArray(e.moves) && (e.src === 'pending' || (!e.rid && e.via !== 'portal'))).sort((a, b) => Number(a.at) - Number(b.at));
-        if (!todo.length) continue;
+        let mk = null, todo = shiftDue(v.hist, aats);
+        if (todo.held) { mk = await shiftMarks(m[1]); if (!mk) { shiftNg(m[1], '台帳の跡を読めない'); return; } todo = shiftDue(v.hist, aats, mk); }
+        if (!todo.length) return;
         const myLock = PC.id + ':' + SMD_TAB_ID;   /* ★2026-11-15 05（全面改修・型F）：PC＋タブの番号 */
-        if (av.lock && av.lock.by !== myLock && Date.now() - Number(av.lock.at || 0) < 10 * 60000) continue;   /* 別の PC・別のタブが当て中 */
+        if (av.lock && av.lock.by !== myLock && Date.now() - Number(av.lock.at || 0) < 10 * 60000) return;   /* 別の PC・別のタブが当て中 */
+        /* ★2026-12-27 05（台帳のずれの元）：先に共有の台帳の跡だけ（数百バイト）を読む。全部もう当たっていれば、台帳（約4.5MB）を読まずに印だけ付ける */
+        if (!mk) mk = await shiftMarks(m[1]); if (!mk) { shiftNg(m[1], '台帳の跡を読めない'); return; }
+        if (todo.every(e => shiftDone(mk, shiftTok(e)))) { await shiftAppliedPut(row.k, x => { todo.forEach(e => { x.ats[String(e.at)] = { at: Date.now(), by: PC.id }; }); }); shiftNgClear(m[1]); return; }
         /* 新3-3：先に置くのは「当て中」だけ。台帳を読めていなければ当てない（次の10分でやり直す） */
         try { await ensureProductIds(); } catch (_) {}
-        if (!productIds || kvOk.product_ids === false || _pidsLoading) continue;
+        if (!productIds || kvOk.product_ids === false || _pidsLoading) { shiftNg(m[1], 'JAN の台帳を読めない'); return; }
         if (lstMeta === null || window._lstMetaLoading) { try { await Promise.race([lstLoadMeta(), new Promise(r0 => setTimeout(r0, 90000))]); } catch (_) {} }
-        if (!kvOk.listing_meta || lstMeta === null) continue;
+        if (!kvOk.listing_meta || lstMeta === null) { shiftNg(m[1], '在庫0固定の台帳を読めない'); return; }
         await shiftAppliedPut(row.k, x => { x.lock = { by: myLock, at: Date.now() }; });
-        let nAll = 0; let sq = 0; const rrs = []; for (const e of todo) { const rr = { moves: e.moves, gone: e.gone || [], revertOnFail: true, revertSeq: sq++ }; rrs.push(rr); nAll += pidRekeyAfterShift(m[1], rr) || 0; }
-        const saved = nAll ? (await Promise.all(rrs.map(x => x.savedP || Promise.resolve(true)))).every(Boolean) : true;   /* ★2026-11-15 05（全面改修・型F/G）：付け替えの側が「保存が通った／元に戻した」を決めるまで待つ（前は30秒で見切り、後から保存が通ると印なしで2回当たった） */   /* JAN の台帳を書いた時は、保存が通るまで待つ */
-        if (!saved) { try { logAct('出品', '詰め直しの付け替え（後から）の保存が通らず', m[1], '当てた印は付けない＝10分後にやり直す'); } catch (_) {} continue; }
+        if (!(await shiftPull(m[1], todo)) || !shiftLedgerOk()) { shiftNg(m[1], _shiftWhy || '台帳を読めない'); return; }   /* ★2026-12-27 05（台帳のずれの元）：当てる明細の行だけを今の共有の台帳から読み、手元に重ねてから当てる */
+        let nAll = 0; let sq = 0; const rrs = []; for (const e of todo) { const rr = { tok: shiftTok(e), moves: e.moves, gone: e.gone || [], revertOnFail: true, revertSeq: sq++ }; rrs.push(rr); nAll += pidRekeyAfterShift(m[1], rr) || 0; }
+        const saved = (await Promise.all(rrs.map(x => x.savedP || Promise.resolve(false)))).every(Boolean);   /* ★2026-11-15 05（全面改修・型F/G）：付け替えの側が「保存が通った／元に戻した」を決めるまで待つ（前は30秒で見切り、後から保存が通ると印なしで2回当たった） */   /* JAN の台帳を書いた時は、保存が通るまで待つ */
+        if (!saved) { shiftNg(m[1], '台帳の保存が通らない'); try { logAct('出品', '詰め直しの付け替え（後から）の保存が通らず', m[1], '当てた印は付けない＝10分後にやり直す'); } catch (_) {} return; }
         await shiftAppliedPut(row.k, x => { const nowA = Date.now(); todo.forEach(e => { x.ats[String(e.at)] = { at: nowA, by: PC.id }; }); delete x.lock; });
-        todo.forEach(e => { if (e.rid) shiftMarkApplied(e.rid); });
+        todo.forEach(e => { if (e.rid) shiftMarkApplied(e.rid); }); shiftNgClear(m[1]);
+        if (!nAll && rrs.every(x => x.skipPid)) return;   /* ★2026-12-27 05（台帳のずれの元）：もう当たっていた（呼んだ PC が当てた）＝印だけ付けて黙って次へ */
         try { logAct('出品', '詰め直しの付け替え（後から・ポータル以外）', m[1], todo.length + '回分・JAN ' + nAll); } catch (_) {}
         try { toast('🔁 ポータルの外・後から効いた明細の削除（中身を前へ詰めて、末尾だけ消す）の付け替えを当てました（' + m[1] + '・' + todo.length + '回分）', 6000); } catch (_) {}
+        });
       }
     } catch (e) { console.warn('[詰め直しの後から効いた分] 読めませんでした', e && e.message); }
   }
@@ -4118,6 +4146,127 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   function shiftTodoPut(rid, o) { return shiftTodoSet(shiftTodoGet().map(x => x.rid === rid ? Object.assign(x, o) : x)); }
   function shiftTodoDrop(rid) { return shiftTodoSet(shiftTodoGet().filter(x => x.rid !== rid)); }
   const shiftLedgerOk = () => !!(settings.sbSecret && productIds && kvOk.product_ids && !_pidsLoading && lstMeta !== null && kvOk.listing_meta && !window._lstMetaLoading);
+  /* ★2026-12-27 05（台帳のずれの元）：手元の台帳を読んだ後に、別の PC・別のタブが同じカタログを付け替えていると、古い並びの上でもう1回詰めて1つずれる。
+     → 当てる前に、①共有の台帳の跡だけを読む（product_ids の sr:<商品番号>＝当てた JAN・そのうち在庫0固定が無かった物 n0、listing_meta の k0r＝当てた在庫0固定。数百バイト）
+       ②当てる物がある時は、その明細の行だけを今の共有の台帳から読み、手元に重ねてから詰める（全文約4.5MB の読み直しはしない） */
+  const shiftQ = k => encodeURIComponent('"' + k + '"');
+  async function shiftMarks(itemId) {   /* 読めなければ null＝当てずに次の回へ */
+    if (typeof sbGet !== 'function') return null;
+    const id = String(itemId); let a;
+    try { a = await sbGet('app_kv', 'select=k,sr:v->items->' + shiftQ('sr:' + id) + ',k0r:v->items->' + shiftQ(id) + '->k0r&k=in.(product_ids,listing_meta)'); } catch (_) { return null; }
+    if (!Array.isArray(a) || !a.some(x => x && x.k === 'product_ids')) return null;
+    const p = (a.find(x => x && x.k === 'product_ids') || {}).sr || {}, m = (a.find(x => x && x.k === 'listing_meta') || {}).k0r || {};
+    return { sr: p.sr || {}, n0: p.n0 || {}, k0r: m };
+  }
+  const shiftDone = (m, tok) => !!(m && m.sr[tok] && (m.n0[tok] || m.k0r[tok]));   /* JAN も在庫0固定も終わっている */
+  /* ★2026-12-27 05（台帳のずれの元）：行だけの読みの道。
+       PostgREST の「v->items->"鍵"」は1鍵ごとに台帳の全体（約18.7MB）を開く＝実測 1鍵0.2秒・5鍵0.4秒・20鍵1.1秒・40鍵は8秒で時間切れ（57014）。
+       → 台帳を1回だけ開いて要る行をまとめて返す、読むだけの DB 関数 pid_read_rows を使う。関数がまだ無い時（404）・権限が無い時（401・403）だけ5鍵ずつに落とす。
+         時間切れ・そのほかの失敗では5鍵に落とさない（混んでいる DB をもっと混ませない）＝失敗に数えて次の回へ */
+  let _shiftNoFn = 0, _shiftWhy = '';
+  const shiftIn = (p, ms) => { let tm; return Promise.race([p, new Promise((_, z) => { tm = setTimeout(() => z(new Error('時間切れ（' + Math.round(ms / 1000) + '秒）')), ms); })]).finally(() => clearTimeout(tm)); };
+  async function shiftRows(id, mids) {   /* 返り値 { row:{台帳の鍵:値}, meta }。読んでいる途中に台帳が書き換わり続けたら null。読めなければ例外 */
+    const K = x => 'id:' + id + '#' + x, SR = 'sr:' + id;
+    if (typeof sbRpc === 'function' && Date.now() - _shiftNoFn > 30 * 60000) {
+      try {
+        const row = {}; let at = null, meta, same = true;
+        for (let i = 0; i < mids.length && same; i += 200) {
+          const ks = mids.slice(i, i + 200), r = await shiftIn(sbRpc('pid_read_rows', { p_item: id, p_mids: ks }, { writeKey: true }), 25000);
+          if (!r || typeof r !== 'object' || !r.at || !r.rows || Number(r.n) !== ks.length) throw new Error('返事の形が違う');
+          if (at !== null && at !== r.at) { same = false; break; } at = r.at;
+          ks.forEach(x => { row[K(x)] = r.rows[x]; }); row[SR] = r.sr; meta = r.meta;
+        }
+        return same ? { row, meta } : null;
+      } catch (e) { if (!/HTTP (?:404|401|403)\b/.test(String((e && e.message) || ''))) throw e; _shiftNoFn = Date.now(); }
+    }
+    const keys = mids.map(K).concat(SR); let row = null;
+    for (let n = 0; n < 2 && !row; n++) {   /* 読んでいる途中に台帳が書き換わったら、もう1回だけ読む */
+      const o = {}; let at = null, same = true;
+      for (let i = 0; i < keys.length && same; i += 5) {
+        const ks = keys.slice(i, i + 5), a = await shiftIn(sbGet('app_kv', 'select=updated_at,' + ks.map((k, j) => 'a' + j + ':v->items->' + shiftQ(k)).join(',') + '&k=eq.product_ids'), 25000);
+        if (!Array.isArray(a) || !a[0] || !a[0].updated_at) throw new Error('返事の形が違う');
+        if (at !== null && at !== a[0].updated_at) { same = false; break; } at = a[0].updated_at;
+        ks.forEach((k, j) => { o[k] = a[0]['a' + j]; });
+      }
+      if (same) row = o;
+    }
+    if (!row) return null;
+    const b = await shiftIn(sbGet('app_kv', 'select=m:v->items->' + shiftQ(id) + '&k=eq.listing_meta'), 25000); if (!Array.isArray(b)) throw new Error('返事の形が違う');
+    return { row, meta: b[0] && b[0].m };
+  }
+  async function shiftPull(itemId, evs) {   /* evs＝これから当てる物（moves・gone）。返り値 false＝確かめられない（当てずに次の回へ・理由は _shiftWhy） */
+    _shiftWhy = '手元の台帳をまだ読めていない';
+    if (!productIds || !kvOk.product_ids || lstMeta === null || !kvOk.listing_meta || window._lstMetaLoading) return false;
+    const id = String(itemId), mids = [...new Set([].concat(...evs.map(e => [].concat(...(e.moves || []), e.gone || []))).map(String))];
+    const keys = mids.map(x => 'id:' + id + '#' + x).concat('sr:' + id), dirty = (k, cur, ks) => { const c = kvChangedKeys(k, cur); return !c || ks.some(x => c.has(x)); };
+    if (!mids.length) { _shiftWhy = '動いた明細が無い'; return false; }
+    try {
+      _shiftWhy = '手元の書きかけを保存できない';
+      /* 同じ行に、まだ保存していない手元の書きかけがある時だけ、先に保存する（書きかけを消さない）。ほかの行の書きかけは手元に残ったまま、付け替えと一緒に保存される */
+      if (dirty('product_ids', productIds, keys) && (!(await saveProductIds()) || dirty('product_ids', productIds, keys))) return false;
+      if (dirty('listing_meta', lstMeta, [id]) && (!(await saveListingMeta()) || dirty('listing_meta', lstMeta, [id]))) return false;
+      const got = await shiftRows(id, mids); if (!got) { _shiftWhy = '読んでいる途中に台帳が書き換わり続けた'; return false; }
+      const row = got.row, meta = got.meta; _shiftWhy = '読んでいる間に手元の台帳が変わった';
+      if (!shiftLedgerOk() || dirty('product_ids', productIds, keys) || dirty('listing_meta', lstMeta, [id])) return false;   /* 待っている間に手元が変わった */
+      const put = (key, cur, k, v) => { const s = kvBase()[key].sig; if (v == null) { delete cur[k]; delete s[k]; } else { cur[k] = v; s[k] = JSON.stringify(v); } };
+      keys.forEach(k => put('product_ids', productIds, k, row[k])); put('listing_meta', lstMeta, id, meta);
+      try { _pidDupCache = null; } catch (_) {}
+      _shiftWhy = ''; return true;
+    } catch (e) { _shiftWhy = '台帳の行を読めない（' + String((e && e.message) || e).slice(0, 80) + '）'; return false; }
+  }
+  /* ★2026-12-27 05（台帳のずれの元）：できなかった回の数え（この端末）。続けて2回だめなら画面に出し、直るまで 🔔自動検知 の「⚠」に残す。1回でも当たれば消す */
+  const SHIFT_NG_K = 'smdShiftNg'; let _shiftNgMem = {};
+  function shiftNgGet() { try { const m = JSON.parse(localStorage.getItem(SHIFT_NG_K) || 'null'); return m && typeof m === 'object' ? m : _shiftNgMem; } catch (_) { return _shiftNgMem; } }
+  function shiftNgSet(m) { _shiftNgMem = m; try { localStorage.setItem(SHIFT_NG_K, JSON.stringify(m)); } catch (_) {} }
+  function shiftNg(itemId, why, giveUp) {
+    const m = shiftNgGet(), id = String(itemId), now = Date.now(), x = m[id] || { n: 0, at: 0, from: now };
+    Object.keys(m).forEach(k => { if (now - Number((m[k] || {}).at || 0) > 30 * 86400000) delete m[k]; });
+    if (!giveUp && now - Number(x.at || 0) < 45000) { x.why = why; m[id] = x; shiftNgSet(m); return; }   /* 同じ回の中の2つ目は数えない */
+    m[id] = { n: Number(x.n || 0) + 1, at: now, from: x.from || now, why, up: giveUp ? 1 : x.up }; shiftNgSet(m);
+    if (m[id].n !== 2 || giveUp) return;
+    try { toast('⚠ 明細を消した後の JAN・在庫0固定の付け替えが、続けて2回できていません（商品番号 ' + id + '・' + why + '）。10分ごとに自動でやり直します。🔔自動検知にも出しています', 12000); } catch (_) {}
+    try { logAct('出品', '詰め直しの付け替えが続けて2回できない', id, why); } catch (_) {}
+  }
+  function shiftNgClear(itemId) { const m = shiftNgGet(); if (m[String(itemId)]) { delete m[String(itemId)]; shiftNgSet(m); } }
+  /* 🔔自動検知の「⚠」に出す分：続けて2回だめだった物・7日であきらめた物・20分より長くこの端末に控えたままの物 */
+  function shiftWarnList() {
+    const m = shiftNgGet(), now = Date.now(), o = {};
+    Object.keys(m).forEach(id => { const x = m[id] || {}; if ((Number(x.n) >= 2 || x.up) && now - Number(x.at || 0) < 30 * 86400000) o[id] = { item: id, why: String(x.why || ''), from: Number(x.from || x.at || 0), n: Number(x.n) || 0, up: !!x.up }; });
+    shiftTodoGet().forEach(t => { const id = String(t.item_id); if (!o[id] && now - Number(t.at) > 20 * 60000) o[id] = { item: id, why: (m[id] || {}).why || '同じカタログの前の分を待っている', from: Number(t.at), n: 0, up: false }; });
+    return Object.keys(o).map(k => o[k]).sort((a, b) => a.from - b.from);
+  }
+  /* ★2026-12-27 05（台帳のずれの元）：同じタブの中で、同じカタログの付け替えを1つずつにする。前の分が返らない時も3分で次へ進む */
+  const _shiftQue = {};
+  function shiftLock(itemId, fn) {
+    const id = String(itemId), pre = _shiftQue[id]; let tm;
+    const p = (pre ? Promise.race([pre, new Promise(z => { tm = setTimeout(z, 180000); })]).then(() => clearTimeout(tm)) : Promise.resolve()).then(fn), q = p.catch(() => {});
+    _shiftQue[id] = q; q.then(() => { if (_shiftQue[id] === q) delete _shiftQue[id]; }); return p;
+  }
+  /* ★2026-12-27 05（台帳のずれの元）：同じカタログを続けて消すと、返事の来た新しい方だけを先に当て、道具・別の PC が先に消した分を後から当てていた＝並びが逆になり、
+       別の明細に JAN が付いて在庫0固定も消えた。→ 当てる前に結果の控え（shift_result_<店>_<商品>）を読み、自分より古い・まだ当たっていない物があれば、先にそちらを当てる。
+       返り値：[]＝自分の番／[…]＝先に当てる物がある／'wait'＝別の所が当て中／null＝読めない */
+  const shiftResKey = t => { const sh = parseInt(t.shop_id, 10); return sh ? 'shift_result_' + sh + '_' + String(t.item_id).replace(/\D/g, '') : ''; };
+  async function shiftOlder(t) {
+    const k = shiftResKey(t); if (!k) return []; let a;
+    try { a = await sbGet('app_kv', 'select=k,v&k=in.(' + k + ',' + shiftAppliedKey(k) + ')'); } catch (_) { return null; }
+    if (!Array.isArray(a)) return null;
+    const v = (a.find(x => x && x.k === k) || {}).v, av = (a.find(x => x && x.k === shiftAppliedKey(k)) || {}).v || {}, hist = v && Array.isArray(v.hist) ? v.hist : [], ats = av.ats || {}, rid = String(t.rid);
+    if (av.lock && av.lock.by !== PC.id + ':' + SMD_TAB_ID && Date.now() - Number(av.lock.at || 0) < 10 * 60000) return 'wait';
+    const own = hist.filter(e => e && e.via === 'portal' && String(e.rid || '') === rid).map(e => Number(e.at)), at = own.length ? Math.min(...own) : Number(t.at);
+    const q = hist.filter(e => shiftLive(e) && !e.appliedAt && !ats[String(e.at)] && Number(e.at) < at && shiftTok(e) !== rid); if (!q.length) return [];
+    const mk = await shiftMarks(t.item_id); if (!mk) return null;
+    return q.filter(e => !shiftDone(mk, shiftTok(e)));
+  }
+  async function shiftTurn(t) {   /* 自分の番か。古い分が残っていれば、先にそれを当ててからもう1回だけ見る */
+    for (let i = 0; i < 2; i++) {
+      const o = await shiftOlder(t); if (o === null) { shiftNg(t.item_id, '削除の結果の控えを読めない'); return false; }
+      if (Array.isArray(o) && !o.length) return true;
+      if (i || o === 'wait') return false;
+      await shiftPendingApplyTick0(shiftResKey(t));
+    }
+    return false;
+  }
+  const shiftFree = t => shiftTodoGet().some(x => x.rid === t.rid && !(Date.now() - Number(x.busyAt || 0) < 5 * 60000));   /* まだ控えにあり、ほかのタブが当てている途中でもない */
   /* 次に当てられる1件：同じカタログにもっと古い控えがある物・当てている途中（5分以内）の物は飛ばす */
   function shiftTodoNext(skip) { const seen = new Set(); for (const t of shiftTodoGet().sort((a, b) => a.at - b.at)) { const id = String(t.item_id); if (seen.has(id)) continue; seen.add(id); if (skip && skip.has(t.rid)) continue; if (Date.now() - Number(t.busyAt || 0) < 5 * 60000) continue; return t; } return null; }
   function shiftTodoNow(t) {   /* 動く明細の今の値（JAN など・在庫0固定） */
@@ -4131,10 +4280,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const ks = Object.keys(w); return ks.some(x => w[x] !== b[x]) && ks.every(x => now[part][x] === w[x]);
   }
   function shiftTodoApply(t) {   /* 台帳を読めている時だけ呼ぶ。手元はすぐ変わる。返り値＝保存が通ったか */
-    const now = shiftTodoNow(t), rr = { moves: t.moves, gone: t.gone || [], llog: t.llog || null, revertOnFail: true, skipPid: shiftTodoAlready(t, now, 'pid', '|||'), skipMeta: shiftTodoAlready(t, now, 'k', '') };
+    const now = shiftTodoNow(t), rr = { tok: String(t.rid), moves: t.moves, gone: t.gone || [], llog: t.llog || null, revertOnFail: true, skipPid: shiftTodoAlready(t, now, 'pid', '|||'), skipMeta: shiftTodoAlready(t, now, 'k', '') };
     shiftTodoPut(t.rid, { busyAt: Date.now(), pre: { pid: rr.skipPid ? t.pre.pid : now.pid, k: rr.skipMeta ? t.pre.k : now.k } });
     let p; try { pidRekeyAfterShift(t.item_id, rr); p = (rr.skipPid && !rr.__metaP) ? Promise.resolve(true) : (rr.savedP || Promise.resolve(false)); } catch (e) { p = Promise.resolve(false); }
-    return p.then(ok => { if (ok) { shiftMarkApplied(t.rid); shiftTodoDrop(t.rid); } else { shiftTodoPut(t.rid, { busyAt: 0, ng: (Number(t.ng) || 0) + 1 }); try { logAct('出品', '詰め直しの付け替えの保存が通らず', String(t.item_id), 'この端末に控えたまま＝10分後にやり直す'); } catch (_) {} } return ok; });
+    return p.then(ok => { if (ok) { shiftMarkApplied(t.rid); shiftTodoDrop(t.rid); shiftNgClear(t.item_id); } else { shiftNg(t.item_id, '台帳の保存が通らない'); shiftTodoPut(t.rid, { busyAt: 0, ng: (Number(t.ng) || 0) + 1 }); try { logAct('出品', '詰め直しの付け替えの保存が通らず', String(t.item_id), 'この端末に控えたまま＝10分後にやり直す'); } catch (_) {} } return ok; });
   }
   let _shiftTodoBusy = false;
   async function shiftTodoRun() {
@@ -4142,31 +4291,57 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     _shiftTodoBusy = true;
     const body = async () => {
       const old = shiftTodoGet().filter(t => Date.now() - t.at > 7 * 86400000);
-      old.forEach(t => { shiftTodoDrop(t.rid); try { toast('⚠ 明細の削除（中身を前へ詰めて、末尾だけ消す）の付け替えが7日できませんでした（商品番号 ' + t.item_id + '）。JAN・在庫0固定を出品一覧で確かめてください', 10000); } catch (_) {} try { logAct('出品', '詰め直しの付け替えをあきらめた（7日）', String(t.item_id), JSON.stringify({ moves: t.moves, gone: t.gone }).slice(0, 400)); } catch (_) {} });
+      old.forEach(t => { shiftTodoDrop(t.rid); shiftNg(t.item_id, '7日できなかったので、やり直しを止めた', true); try { toast('⚠ 明細の削除（中身を前へ詰めて、末尾だけ消す）の付け替えが7日できませんでした（商品番号 ' + t.item_id + '）。JAN・在庫0固定を出品一覧で確かめてください', 10000); } catch (_) {} try { logAct('出品', '詰め直しの付け替えをあきらめた（7日）', String(t.item_id), JSON.stringify({ moves: t.moves, gone: t.gone }).slice(0, 400)); } catch (_) {} });
       const skip = new Set(); let t;
       while ((t = shiftTodoNext(skip))) {
+        const mk = await shiftMarks(t.item_id); if (mk && shiftDone(mk, String(t.rid))) { shiftMarkApplied(t.rid); shiftTodoDrop(t.rid); skip.add(t.rid); shiftNgClear(t.item_id); continue; }   /* ★2026-12-27 05（台帳のずれの元）：もう当たっている＝台帳を読まずに控えだけ消す */
+        if (!mk) { skip.add(t.rid); shiftNg(t.item_id, '台帳の跡を読めない'); continue; }
         if (!shiftLedgerOk()) {
           try { await ensureProductIds(); } catch (_) {}
           if (!kvOk.listing_meta || lstMeta === null || window._lstMetaLoading) { try { await Promise.race([lstLoadMeta(), new Promise(z => setTimeout(z, 90000))]); } catch (_) {} }
-          if (!shiftLedgerOk()) return;   /* 読めない＝控えたまま。次の回に */
+          if (!shiftLedgerOk()) { shiftNg(t.item_id, '台帳を読めない'); return; }   /* 読めない＝控えたまま。次の回に */
           continue;   /* 待っている間に別のタブが当てたかもしれない＝選び直す */
         }
         skip.add(t.rid); const n = t.moves.length;
-        if (await shiftTodoApply(t)) { try { toast('🔁 控えておいた明細の番号の付け替え（JAN・在庫0固定）を当てました（商品番号 ' + t.item_id + '・' + n + '件の移動）', 6000); } catch (_) {} }
+        if (!(await shiftTurn(t))) continue;   /* ★2026-12-27 05（台帳のずれの元）：同じカタログの古い分が先 */
+        const ok = await shiftLock(t.item_id, async () => {
+          if (!shiftFree(t)) return false;   /* 待っている間に別の所が当てた */
+          if (!(await shiftPull(t.item_id, [t]))) { shiftNg(t.item_id, _shiftWhy); return false; }   /* ★2026-12-27 05（台帳のずれの元）：当てる明細の行だけを今の共有の台帳から読んで重ねる */
+          return shiftFree(t) && shiftLedgerOk() ? shiftTodoApply(t) : false;
+        });
+        if (ok && !t.poll) { try { toast('🔁 控えておいた明細の番号の付け替え（JAN・在庫0固定）を当てました（商品番号 ' + t.item_id + '・' + n + '件の移動）', 6000); } catch (_) {} }
       }
     };
     try { if (navigator.locks && navigator.locks.request) await navigator.locks.request('smdShiftTodo', { ifAvailable: true }, lk => lk ? body() : null); else await body(); }
     catch (e) { console.warn('[詰め直しの付け替え] できませんでした', e && e.message); }
     finally { _shiftTodoBusy = false; }
   }
-  function shiftTodoTake(params, r) {   /* 返事が来た時 */
+  async function shiftTodoTake(params, r) {   /* 返事が来た時（★2026-12-27 05（台帳のずれの元）：控えた後に、手元の台帳が古くないかを見てから当てる） */
     if (r.__taken) return; r.__taken = true;
     const t = { rid: params.rid, item_id: String(params.item_id), shop_id: String(params.shop_id || ''), moves: r.moves, gone: r.gone || [], llog: r.llog ? { n: Number(r.llog.n) || 0 } : null, at: Date.now() };
-    if (!shiftTodoSet(shiftTodoGet().concat([t]))) { shiftMarkApplied(params.rid); pidRekeyAfterShift(params.item_id, r); return; }   /* 控えられない端末は今までどおり */
-    const mine = shiftLedgerOk() && shiftTodoGet().filter(x => String(x.item_id) === t.item_id).length === 1;   /* 同じカタログの前の分がまだなら、終わってから順に */
-    if (mine) { shiftTodoApply(t).then(ok => { if (ok) shiftTodoRun(); }); return; }
+    const kept = shiftTodoSet(shiftTodoGet().concat([t]));
+    /* ★2026-12-27 05（台帳のずれの元）：手元が変わったら画面へ返す（保存は裏で続ける）。読む道が詰まっていても、削除の画面を40秒より長く待たせない */
+    await new Promise(z => { setTimeout(z, 40000); shiftTakeGo(t, r, kept, z).catch(e => { console.warn('[詰め直しの付け替え] できませんでした', e && e.message); }).then(z); });
+  }
+  async function shiftTakeGo(t, r, kept, back) {
+    if (!kept) { try { await ensureProductIds(); if (lstMeta === null || window._lstMetaLoading) await lstLoadMeta(); } catch (_) {} }   /* 控えられない端末は、その場で当てる。確かめられなければ当てない＝20分後の見回りが当てる */
+    let tried = false;
+    if (shiftLedgerOk() && await shiftTurn(t)) {
+      let ok = false;
+      await shiftLock(t.item_id, async () => {
+        if (kept && (!shiftFree(t) || shiftTodoGet().filter(x => String(x.item_id) === t.item_id).length !== 1)) return;   /* 待っている間に見回りが当てた・同じカタログの前の分がまだ */
+        tried = true; if (!(await shiftPull(t.item_id, [t]))) { shiftNg(t.item_id, _shiftWhy); return; }
+        if (!shiftLedgerOk() || (kept && !shiftFree(t))) return;
+        if (kept) { const p = shiftTodoApply(t); back(); ok = await p; return; }
+        r.tok = String(t.rid); r.revertOnFail = true; pidRekeyAfterShift(t.item_id, r); back(); if (r.savedP && await r.savedP) { shiftMarkApplied(t.rid); shiftNgClear(t.item_id); } else shiftNg(t.item_id, '台帳の保存が通らない');
+      });
+      if (!kept) return;
+      if (ok) { shiftTodoRun(); return; }
+    }
+    if (!kept || !shiftTodoGet().some(x => x.rid === t.rid)) return;
     if (!shiftLedgerOk()) { try { toast('⏳ 明細の番号が入れ替わりました。JAN・在庫0固定の付け替えは、台帳を読めたら自動で当てます（この端末に控えました）', 6000); } catch (_) {} }
-    shiftTodoRun();
+    if (!tried) shiftTodoRun();   /* 読めなかった・保存が通らなかった時は、すぐに打ち直さず1分後にもう1回（その後は10分ごと） */
+    setTimeout(shiftTodoRun, 60000);
   }
   setTimeout(() => { shiftTodoRun(); setInterval(shiftTodoRun, 10 * 60000); }, 60000);
   /* ★2026-11-04 事業本部の決め：Mac の道具で詰め直し削除した分（10/24〜11/4）は、JAN 台帳（product_ids）と在庫0固定（keep0m）が古い番号に残った。
@@ -4348,13 +4523,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   };
   async function gasCallShift(params, timeoutMs) {
     let r = null; const t0 = Date.now();
-    if (!params.rid) params.rid = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);   /* ★2026-11-04 新2-2：どの削除の結果かの番号（GAS が結果の控えに残す） */
+    if (!params.rid) params.rid = 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);   /* ★2026-11-04 新2-2：どの削除の結果かの番号（GAS が結果の控えに残す） */
     /* ★2026-11-04 全体レビュー 3回目 新3-1：返事に moves が入っている時だけ rid を「当てた」にする。tv_noeffect（moves の無い ok:false）の後に並べ替えが効くと、
        GAS が同じ rid で pending を書く＝それを担当の PC が当てられるように */
     const hasMv = x => !!(x && Array.isArray(x.moves) && (x.moves.length || (x.gone || []).length));
     try { r = await gasCall(Object.assign({ via: 'portal' }, params), timeoutMs); }   /* 新3-6：ポータルから呼んだ印（GAS が hist に残す） */
-    catch (e) { if (e && e.res) { if (hasMv(e.res)) { try { shiftTodoTake(params, e.res); } catch (_) {} } } else if (/__DISCONNECTED__/.test(String((e && e.message) || ''))) { try { shiftResultPoll(params, t0); } catch (_) {} } throw e; }
-    if (hasMv(r)) { try { shiftTodoTake(params, r); } catch (_) {} }   /* ★2026-12-26 バグ高5：印は、保存が通ってから付ける */
+    catch (e) { if (e && e.res) { if (hasMv(e.res)) { try { await shiftTodoTake(params, e.res); } catch (_) {} } } else if (/__DISCONNECTED__/.test(String((e && e.message) || ''))) { try { shiftResultPoll(params, t0); } catch (_) {} } throw e; }
+    if (hasMv(r)) { try { await shiftTodoTake(params, r); } catch (_) {} }   /* ★2026-12-26 バグ高5：印は、保存が通ってから付ける */
     return r;
   }
 
@@ -4576,7 +4751,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
      GAS の断り（ok:false）は gasCall が例外にするので、「途中」の断りは catch で拾って詰め直しでやり直す（前は dr.ok を見ていて一度も走っていなかった）。
      返事は {ok, error} の形で返す（例外にしない＝呼ぶ側が「外せなかった＝二重に売れる」と必ず出せるように） */
   async function paDelSrc(sid, e) {
-    const base = { token: settings.writeToken, shop_id: sid, item_id: e.item_id, mids: String(e.model_id), vnames: String(e.vari || '') };
+    const base = { token: settings.writeToken, shop_id: sid, item_id: e.item_id, mids: String(e.model_id), vnames: String(e.vari || ''), again: 1 };   /* ★2026-12-27 05（台帳のずれの元）：again＝🤖に「この国には出さない」と控えさせない */
     if (!String(e.vari || '').trim()) return { ok: false, error: '明細名が無いので外していません（番号だけでは外さない）' };   /* ★11/12 3回目 低10 */
     const shift = async () => { try { return await gasCallShift(Object.assign({ action: 'delete_variation_shift' }, base), 300000); } catch (err) { const em = String((err && err.message) || err); if (/__DISCONNECTED__|通信が切れ/.test(em)) return { ok: false, unknown: true, error: '外せたか分かりません（通信が途中で切れました）。出品一覧で元のカタログを確かめてください' }; const a = await varDelRecover(e.cc, e.item_id, sid, err); if (a && a.done) { try { toast('⚠ ' + a.msg, 10000); } catch (_) {} return { ok: true, warn: a.msg }; } return { ok: false, error: em }; } };   /* ★3回目 中3 */   /* ★2026-12-27：消えているのに「外せなかった」と言わない */
     let tail = false;
@@ -13467,6 +13642,18 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
      → APP_BUILD を比較し、読み取った版は同じ応答の ETag に紐付ける。手動更新では保存済みの版を使わない。 */
   function appBuildRe() { return new RegExp('const APP_' + "BUILD = '([0-9A-Za-z_.-]{4,40})'"); }
   function appBuildNewer(remote, mine) { remote = String(remote || ''); mine = String(mine || ''); if (!remote || remote === mine) return false; const f = /^\d{8}-\d{4}(\d{2})?$/;   /* ★11/17 中7：印は秒まで（前の分までの印とも比べられる＝文字の並びで新しい方が大きい） */ return (f.test(remote) && f.test(mine)) ? remote > mine : true; }
+  /* 版だけの小さいファイル version.json（公開の時に GitHub Actions が index.html の印から作る）。
+     使うのは、index.html と同じ回に公開された物（日時の差が30秒以内）で、この窓の版より古くない時だけ。無い・古い・読めない時は '' ＝今までどおり index.html を読む */
+  async function appBuildSmall_(head, options) {
+    try {
+      const r = await fetch(location.pathname.replace(/[^/]*$/, '') + 'version.json?bv=' + Date.now(), options);
+      if (!r.ok) return '';
+      const build = String((await r.json())?.build || '');
+      if (!/^\d{8}-\d{4}(\d{2})?$/.test(build) || appBuildNewer(APP_BUILD, build)) return '';
+      const gap = Math.abs(Date.parse(head.headers.get('last-modified') || '') - Date.parse(r.headers.get('last-modified') || ''));
+      return gap <= 30000 ? build : '';
+    } catch (_) { return ''; }
+  }
   async function appRemoteBuild(maxMs, fresh = false) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), maxMs || 12000);
@@ -13485,6 +13672,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             localStorage.setItem('smdAppBuildGetAt', String(Date.now()));
           }
         } catch (_) {}
+        if (etag) {
+          const small = await appBuildSmall_(head, options);
+          if (small) { try { localStorage.setItem(cacheKey, JSON.stringify({ etag, build: small })); } catch (_) {} return small; }
+        }
       }
       const response = await fetch(location.pathname + '?bv=' + Date.now(), options);
       if (!response.ok) return '';
@@ -14895,7 +15086,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         }
         /* ★2026-11-13 spec 23.21：③の Shopee 分（&shop3）の結果。新しい名前 shop3Input・se3（s3・min・below・lossJpy・skipped）。③の案（plans['3']）はもう shop3 で作ってある */
         /* ★2026-11-17 全体レビュー中9：&splitSale と &shop2 を両方渡した時も、VN の②の Shopee 分が1明細の上限 909,090 ドンを超えたら知らせる（前は黙って返り、出せない②を案内していた） */
-        if (cc === 'VN' && r && Number(r.lowLocal) > 909090) { out.se2CapOver = true; out.warn = [out.warn, '②の Shopee 分（' + Number(r.lowLocal).toLocaleString() + '）が VN の1明細の上限 909,090 を超えています＝このままでは出せません（Shopee 分を下げて PayPal に回す）'].filter(Boolean).join(' ／ '); }
+        if (cc === 'VN' && r && Number(r.lowLocal) > PRICE_CEIL.VN) { out.se2CapOver = true; out.warn = [out.warn, '②の Shopee 分（' + Number(r.lowLocal).toLocaleString() + '）が VN の1明細の上限 909,090 を超えています＝このままでは出せません（Shopee 分を下げて PayPal に回す）'].filter(Boolean).join(' ／ '); }
         if (r && r.se3) {
           out.shop3Input = window._pcShop3 ? window._pcShop3.v : null; out.se3 = Object.assign({}, r.se3);
           if (r.se3.skipped === 'vn_cap') out.warn = [out.warn, '③の Shopee 分（' + r.se3.s3 + '）が VN の1明細の上限 909,090 を超えるので使いません（今までの③のまま）'].filter(Boolean).join(' ／ ');
@@ -15585,7 +15776,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   /* ★2026-10-25 基準の線（粗利の下限・円）：フロント＝¥250／それ以外＝¥1,500・仕入れ¥3,000超は仕入れの50%（srcCapOf と同じ線）。
      フロントかどうかは価格計算では分からない＝チャットから &front=1 で来た時だけフロント（window._pcFront） */
-  function pcLineProfit(cost) { if (window._pcFront) return SRC_CAP_FRONT; const c = Number(cost) || 0; return c > SRC_CAP_HICOST ? Math.ceil(c * SRC_CAP_RATE) : SRC_CAP_LINE; }
+  function pcLineProfit(cost) { if (window._pcFront) return SRC_CAP_FRONT; return srcLineOf(Number(cost) || 0); }
   /* ★2026-11-06 事業本部・本人「利益率とROIも指定できるように」：利益率（÷売り値）＝粗利÷（出品価格×レート）が m% になる一番安い出品価格。
      粗利は priceProfitFor（手数料・想定値引き・SLS・固定控除・為替の手数料は今の式どおり）。手数料などで届かない率なら null */
   function pcSolveMargin(cc, cost, m, opt, unit, rate) {
@@ -15735,7 +15926,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       { const sh2 = splitP && window._pcShop2 && window._pcShop2.cc === cc ? roundLocal(Number(window._pcShop2.v) || 0, rg.priceUnit || 1) : 0;   /* splitSale と shop2 が両方＝②の Shopee 分は shop2 */
         if (sh2 > 0 && sh2 < splitP) { lowLocal = sh2; lowPf = priceProfitFor(cc, cost, lowLocal, opt); }
         /* ★2026-11-13 03（spec 23.21・本人「合計入れたら、した勝手に入らんの？」）：合計だけ（&splitSale だけ・&shop2 なし）の時、VN は②の Shopee 分を1明細の上限 909,090 ドン以内に（ドンの丸めで 909,000） */
-        else if (!(sh2 > 0) && splitP && cc === 'VN') { const capV = Math.floor(909090 / (rg.priceUnit || 1)) * (rg.priceUnit || 1); if (lowLocal > capV) { lowLocal = capV; lowPf = priceProfitFor(cc, cost, lowLocal, opt); } } }
+        else if (!(sh2 > 0) && splitP && cc === 'VN') { const capV = Math.floor(PRICE_CEIL.VN / (rg.priceUnit || 1)) * (rg.priceUnit || 1); if (lowLocal > capV) { lowLocal = capV; lowPf = priceProfitFor(cc, cost, lowLocal, opt); } } }
       if (saleTot && lowLocal > saleTot) { lowLocal = saleTot; lowPf = priceProfitFor(cc, cost, lowLocal, opt); }
       const need = Math.max(0, pf.profit - lowPf.profit);                      // ①に届かせるのに要る手取り(円)
       const ppAsk = saleTot ? Math.floor(Math.max(0, saleTot - lowLocal) * rg.rateJpy + 1e-9) : (need > 0 ? Math.round((need + ppFix) / (1 - ppRate)) : 0);  // 買い手に請求するPayPal額
@@ -15755,7 +15946,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       let se3 = null;
       { const shop3P = (!sample && splitP && window._pcShop3 && window._pcShop3.cc === cc) ? roundLocal(Number(window._pcShop3.v) || 0, unit) : 0;
         if (shop3P > 0) {
-          const minAuto = minLocal, capOver = cc === 'VN' && shop3P > 909090;
+          const minAuto = minLocal, capOver = cc === 'VN' && shop3P > PRICE_CEIL.VN;
           if (!capOver && shop3P < splitP) { minLocal = shop3P; se3 = { s3: shop3P, min: minAuto, below: shop3P < minAuto }; }
           else se3 = { s3: shop3P, min: minAuto, below: false, skipped: capOver ? 'vn_cap' : 'over_total' };
         } }
@@ -16557,7 +16748,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
               : (nPr > 0 && !perItem) ? '品物ごとの値段（price）が一部の品物にしかありません（' + nPr + '／' + its.length + '）'
               : (perItem && (p.get('plan') || '1') !== '1') ? '品物ごとの値段は ① Shopee だけの払い方で使えます（plan=' + p.get('plan') + '）'
               : its.some(x => !x.en || /[\u3040-\u30ff\u4e00-\u9fff]/.test(x.en) || pcLooksLikeSentence(x.en)) ? '英語名が ' + bn + '点分そろっていません（日本語・空の品物があります）' : '';
-            const fr = p.get('front') === '1', lp = c => fr ? SRC_CAP_FRONT : (c > SRC_CAP_HICOST ? Math.ceil(c * SRC_CAP_RATE) : SRC_CAP_LINE);
+            const fr = p.get('front') === '1', lp = c => fr ? SRC_CAP_FRONT : srcLineOf(c);
             its.forEach(x => { x.lineProfit = lp(x.cost); if (!x.img) { const mid = (x.url.match(/\/item\/(m\d{8,})/) || [])[1] || ''; if (mid) x.img = 'https://static.mercdn.net/item/detail/orig/photos/' + mid + '_1.jpg'; } });
             window._pcBundle = { n: bn, items: its, err: bad, noDeal: p.get('bd') === '0' || perItem, perItem: perItem && !bad };   /* 品物ごとの値段の時はまとめ買い割引を入れない（1点ずつの値段のため） */
             if (perItem && !bad) { const u0 = ((regionByCc((p.get('cc') || 'BR').toUpperCase()) || {}).priceUnit || 1); const sumP = its.reduce((a, x) => a + pcRoundAgreed((p.get('cc') || 'BR').toUpperCase(), x.price), 0); void u0;   /* ★2026-11-15 05（全面改修2・型D）：品物ごとの約束の額も国の単位に丸めない */ p.set('price', String(Math.round(sumP * 100) / 100)); }   /* 見積もりの Shopee の額＝品物ごとの値段の合計 */
@@ -21460,6 +21651,15 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     ['ソフト', /(ソフト|software|カセット|cartridge|カートリッジ|ゲームソフト|game\s*soft|\bdvd\b|ディスク|disc)/i],
   ];
   const invHwAuto = name => { const t = String(name || ''); for (const [k, re] of HW_RULES) if (re.test(t)) return k; return ''; };
+  /* ★2026-12-27：名前に書いてある機種を全部（判定の順）。長い名前から当てて消していくので、「Wii U」だけの物から Wii は出ない。「Wii Ultimate…」は Wii と読む */
+  const invHwAll = name => { let t = String(name || '').replace(/wii\s+(?=u[a-z])/ig, 'wii / '); const o = []; for (const [k, re] of HW_RULES) if (re.test(t)) { o.push(k); t = t.replace(new RegExp(re.source, 'gi'), ' '); } return o; };
+  /* ★2026-12-27：注文の品に合う機種（在庫を充てる候補を選ぶ所だけで使う）。明細名に機種があればそれ・無ければ出品名に書いてある機種を全部（「Wii / Wii U」は両方）。明細名と出品名が食い違う時は両方を残す。
+     明細名の「FC 24」「DC …」「64GB」「Famicom Mini」などは機種と見ない（作品名・容量） */
+  const invHwOrd = (name, vari) => {
+    const a = invHwAll(name), v = invHwAll(String(vari || '').replace(/famicom\s*(mini|wars|detective)|ファミコン\s*(ミニ|ウォーズ|探偵|文庫)|\d+\s*gb\b/ig, ' ').replace(/\b(fc|gb|ss|dc|md|genesis)\b(?!\s*([:：\/／)）\]】]|$))/ig, ' ')).filter(k => k !== 'PC' && k !== 'たまごっち');
+    if (!v.length || !a.length) return a.length ? a : v;
+    const b = v.filter(k => a.includes(k)); return b.length ? b : a.concat(v);
+  };
   // ★カテゴリはキーワードだけだと当たらない。ゲームソフトの商品名は
   //   「ドラクエV DS」のようにタイトルだけで「ソフト」とは書かないことが多いため。
   //   周辺機器でも本体でもなく、ハード（機種）が読み取れたなら、まずソフトとみなす。
@@ -28850,7 +29050,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
      受取＝①この注文の入金（income.amount・倉庫スキャン前は暫定）×注文日の為替（複数明細の注文は今の明細の値段で按分）
            ②入金が無ければ、今の出品価格から価格計算と同じ式（priceProfitFor・カタログの登録重量）を注文日の為替で。※注文の明細には売れた値段が入っていない（GAS が持っていない）
      var/function だけで書く（起動中に先に呼ばれても一時的デッドゾーンで落ちない） */
-  var SRC_CAP_LINE = 1500, SRC_CAP_HICOST = 3000, SRC_CAP_RATE = 0.5, SRC_CAP_FRONT = 250;
+  var SRC_CAP_LINE = 1500, SRC_CAP_HICOST = 3000, SRC_CAP_RATE = 0.5, SRC_CAP_FRONT = 250; function srcLineOf(c) { return c > SRC_CAP_HICOST ? Math.ceil(c * SRC_CAP_RATE) : SRC_CAP_LINE; }   /* 第1・第2の粗利の線はここだけ。この行は1行のまま（PC の値段表の道具が行ごと取り出す） */
   var SRC_FRONT_PSKU = /^(POKECA|OPCG)_FRONT_/i;
   var SRC_REQ_RE = /solicitar p[aá]gina|envie-me uma mensagem|request page|send us a message|can'?t find what|リクエスト|様 ?専用/i;
   var srcIncIx = {}, srcIncAt = {}, srcIncErr = false;          // 入金（この一覧の注文だけ・10分控える）
@@ -31012,6 +31212,22 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (!c || !k || !c.orders) return;   // まだ読んでいない・まとめて更新で消えた時は何もしない（ここから読みに行かない）
     try { alertBadgeSet_(k, alertToShip_(c.orders).filter(o => alertShipLv_(o) >= 1).length, alertLate_(c.orders).length); } catch (_) {}   // 失敗しても前の数字が残るだけ（0にはしない）
   }
+  /* ★2026-12-27 05（台帳のずれの元）：明細を消した後の残りを1行に。hot＝見てほしい物がある（橙）。無くて消した作品だけなら灰色の1行・何も無ければ出さない */
+  function shiftBoxHtml(c) {
+    const w = shiftWarnList(), seen = {}, left = [], bad = [];
+    (((c.shiftLog || {}).items) || []).forEach(x => {   /* 新しい順。失敗は、そのカタログの一番新しい回だけ見る（後の回で直っていれば出さない） */
+      if (!x || Date.now() - Date.parse(x.at || 0) > 14 * 86400000 || (x.drop && !(x.err || []).length)) return; const first = !seen[x.key]; seen[x.key] = 1; const it = String(x.key || '').split('|')[1] || '';
+      (x.left || []).forEach(t => { if (!left.some(y => y.it === it && y.t === t)) left.push({ it, t, at: x.at }); }); if (first && (x.err || []).length) bad.push({ it, t: (x.err || []).join('・'), at: x.at });
+    });
+    const rm = c.shiftRm || {}, rmN = (rm.rows || []).length, un = (rm.rows || []).filter(x => x.u).length, hot = !!(w.length || left.length || bad.length || un || rm.err);
+    if (!hot && !rmN) return { hot, html: '' };
+    const bit = [w.length ? 'JAN・在庫0固定の付け替え待ち ' + w.length + 'カタログ' : '', left.length ? '触らずに残した値段・在庫・SKU ' + left.length + '件' : '', bad.length ? '後始末の失敗 ' + bad.length + 'カタログ' : '', un ? '機種が分からない消した作品 ' + un + '件' : '', rm.err ? '消した作品の控えを読めませんでした（0件ではありません）' : '', rmN ? '消した作品（その国には🤖が出さない）' + rmN + '件' : ''].filter(Boolean).join('・');
+    const row = (a, b) => '<div class="smd-dim" style="font-size:11.5px;margin-top:3px">' + esc(a) + '：' + esc(String(b).slice(0, 200)) + '</div>';
+    const list = w.slice(0, 8).map(x => row('商品番号 ' + x.item + '（この端末・' + jstDateTime(new Date(x.from).toISOString()) + ' から' + (x.n ? '・' + x.n + '回' : '') + '）', x.why + (x.up ? '。出品一覧で JAN・在庫0固定を確かめてください' : '。10分ごとに自動でやり直します'))).join('')
+      + bad.slice(0, 5).map(x => row('商品番号 ' + x.it, x.t)).join('') + left.slice(0, 12).map(x => row('商品番号 ' + x.it, x.t)).join('') + (left.length > 12 ? '<div class="smd-dim" style="font-size:11.5px">ほか ' + (left.length - 12) + '件</div>' : '')
+      + (rmN ? '<div class="smd-dim" style="font-size:11.5px;margin-top:3px">消した作品の一覧・戻すのは、🤖自動出品の「⏭ 見送った作品」</div>' : '');
+    return { hot, html: '<details class="al-shift" style="margin:0 4px 10px;padding:8px 12px;border:1px solid ' + (hot ? '#f9ab00;background:#fff8e1' : '#d7dbe0;background:#f6f7f9;color:#5f6368') + ';border-radius:8px;font-size:12.5px"><summary style="cursor:pointer"><b>' + (hot ? '⚠ ' : '') + '明細を消した後の残り</b>：' + esc(bit) + '</summary>' + list + '</details>' };
+  }
   async function renderAlerts(force) {
     slsClaimTopFill('sls-top-alerts').catch(() => {});   /* ★2026-11-06 SLS+ の補償の申請の期限を、自動検知の先頭にも */
     const body = document.getElementById('alert-body');
@@ -31026,17 +31242,18 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (!force && ach && !ach.kvErr && Date.now() - ach.at < 120000) { orders = ach.orders; rowsync = ach.rowsync || null; inv = await ensureInv(); if (!ach.promoSnap || ach.promoSnap.err) ach.promoSnap = await readPromoSnap(); }   /* 読めなかった時だけ読み直す（ほかは120秒の読み置き） */
     else {
       try {
-        let rs = [], pss0 = null;
-        [inv, orders, rs, pss0] = await Promise.all([
+        let rs = [], pss0 = null, rmv0 = null;
+        [inv, orders, rs, pss0, rmv0] = await Promise.all([
           ensureInv(),
           sbGetAll('orders', 'select=cc,sn,order_id,buyer,status,ship_by,items,tab,tracking,order_date,shop_id&tab=lt.500&order=ship_by.asc'),
           /* ★2026-11-15 05（通信の効率化）：🤖の状態（boshu_auto_status・約437KB）は、ここでは「足した記録（added）」と「ブレーキ（brake）」しか使わない（下の baStA）。
              その2つだけを DB で切り出して読む（約310KB）。ほかの鍵は今までどおり。1回の読み 約556KB → 約430KB。どちらかが読めなければ今までどおり全体を「読めなかった」にする */
           Promise.all([
-            sbGetAll('app_kv', 'select=k,v&k=in.(rowsync_last,eli_cases,boshu_auto_seen,stock_restore_state,stock_restore_manual,amz_class,price_adj_digest,cancel_stock_skip,cancel_stock_log,cancel_watch_state,boshu_dup_watch,llog_shift_watch,promo_back_skip,mam_patrol_seen,hb_watch,pc_monitor,paypal_mail_log)'),
+            sbGetAll('app_kv', 'select=k,v&k=in.(rowsync_last,eli_cases,boshu_auto_seen,stock_restore_state,stock_restore_manual,amz_class,price_adj_digest,cancel_stock_skip,cancel_stock_log,cancel_watch_state,boshu_dup_watch,llog_shift_watch,promo_back_skip,mam_patrol_seen,hb_watch,pc_monitor,paypal_mail_log,shift_pending_log)'),
             sbGetAll('app_kv', 'select=k,added:v->added,brake:v->brake&k=eq.boshu_auto_status'),
           ]).then(([a0, b0]) => (a0 || []).concat((b0 || []).map(x => ({ k: x.k, v: { added: x.added, brake: x.brake } })))).catch(e => ({ __kvErr: e })),   /* ★2026-10-24 レビュー #1：失敗を空にしない（印を立てて画面とバッジに出す・キャッシュしない） */   // 📄SCタブ側転記の生存記録（GAS rowsync_ping が書く）＋🔋ELI（GAS eliMailScan_ が書く）
           readPromoSnap(),   /* ★11/13 値下げの控えが残っている品物（上の k=in.(…) とは別の小さい1本） */
+          sbGetAll('app_kv', 'select=k,u:v->u&k=like.boshu_removed_*').then(r => ({ rows: (r || []).filter(x => x && String(x.k || '').indexOf('boshu_removed_') === 0) }), e => ({ err: String((e && e.message) || e) })),   /* ★2026-12-27 05（台帳のずれの元）：道具・手で消した作品（1件1行）の数だけ。読めない時は { err }＝0件にしない */
         ]);
         const kvErr0 = rs && rs.__kvErr ? rs.__kvErr : null; if (kvErr0) rs = [];
         renderAlerts._cache = { orders, at: Date.now(), kvErr: kvErr0 ? String((kvErr0 && kvErr0.message) || kvErr0) : '', rowsync: ((rs || []).find(x => x.k === 'rowsync_last') || {}).v || null, eli: ((rs || []).find(x => x.k === 'eli_cases') || {}).v || null, ba: ((rs || []).find(x => x.k === 'boshu_auto_status') || {}).v || null, baSeen: ((rs || []).find(x => x.k === 'boshu_auto_seen') || {}).v || null , rs: { st: ((rs || []).find(x => x.k === 'stock_restore_state') || {}).v || null, man: ((rs || []).find(x => x.k === 'stock_restore_manual') || {}).v || {} } };
@@ -31048,6 +31265,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         renderAlerts._cache.mamSeen = ((rs || []).find(x => x.k === 'mam_patrol_seen') || {}).v || null;   /* ★11/13 メルカリのあいさつの見回りが最後に候補を聞きに来た時刻（GAS mamPending_・30分に1回書く） */   /* ★11/13 値下げに戻せなかった明細（GAS priceRelockPromo_） */
         renderAlerts._cache.ppm = ((rs || []).find(x => x.k === 'paypal_mail_log') || {}).v || null;   /* ★2026-11-20 05 PayPal の受領通知の台帳（取込GAS paypalMailTick・1時間ごと・表には書かない） */
         renderAlerts._cache.hb = ((rs || []).find(x => x.k === 'hb_watch') || {}).v || null; renderAlerts._cache.pcMon = ((rs || []).find(x => x.k === 'pc_monitor') || {}).v || null;   /* ★2026-11-15 05 止まりの見張り（GAS hbWatchTick・1時間ごと） */
+        renderAlerts._cache.shiftLog = ((rs || []).find(x => x.k === 'shift_pending_log') || {}).v || null; renderAlerts._cache.shiftRm = rmv0;   /* ★2026-12-27 05（台帳のずれの元） */
         renderAlerts._cache.promoSnap = pss0;   /* ★11/13 値下げの控えが残っている品物（readPromoSnap・読めない時は { err }） */
         renderAlerts._cache.cancelLog = ((rs || []).find(x => x.k === 'cancel_stock_log') || {}).v || null; renderAlerts._cache.cancelWatch = ((rs || []).find(x => x.k === 'cancel_watch_state') || {}).v || null;
         renderAlerts._cache.dupWatch = ((rs || []).find(x => x.k === 'boshu_dup_watch') || {}).v || null;   /* ★2026-11-05 🤖の重複の見張り（毎朝・GAS boshuDupWatch_） */
@@ -31329,6 +31547,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     /* ★2026-11-05 仕入れ目安の控え（llog_cost）が今の明細と食い違うカタログ（詰め直した7日分だけ・読むだけ）。付け直しは本人の OK の後 */
     const lwv = (renderAlerts._cache || {}).llogWatch, lwFresh = lwv && Date.now() - Date.parse(lwv.at || 0) < 2 * 86400000;
     const llogBox = (lwFresh && (lwv.total > 0)) ? `<div style="margin:0 4px 10px;padding:8px 12px;border:1px solid #f9ab00;background:#fff8e1;border-radius:8px;font-size:12.5px"><b>💴 仕入れ目安の記録が今の明細と合わない ${Number(lwv.total) || 0}件・${(lwv.cats || []).length}カタログ</b>（詰め直し削除の後の控えのずれ。値付けの見直し・出品ログの仕入れ目安が別の品の値になります。直すのは本人の OK の後）${(lwv.cats || []).slice(0, 6).map(c => `<div class="smd-dim" style="font-size:11.5px;margin-top:3px">${esc(c.cc)} ${esc(c.item)} ${esc(String(c.name || '').slice(0, 40))}：${Number(c.bad) || 0}/${Number(c.n) || 0}件</div>`).join('')}${lwv.cut ? `<div class="smd-dim" style="font-size:11.5px">時間切れで見ていないカタログ ${Number(lwv.cut) || 0}（0件ではありません）</div>` : ''}</div>` : '';
+    const shiftBx = shiftBoxHtml(renderAlerts._cache || {}), shiftBox = shiftBx.html;   /* ★2026-12-27 05（台帳のずれの元）：明細を消した後の残り（JAN・在庫0固定の付け替え・触らずに残した値段と在庫・消した作品） */
     /* ★2026-11-13 事業本部（本人 10/22「都度外したり付けたりすればいいのでは？」）：明細を足すために値下げ（Discount）から外し、足した後に元の値段で戻せなかった物 */
     const pbk = (((renderAlerts._cache || {}).promoBack || {}).items || []).filter(x => x && Date.now() - Date.parse(x.at || 0) < 7 * 86400000);
     /* ★11/17 中13：戻せなかった品物の写真・名前。出品の一覧が読めていればそこから、無ければこの数件（8件まで）だけ出品の表から小さく読む（1回・覚える） */
@@ -31370,7 +31589,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     const mamSeen = (renderAlerts._cache || {}).mamSeen, mamSeenAt = mamSeen && mamSeen.at ? Date.parse(mamSeen.at) : 0;
     const mamBox = (mamSeenAt && Date.now() - mamSeenAt > 30 * 60000) ? `<div data-guide="メルカリ・メルカリShops・Yahoo!フリマの購入後のあいさつは、Chrome で裏にある「購入した商品」のタブが見回りをして送っています。そのタブが無い・前に出ている時は止まります。最後に見回りが動いた時刻から30分を過ぎると出ます。" style="margin:0 4px 10px;padding:8px 12px;border:1px solid #d93025;background:#fff5f5;border-radius:8px;font-size:12.5px"><b style="color:#b71c1c">✉️ メルカリのあいさつの見回りが止まっています</b>（最後 ${esc(new Date(mamSeenAt + 9 * 3600000).toISOString().slice(5, 16).replace('T', ' '))}）<br><span style="font-size:12px">「購入した商品」のタブが裏に1つあれば自動で動きます（前に出しているタブ・触っているタブでは動きません）</span></div>` : '';
     const ingNeverBox = ingNever.length ? `<div style="margin:0 4px 10px;padding:6px 12px;border:1px solid #d7dbe0;background:#f6f7f9;border-radius:8px;color:#5f6368;font-size:12px" data-guide="${av('登録簿にある店のうち、アクセス（訪問者・商品・カート）がまだ一度も取り込まれていない店です。止まったのではありません（0 ではなく、数えられていない状態）。その店でログインした Seller Center のタブがあると、毎日 11:05（現地）に取り込まれます。読むだけです。')}">ℹ <span>${esc('記録なし（この店のアクセスはまだ取り込まれていません：' + ingNever.map(r => ((famNameOfShop(r.shop) || r.name || '') + ' ' + r.cc).trim() + (r.none ? '' : '（' + (r.never || []).join('・') + '）')).join('・') + '）')}</span></div>` : '';
-    body.innerHTML = kvBanner + pitmBox + mamBox + dupBox + llogBox + chipBar + ingNeverBox + `<div id="al-cards">${((totalAll + dead.length + paRecN + hbRows.length) === 0 && !kvErr && !dupBox && !llogBox && !pitmBox && !mamBox) ? '<div class="smd-empty">対応が必要なアラートはありません🎉</div>' : html}${alCancelCard}</div>`;
+    body.innerHTML = kvBanner + pitmBox + mamBox + dupBox + llogBox + shiftBox + chipBar + ingNeverBox + `<div id="al-cards">${((totalAll + dead.length + paRecN + hbRows.length) === 0 && !kvErr && !dupBox && !llogBox && !shiftBx.hot && !pitmBox && !mamBox) ? '<div class="smd-empty">対応が必要なアラートはありません🎉</div>' : html}${alCancelCard}</div>`;
     const alShow = (sel) => { const box = body.querySelector('#al-cards'); if (!box) return; [...box.children].forEach(el => { if (!el.id) { el.style.display = sel === 'all' ? '' : 'none'; return; } el.style.display = (sel === 'all' || el.id === sel) ? '' : 'none'; if (el.id === sel && el.tagName === 'DETAILS') el.open = true; }); };
     alShow(alTab);
     { const rt = body.querySelector('.al-retry'); if (rt) rt.addEventListener('click', () => { rt.disabled = true; rt.textContent = '⏳ 読み直し中'; renderAlerts(true).catch(e => { body.innerHTML = errBox(e); }); }); }
@@ -37273,6 +37492,14 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-28', items: [
+      '🧾 <b>明細を消した後に、JAN・在庫0の固定・値段の控えが別の作品に付くのを止めました</b>：消した分を古い順に1つずつ当て、当てる直前に今の台帳のその行だけを読み直します。別の PC や自動の処理が消した分も、開いているポータルが後から当てます。当てられない時は画面に出し、🔔自動検知 の「⚠」に直るまで残ります。',
+      '📦 <b>「Wii / Wii U」「DS / 3DS」のように機種が2つ以上書いてある出品でも、手元の在庫が候補に出るようにしました</b>：明細名に機種があればその機種だけ、無ければ書いてある機種のどれかに合う在庫が出ます。🔗仕入れ自動マッチも同じです。',
+      '📐 <b>商品別の利益の箱と、シリーズの一括出品の注意を、値付けの決まりの線にそろえました</b>：出ている値段は変わりません。「線に届く値段にする」を押した時だけ、案の値段が下書きに入ります。',
+      '🖨 <b>第3の注文の伝票が、利益管理表の「SLS」のリンクから出せるようになりました</b>。第3のリンクは第3の Chrome で押します。違う店の Chrome で押した時は、どの Chrome で開くかを出して止まります。',
+      '🤖 ゲームの自動出品で、枠が満杯で足せなかった作品を、その日は飛ばして次の作品へ進むようにしました。',
+      '⚡ 版の確かめ・PC の在席の保存・利益の読みを軽くしました。値段と利益の計算は変わりません。',
+    ] },
     { date: '2026-12-27', items: [
       '🛍 <b>「②を作って移す」「単品で出す」が途中で止まった時、1個の物が2回売れるのを防ぐ確かめを足しました</b>。売れていた時や分からない時、公開の返事が切れた時は、元の在庫を戻さずに番号と残りの数を出します。案内は「元の今の在庫が n のままの時だけ、先に元を在庫0にしてから公開」に直しました。番号と戻す数は操作ログにも残ります。Shopee に断られた時は、確かめてから元の在庫へ自動で戻します。',
       '🏬 <b>「②を作って移す」「単品で出す」「別のカタログへ移す」で、第1・第2の中古の品が第3（新品の店）に入らないようにしました</b>。第3の品を第1・第2へ回すこともありません。',
@@ -49651,7 +49878,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         const bands = {};
         for (let c = 500; c <= 35000; c += 500) {
           try { const opt = { weightG: w, dimW: 0, dimH: 0, dimD: 0, ignoreDraftRoi: true, at: feeTblAt_(rg.cc) }, u = rg.priceUnit || 1;
-            bands[String(c)] = Math.max(roundLocal(priceLocalFor(rg.cc, c, opt), u), pcSolvePrice(rg.cc, c, c > SRC_CAP_HICOST ? Math.ceil(c * SRC_CAP_RATE) : SRC_CAP_LINE, opt, u)); } catch (_) {}
+            bands[String(c)] = Math.max(roundLocal(priceLocalFor(rg.cc, c, opt), u), pcSolvePrice(rg.cc, c, srcLineOf(c), opt, u)); } catch (_) {}
         }
         o.w[String(w)] = bands;
       });
@@ -51982,7 +52209,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       ${tab === 'next' ? previewHtml.replace('<b style="font-size:13px">🔜 次に出す予定</b>', '') : ''}
       ${tab === 'added' ? addedHtml : ''}
       ${tab === 'rephoto' ? rephotoHtml : ''}
-      ${tab === 'skipped' ? (skippedHtml ? skippedHtml.replace('<details style="margin-top:10px">', '<details open style="margin-top:6px">') : '<div class="smd-dim" style="font-size:12px">まだありません</div>') : ''}
+      ${tab === 'skipped' ? (skippedHtml ? skippedHtml.replace('<details style="margin-top:10px">', '<details open style="margin-top:6px">') : '<div class="smd-dim" style="font-size:12px">まだありません</div>') + '<div id="ba-rm-box" class="smd-dim" style="font-size:12px;margin-top:10px">🗑 消した作品を読み込み中…</div>' : ''}
       ${tab === 'log' ? (logHtml ? logHtml.replace('<details style="margin-top:8px">', '<details open style="margin-top:6px">') : '<div class="smd-dim" style="font-size:12px">まだありません</div>') : ''}
     </div>`;
     const readCfg = (light) => {
@@ -52280,6 +52507,26 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
           renderBoshuAuto();
         } catch (e) { alert('差し替えできませんでした: ' + ((e && e.message) || e)); btn.disabled = false; }
       }));
+      /* ★2026-12-27 05（台帳のずれの元）：道具・手で消した作品（app_kv boshu_removed_<国>_<商品>_<印>・1件1行）。その国の🤖に出させないための控え。↩ でその国だけ候補に戻す */
+      if (tab === 'skipped') (async () => {
+        const el = box.querySelector('#ba-rm-box'); if (!el) return; let rows;
+        try { rows = await sbGet('app_kv', 'select=k,v&k=like.boshu_removed_*&order=updated_at.desc&limit=301'); if (!Array.isArray(rows)) throw new Error('返事の形が違う'); }
+        catch (e) { el.innerHTML = '<span style="color:#b71c1c">⚠ 🗑 消した作品を読めませんでした（0件ではありません）：' + esc(apiErrJa((e && e.message) || e)) + '</span>'; return; }
+        rows = rows.filter(x => x && String(x.k || '').indexOf('boshu_removed_') === 0 && x.v && x.v.n); const more = rows.length > 300; rows = rows.slice(0, 300);
+        if (!rows.length) { el.textContent = '🗑 消した作品はありません'; return; }
+        el.className = ''; el.innerHTML = '<details open><summary style="cursor:pointer;font-size:12.5px"><b>🗑 消した作品</b> <span class="smd-dim">（' + (more ? '新しい300件・まだあります' : num(rows.length) + '件') + '・道具や手で明細を消した作品。その国だけ🤖が出しません）</span></summary><div style="overflow-x:auto;margin-top:4px"><table class="smd-table" style="font-size:11.5px;width:100%"><tr><th>いつ</th><th>国</th><th>機種</th><th>作品</th><th>理由</th><th>戻す</th></tr>'
+          + rows.map(x => { const v = x.v, h = Array.isArray(v.h) ? v.h : []; return '<tr><td style="white-space:nowrap">' + esc(fmtT(Number(v.at) * 1000)) + '</td><td>' + esc(v.c || '') + '</td><td style="white-space:nowrap">' + esc(h.map(z => TITLE_HW_JA[z] || z).join('・') || '不明') + '</td><td>' + esc(v.n) + (v.k ? '<div class="smd-dim" style="font-size:10.5px">' + esc(v.k) + '・商品番号 ' + esc(v.i || '') + '</div>' : '') + '</td><td>道具・手で消した（この国には出さない）' + (v.u ? '<div style="color:#b26a00;font-size:10.5px">機種が分からず、SKU だけで見分けています</div>' : '') + '</td><td style="white-space:nowrap"><button class="smd-btn ba-unrm" data-k="' + av(x.k) + '" data-hw="' + av(h[0] || '') + '" data-ja="' + av(v.n) + '" data-cc="' + av(v.c || '') + '" style="font-size:10.5px;padding:1px 8px" title="控えを消して、この国だけ次の実行からまた候補にします">↩ 候補に戻す</button></td></tr>'; }).join('') + '</table></div></details>';
+        el.querySelectorAll('.ba-unrm').forEach(btn => btn.addEventListener('click', async () => {
+          if (!settings.openapiUrl || !settings.writeToken) { alert('⚙️設定のOpenAPI URLとWRITE_TOKENが必要です'); return; }
+          btn.disabled = true; const old = btn.textContent; btn.textContent = '戻しています…';
+          try {
+            const r = await gasCall({ action: 'boshu_auto_exclude', token: settings.writeToken, hw: btn.dataset.hw, rm: btn.dataset.k, undo: '1', any: '1' }, 60000);
+            if (!r || !r.ok) throw new Error((r && r.error) || '失敗'); if (!r.rm) throw new Error('GAS がまだ前の版です（消した作品を戻す口がありません）。何も変えていません');
+            try { logAct('出品', '自動出品：消した作品を候補に戻す', btn.dataset.ja, btn.dataset.cc); } catch (_) {}
+            toast('↩ ' + btn.dataset.cc + ' だけ候補に戻しました（次の実行でまた試します）'); const tr = btn.closest('tr'); if (tr) tr.remove();
+          } catch (e) { alert('戻せませんでした: ' + apiErrJa((e && e.message) || e)); btn.disabled = false; btn.textContent = old; }
+        }));
+      })();
       box.querySelectorAll('.ba-unskip').forEach(btn => btn.addEventListener('click', async () => {
         if (!settings.openapiUrl || !settings.writeToken) { alert('⚙️設定のOpenAPI URLとWRITE_TOKENが必要です'); return; }
         btn.disabled = true; const old = btn.textContent; btn.textContent = '戻しています…';
@@ -54125,9 +54372,10 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
      線は12/24 の本物の表から（ふつうの物は 1900円＋目安×1.8 の近く）。売値も一緒に安い物はこの線では分からない */
   const serLow = w => w.costSrc !== '手で入れた' && ((w.flag || []).some(f => /^目安が安すぎる/.test(f)) || !(w.flag || []).some(f => /^目安を確認済み/.test(f)) && Object.keys(w.price || {}).some(c => Number(w.price[c]) * (Number((regionByCc(c) || {}).rateJpy) || 0) > 1.6 * (1900 + Number(w.cost) * 1.8)));   /* 1か国でも超えたら全部の国で外す */
   /* 粗利は価格計算と同じ式（12/25）。重さは写し元の出品の重さと 500g の重い方＝軽く見て黒字に見せない */
-  /* ★2026-12-27（残り61）：明細の値段の線＝1点の粗利 ¥1,500。足りない明細は外さず、止めもしない（00 の決め：今の値段は本人が前に決めた値段）。注意と線に届く値段だけ見せて、本人が押した時だけ変える。
+  /* ★2026-12-27（残り61）：明細の値段の線＝1点の粗利 ¥1,500（仕入れ¥3,000超は50%）。足りない明細は外さず、止めもしない（00 の決め：今の値段は本人が前に決めた値段）。注意と線に届く値段だけ見せて、本人が押した時だけ変える。
      重さは明細ごとに serWt だけで決める（作る時・足す時・「続きから」で同じ）。箱の寸法は 0 を渡す＝別の下書きの箱を混ぜない */
-  const SER_LINE = 1500;
+  const SER_ASK = 10000;   /* 仕入れがこれを超える物は、線に届く値段の案を出さない（10/26 本人「粗利取りすぎじゃね？」の価格帯＝値段は本人が決める） */
+  const serLineOf = (cc, cost) => cc === 'VN' ? SRC_CAP_LINE : srcLineOf(Number(cost) || 0);   /* 注意の線。VN は線が未決なので ¥1,500 のまま */
   const serReg = (r, g, cc, t) => { const b = t ? { item_id: t.nid } : serBase(r, g, cc); return Number(SER.wt[String((b && b.item_id) || '')]) || 0; };   /* 写し元・足す先の出品に登録されている重さ（g）。0＝分からない */
   const SER_LTD = /limited|collector|限定|初回/i, SER_WT_SOFT = 200;
   const serBig = w => { const x = (String(w.en || '') + ' ' + String(w.ja || '')).replace(SG_COND, ' ').replace(/unlimited|xbox|boxing/gi, ' '); return SER_LTD.test(x) || /\bset\b/i.test(x) || BOSHU_ED.some(([k, re]) => k !== 'best' && re.test(x)); };   /* 限定版・BOX・セット（母数の版の見分け BOSHU_ED と、表紙で限定版を外す語） */
@@ -54135,13 +54383,13 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
   const serWt = (cat, w, reg) => !(reg > 0) ? PC_DEFAULT_WEIGHT_G : Math.max(reg, cat === 'game' && !serBig(w) ? SER_WT_SOFT : PC_DEFAULT_WEIGHT_G);
   const serPO = wt => ({ weightG: wt, dimW: 0, dimH: 0, dimD: 0, ignoreDraftRoi: true });
   const serGp = (cc, cost, price, wt) => priceProfitFor(cc, cost, price, serPO(wt)).profit;
-  function serLineP(cc, cost, price, wt) { const p = pcSolvePrice(cc, cost, SER_LINE, serPO(wt), (regionByCc(cc) || {}).priceUnit || 1); return p > price && !(cc === 'VN' && p > 909090) ? p : 0; }   /* 線に届く値段。0＝VN の上限でも届かない */
+  function serLineP(cc, cost, price, wt) { if (cost > SER_ASK) return 0; const p = pcSolvePrice(cc, cost, serLineOf(cc, cost), serPO(wt), (regionByCc(cc) || {}).priceUnit || 1); return p > price && !(cc === 'VN' && p > PRICE_CEIL.VN) ? p : 0; }   /* 線に届く値段。0＝VN の上限でも届かない・仕入れが¥10,000超 */
   const serThins = p => p.works.filter(w => w.thin);
-  const serThinTxt = n => n + '本が¥1,500に届きません';
+  const serThinTxt = n => n + '本が粗利の線（¥1,500・仕入れ¥3,000超は50%）に届きません';
   const serPlanOf = (r, g, cc) => serPlan(r, g, cc, g.k === serGroups(r)[0].k && serState(r, g, cc).st === 'short' ? serTgt(r, cc) : null);
   function serThinHtml(cc, p) {   /* 国の欄：足りない明細と、線に届く値段。ボタンを押した時だけ値段の欄が変わる */
     const l = serThins(p), c = l.filter(w => w.lineP > 0); if (!l.length) return '';
-    return `<details style="font-size:11.5px;color:#b06000;margin-top:4px"><summary style="cursor:pointer">⚠ ${esc(serThinTxt(l.length))}</summary>${l.map(w => `<div><b>${esc(w.en)}</b>：あと${fmtJpy(SER_LINE - w.gp)} ${w.lineP ? esc(paLoc(cc, w.price) + ' → ' + paLoc(cc, w.lineP)) : '<span>出品できる上限の値段でも届かない</span>'}</div>`).join('')}</details>${c.length ? `<button type="button" class="smd-btn" data-ser="lineall" data-cc="${cc}" data-v="${c.reduce((a, w) => a + w.lineP, 0)}" style="font-size:11.5px;padding:2px 10px;margin-top:4px"><span>線に届く値段にする</span>（${c.length}）</button>` : ''}`;
+    return `<details style="font-size:11.5px;color:#b06000;margin-top:4px"><summary style="cursor:pointer">⚠ ${esc(serThinTxt(l.length))}</summary>${l.map(w => `<div><b>${esc(w.en)}</b>：あと${fmtJpy(serLineOf(cc, w.cost) - w.gp)} ${w.lineP ? esc(paLoc(cc, w.price) + ' → ' + paLoc(cc, w.lineP)) : w.cost > SER_ASK ? '<span>値段は自分で決めてください（仕入れ¥10,000超は案を出しません）</span>' : '<span>出品できる上限の値段でも届かない</span>'}</div>`).join('')}</details>${c.length ? `<button type="button" class="smd-btn" data-ser="lineall" data-cc="${cc}" data-v="${c.reduce((a, w) => a + w.lineP, 0)}" style="font-size:11.5px;padding:2px 10px;margin-top:4px"><span>線に届く値段にする</span>（${c.length}）</button>` : ''}`;
   }
   function serLineFix(r, g, cc, id, v) {   /* 押した時に見えていた値段と同じ時だけ入れる（仕入れ・為替が変わっていたら見せ直す） */
     const p = serPlanOf(r, g, cc), l = p.works.filter(w => w.thin).concat(p.drop).filter(w => w.lineP > 0 && (id ? w.id === id : w.thin)), sum = l.reduce((a, w) => a + w.lineP, 0);
@@ -54165,10 +54413,10 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       if (names.has(serNz(nm))) return no('同じ明細名がある');
       if (w.sku && skus.has(serNz(w.sku))) return no('同じ SKU がある');
       if (imgs.has(w.img)) return no('ほかの明細と同じ写真');
-      if (cc === 'VN' && p > 909090) return no('VN の上限 909,090 を超える');
-      const wt = serWt(r.cat, w, reg), gp = serGp(cc, Number(w.cost), p, wt), low = gp < SER_LINE ? { gp, lineP: serLineP(cc, Number(w.cost), p, wt) } : { gp }; if (!(gp > 0) || (!((((serSet(r.id, g.k).ov || {})[w.id] || {}).price || {})[cc]) && (w.flag || []).some(f => /^今の値段だと赤字/.test(f) && String(f).includes(cc)))) return no('赤字になる', low);
+      if (cc === 'VN' && p > PRICE_CEIL.VN) return no('VN の上限 909,090 を超える');
+      const wt = serWt(r.cat, w, reg), gp = serGp(cc, Number(w.cost), p, wt), low = gp < serLineOf(cc, w.cost) ? { gp, lineP: serLineP(cc, Number(w.cost), p, wt) } : { gp }; if (!(gp > 0) || (!((((serSet(r.id, g.k).ov || {})[w.id] || {}).price || {})[cc]) && (w.flag || []).some(f => /^今の値段だと赤字/.test(f) && String(f).includes(cc)))) return no('赤字になる', low);
       imgs.add(w.img); names.add(serNz(nm)); if (w.sku) skus.add(serNz(w.sku));
-      ok.push({ id: w.id, en: nm, ja: w.ja || '', sku: String(w.sku || ''), price: p, cost: Number(w.cost), costSrc: w.costSrc || '', jan: String(w.jan || '').trim(), mpn: String(w.mpn || '').trim(), img: w.img, ...(gp < SER_LINE ? { thin: 1 } : {}), ...low });
+      ok.push({ id: w.id, en: nm, ja: w.ja || '', sku: String(w.sku || ''), price: p, cost: Number(w.cost), costSrc: w.costSrc || '', jan: String(w.jan || '').trim(), mpn: String(w.mpn || '').trim(), img: w.img, ...(gp < serLineOf(cc, w.cost) ? { thin: 1 } : {}), ...low });
     });
     /* 値段の幅（BR 4倍・ほか5倍）：一番多く入る範囲を残し、外れた物はこの国だけ外す */
     const lim = serRatio(cc), s = ok.slice().sort((a, b) => a.price - b.price); let best = [0, 0];
@@ -54336,7 +54584,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     const same = all.filter(x => String(x.item_id) !== nid && (seriesKey(x.name) === key || (plan.gsku && String(x.parent_sku || '').trim() === plan.gsku))).map(x => String(x.item_id)).concat((r ? serOuts(r) : []).filter(o => o.cc === plan.cc && String(o.nid) !== nid && (o.g === plan.g || o.g === 'all')).map(o => String(o.nid)));
     if (same.length) bad.push('同じシリーズの出品（' + [...new Set(same)].slice(0, 3).join('・') + '）がもうある');
     await serRoom(all, plan.shop); await serLoadWorks(plan.id); if (SER.werr[plan.id]) throw new Error('今の仕入れ目安を読めませんでした：' + SER.werr[plan.id]); const now = new Map((g ? serWorks(r, g) : []).map(w => [w.id, w])), b = (await serBaseInfo(plan.shop, [nid]))[0]; if (!b) throw new Error('できた出品の重さを読めませんでした。少し待って「続きから」を押してください');
-    const reg = plan.wt === 0 ? 0 : Math.round((Number(b.weight) || 0) * 1000), low = []; plan.works.forEach(w => { const c = Math.max(Number(w.cost) || 0, Number((now.get(w.id) || {}).cost) || 0); const gp = serGp(plan.cc, c, w.price, serWt((r || {}).cat, w, reg)); if (!(gp > 0)) bad.push(w.en + '：今の仕入れ・為替だと赤字'); else if (gp < SER_LINE) low.push(w.en + ' あと' + fmtJpy(SER_LINE - gp)); });
+    const reg = plan.wt === 0 ? 0 : Math.round((Number(b.weight) || 0) * 1000), low = []; plan.works.forEach(w => { const c = Math.max(Number(w.cost) || 0, Number((now.get(w.id) || {}).cost) || 0); const gp = serGp(plan.cc, c, w.price, serWt((r || {}).cat, w, reg)); if (!(gp > 0)) bad.push(w.en + '：今の仕入れ・為替だと赤字'); else if (gp < serLineOf(plan.cc, c)) low.push(w.en + ' あと' + fmtJpy(serLineOf(plan.cc, c) - gp)); });
     if (notes && low.length) notes.push(serThinTxt(low.length) + '（' + low.slice(0, 3).join('、') + (low.length > 3 ? ' ほか' : '') + '）');   /* もう作ってある物は赤字だけ止める */
     return bad;
   }
@@ -54785,7 +55033,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     return SER.sum[r.id] = o;
   }
   function serSumTxt(s) { const n = s.can.map(x => x.n), a = Math.min(...n), b = Math.max(...n); return s.can.length + 'か国・' + (s.can.length > 1 && a === b ? '各' : '') + (a === b ? a : a + '〜' + b) + '本' + (s.loaded ? '・粗利 最低' + fmtJpy(Math.min(...s.can.map(x => x.gp))) + serLowTxt(s.can) : ''); }
-  const serLowTxt = l => { const a = l.filter(x => x.low); return a.length ? '・⚠ ' + a.map(x => x.cc + ' ' + x.low + '本').join('・') + 'が¥1,500に届きません' : ''; };   /* 一覧の注意（止めない） */
+  const serLowTxt = l => { const a = l.filter(x => x.low); return a.length ? '・⚠ ' + a.map(x => x.cc + ' ' + x.low + '本').join('・') + 'が粗利の線に届きません' : ''; };   /* 一覧の注意（止めない） */
   function serSayIn(cc, s, row) {   /* 進み具合：作成中 → 確かめ中 → 公開中 */
     if (!s || !s.t) return ''; const ph = s.add ? (s.bad ? (s.t.includes('確かめが要ります') ? '確かめが要る' : '足せなかった') : /読み戻|記録/.test(s.t) ? '確かめ中' : '追加中') : s.bad ? (/^合わなかった/.test(s.t) ? '非公開' : s.t.startsWith(SER_PUBQ) ? '確かめが要る' : '出せなかった') : /公開して|記録を残/.test(s.t) ? '公開中' : /読み戻|付け直|親SKU|JAN と/.test(s.t) ? '確かめ中' : '作成中';
     return `<div role="status" style="font-size:${row ? 11.5 : 12}px;white-space:normal;color:${s.bad ? '#b3261e' : '#2b5fd9'}">${s.bad ? '⚠ ' : '<span class="smd-spin"></span>'}${row ? `<b>${esc(cc)}</b> ` : ''}<b>${ph}</b>：${esc(s.t)}</div>`;
@@ -54920,7 +55168,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     const kinds = [['all', ''], ['hw', '機種ごと'], ['gen', '世代・型ごと']], plan = {}; CQ_CCS.forEach(cc => { const t = g.k === serGroups(r)[0].k && serState(r, g, cc).st === 'short' ? serTgt(r, cc) : null; plan[cc] = serPlan(r, g, cc, t); });
     const grpBtns = kinds.map(([kd, lb]) => { const l = gs.filter(x => (x.kind || 'all') === kd); return l.length ? `${lb ? `<span class="smd-dim" style="font-size:11.5px;margin-left:8px">${lb}</span>` : ''}${l.map(x => `<button type="button" class="smd-btn${x.k === g.k ? ' b-write' : ''}" data-ser="grp" data-v="${esc(x.k)}" aria-pressed="${x.k === g.k}" style="font-size:12px;padding:3px 10px"><span>${esc(kd === 'all' ? '全体' : x.label || x.k)}</span>${Number(x.n) ? ' ' + Number(x.n) : ''}</button>`).join('')}` : ''; }).join('');
     const ccs = CQ_CCS.filter(cc => serShops(cc).length || (g.state || {})[cc]), usable = CQ_CCS.filter(cc => works.some(w => (w.price || {})[cc] || serDup(w, cc)));
-    const cell = (w, cc) => { const d = serDup(w, cc); if (d) return `<td style="padding:3px 6px;text-align:center" title="${esc(d)}">${serTag('重複', '#b06000')}</td>`; const p = (w.price || {})[cc], x0 = plan[cc].drop.find(z => z.id === w.id && /値段の幅|上限|赤字/.test(z.why)), x = x0 || plan[cc].works.find(z => z.id === w.id && z.thin), xt = !x ? '' : [x.why, x.gp === undefined ? '' : '今の粗利 ' + fmtJpy(x.gp) + (x.thin ? '（¥1,500 まであと' + fmtJpy(SER_LINE - x.gp) + '）' : '')].filter(Boolean).join('・'); return `<td style="padding:3px 6px;text-align:right"><input type="text" inputmode="decimal" data-ser="price" data-id="${esc(w.id)}" data-cc="${cc}" value="${esc(p == null ? '' : String(p))}" aria-label="${esc(cc + ' ' + w.en)}" style="width:72px;text-align:right;font-size:12px;padding:2px 4px${x ? ';border-color:#b06000;color:#b06000' : ''}"${x ? ` title="${esc(xt)}"` : ''}>${x && x.lineP ? `<div><button type="button" class="smd-btn" data-ser="linep" data-id="${esc(w.id)}" data-cc="${cc}" data-v="${x.lineP}" title="粗利 ¥1,500 に届く値段にする" style="font-size:10.5px;padding:0 6px;white-space:nowrap">→ ${x.lineP.toLocaleString()}</button></div>` : ''}</td>`; };
+    const cell = (w, cc) => { const d = serDup(w, cc); if (d) return `<td style="padding:3px 6px;text-align:center" title="${esc(d)}">${serTag('重複', '#b06000')}</td>`; const p = (w.price || {})[cc], x0 = plan[cc].drop.find(z => z.id === w.id && /値段の幅|上限|赤字/.test(z.why)), x = x0 || plan[cc].works.find(z => z.id === w.id && z.thin), xt = !x ? '' : [x.why, x.gp === undefined ? '' : '今の粗利 ' + fmtJpy(x.gp) + (x.thin ? '（' + fmtJpy(serLineOf(cc, w.cost)) + ' まであと' + fmtJpy(serLineOf(cc, w.cost) - x.gp) + '）' + (w.cost > SER_ASK ? '・値段は自分で決めてください（仕入れ¥10,000超は案を出しません）' : '') : '')].filter(Boolean).join('・'); return `<td style="padding:3px 6px;text-align:right"><input type="text" inputmode="decimal" data-ser="price" data-id="${esc(w.id)}" data-cc="${cc}" value="${esc(p == null ? '' : String(p))}" aria-label="${esc(cc + ' ' + w.en)}" style="width:72px;text-align:right;font-size:12px;padding:2px 4px${x ? ';border-color:#b06000;color:#b06000' : ''}"${x ? ` title="${esc(xt)}"` : ''}>${x && x.lineP ? `<div><button type="button" class="smd-btn" data-ser="linep" data-id="${esc(w.id)}" data-cc="${cc}" data-v="${x.lineP}" title="粗利 ${fmtJpy(serLineOf(cc, w.cost))} に届く値段にする" style="font-size:10.5px;padding:0 6px;white-space:nowrap">→ ${x.lineP.toLocaleString()}</button></div>` : ''}</td>`; };
     const rows = works.map(w => { const dupAll = usable.length && usable.every(cc => serDup(w, cc)), lack = [!w.img && '写真なし', !(Number(w.cost) > 0) && '仕入れ目安なし', !serIdOk(w) && 'JAN・型番なし', String(w.en || '').length > 30 && '名前が30字超え'].filter(Boolean), on = !off.has(w.id) && !dupAll;
       return `<tr style="border-top:1px solid #eee${on ? '' : ';opacity:.55'}"><td style="padding:3px 6px;text-align:center"><input type="checkbox" data-ser="on" data-id="${esc(w.id)}" aria-label="${esc(w.en)}"${on ? ' checked' : ''}${dupAll ? ' disabled' : ''}></td><td style="padding:3px 6px">${serPic(w.img, 44, w.en)}</td>
         <td style="padding:3px 6px;min-width:220px"><input type="text" data-ser="en" data-id="${esc(w.id)}" value="${esc(w.en)}" aria-label="明細名（30字まで）" title="${String(w.en || '').length}／30字" style="width:100%;font-weight:700;font-size:12px;padding:2px 4px${String(w.en || '').length > 30 ? ';border-color:#b3261e' : ''}">${w.ja ? `<div class="smd-dim" style="font-size:11px">${esc(w.ja)}</div>` : ''}<div>${lack.concat((w.flag || []).filter(f => f !== '相場なし')).filter((v, i, a) => a.indexOf(v) === i).map(t => serTag(t, /^目安を確認済み/.test(t) ? '#1a7f37' : '#b3261e')).join(' ')}${addIds.has(w.id) ? ` <button type="button" class="smd-btn" data-ser="unadd" data-id="${esc(w.id)}" style="font-size:10.5px;padding:0 6px">取り消す</button>` : ''}</div></td>
@@ -59862,13 +60110,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     ['ceil', '🟣 この国で出せる値段の上限を超えている（上限まで下げる）', '#8e24aa', '上限まで下げる'], ['ok', '🟢 目標の粗利に届いている', '#1e8e3e', ''], ['nodata', '⚪ 仕入れ額が分からない・判断材料が足りない', '#9aa4b0', ''],
   ];
   const PA_CATS_OLD = { thin: '🟠 利益が薄い（前の決め）', over: '🟡 上げすぎ（前の決め）', room: '🔵 値上げの余地（前の決め）' };
-  const PA_FRONT_HI = 700, PA_LINE_MIN = 1500, PA_LINE_HICOST = 3000, PA_LINE_RATE = 0.5;
+  const PA_FRONT_HI = 700, PA_LINE_MIN = SRC_CAP_LINE, PA_LINE_HICOST = SRC_CAP_HICOST, PA_LINE_RATE = SRC_CAP_RATE;
   /* ★2026-11-06 事業本部（本人が決めた値段の設定）：app_kv price_lock の明細（item_id|model_id）は、値付けの見直しで提案も書き込みもしない（🔒 本人の値段）。GAS も書く前に止める */
   const paLockOf = e => (e && PA.lock) ? (PA.lock[String(e.item_id) + '|' + String(e.model_id || 0)] || null) : null;
   const paCanEdit = e => !!(e && e.status === 1 && e.cost != null && e.k > 0 && e.rNow > 0 && e.price > 0 && !PA_REQ_RE.test(String(e.name || '')) && !paLockOf(e));
   const paHasTo = e => !!(e && !paLockOf(e) && (e.sug != null || (PA.edit[e.key] > 0 && paCanEdit(e))));   /* 書ける値段がある＝提案がある、か打った値段がある */
   const paSlotOf = e => frontSlotFlag(PA.front, e.cc, e.shop_id, e.item_id, e.model_id, String(e.model_id || 0) === '0' ? e.psku : e.sku);
-  const paFrontHand = e => { const F = PA.front || {}; return paSlotOf(e) ?? !!((F.keys && F.keys[e.key]) || (paSkuKey(e.sku) && F.skus && F.skus[paSkuKey(e.sku)])); };
+  /* 人が付けたフロントの印。F＝app_kv front_items の中身（値付けの見直しと商品別の利益で同じ） */
+  const frontHandIn = (F, e) => frontSlotFlag(F, e.cc, e.shop_id, e.item_id, e.model_id, String(e.model_id || 0) === '0' ? e.psku : e.sku) ?? !!((F.keys && F.keys[e.key]) || (paSkuKey(e.sku) && F.skus && F.skus[paSkuKey(e.sku)]));
+  const paFrontHand = e => frontHandIn(PA.front || {}, e);
   const paLineOf = e => e.front ? paFrontCfg().floor : isShop3(e.shop_id) ? shop3Line(e.cost, e.k > 0 && e.price > 0 && e.rNow > 0 ? shop3ShipK(e) : shop3Ship(e.cc, e.weightG) / Math.max(1, Number(e.nIts) || 1)) : Math.max(PA_LINE_MIN, e.cost > PA_LINE_HICOST ? Math.round(e.cost * PA_LINE_RATE) : 0);
   const PA = { cc: '', ccs: [], shops: [], cat: 'act', q: '', sort: 'score', dir: -1, sub: 'adj', data: null, at: 0, busy: null, sel: new Set(), edit: {}, limit: 200, chart: null };
   try { const s0 = JSON.parse(localStorage.getItem('smdPA') || '{}'); ['cc', 'cat', 'sort', 'dir', 'sub', 'ccs', 'shops'].forEach(k => { if (s0[k] != null) PA[k] = s0[k]; }); } catch (_) {}
@@ -63361,7 +63611,15 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               let ar = null;
               for (let tr = 0; tr < 3; tr++) { if (tr) await new Promise(r => setTimeout(r, 8000)); ar = await openapiAddVariation(nsid, nid, { option: e.vari || e.name, price: want, stock: live.stock, sku: e.sku || '' }); if (ar && ar.ok) break; if (!/tier_index/i.test(String((ar && ar.error) || ''))) break; }
               if (!ar || !ar.ok) throw new Error(esc(mark) + '（' + nid + '）は作れましたが、明細を入れられませんでした（元はそのまま）：' + paErrJa(String((ar && ar.error) || '失敗')));
-              try { const gm = await openapiGetModels(nsid, nid); const t = ((gm && gm.models) || []).find(m => String(m.name || '').trim().toLowerCase() === 'test'); if (t) await gasCallShift({ action: 'delete_variation_shift', token: settings.writeToken, shop_id: nsid, item_id: nid, mids: String(t.model_id), vnames: 'test' }, 300000); } catch (_) {}   // 複製の仮の明細「test」を消す
+              /* ★2026-12-27 05（台帳のずれの元）：複製の仮の明細「test」を消す。前は断られても黙って進んだ → GAS が「何もしていない」と断った時だけ（並べ替えを送った後の失敗は除く）、15秒待って今の番号と名前を読み直し、1回だけやり直す。だめなら理由を下の止める文に出す。
+                 今の番号と名前が合わなければ GAS が断るので、ほかの明細は消えない。移した明細の番号は、この後で読み直す */
+              let testWhy = '';
+              for (let kT = 0; kT < 2; kT++) {
+                if (kT) { say('<span class="smd-dim"><span class="smd-spin"></span>仮の明細 test を消し直しています…</span>'); await new Promise(z => setTimeout(z, 15000)); }
+                let sentT = false;
+                try { const gm = await openapiGetModels(nsid, nid); if (!gm || !Array.isArray(gm.models)) throw new Error('明細を読めません'); const t = gm.models.find(m => String(m.name || '').trim().toLowerCase() === 'test'); if (t) { sentT = true; await gasCallShift({ action: 'delete_variation_shift', token: settings.writeToken, shop_id: nsid, item_id: nid, mids: String(t.model_id), vnames: 'test' }, 300000); } testWhy = ''; break; }
+                catch (eT) { const mT = String((eT && eT.message) || eT); testWhy = '（' + mT.replace(/[<>&"]/g, '').slice(0, 90) + '）'; if (sentT && (!/何も(?:消)?していません/.test(mT) || /並べ替え/.test(mT))) break; }
+              }
               let imgOk = !img; if (img) { try { const ir = await openapiSetVariationImage(nsid, nid, e.vari || e.name, img); imgOk = !!(ir && ir.ok); } catch (_) {} }
               /* ★2026-10-22 本人「非公開じゃなくて公開」：本物の明細を入れて test を消した後に公開する */
               /* ★2026-10-22 レビュー：test を消すのに失敗しても公開へ進むと、在庫1の「test」が買える＝Shopee を読み直して test が無い時だけ公開する */
@@ -63376,7 +63634,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               /* ★11/13 事業本部のレビュー5：別の店に作った②には親SKU を付ける（🤖の家族に入るように・shopee-openapi-sync.gs の複製と同じ） */
               if (nsid !== String(sid) && e.psku) { try { await gasCall({ action: 'update_item', token: settings.writeToken, shop_id: nsid, item_id: nid, sku: String(e.psku) }, 60000); } catch (_) {} }
               /* ★11/13 事業本部のレビュー2・3・全体レビュー高4：test が残る・公開できない時は元から外さずに止める。元を在庫0にしてから公開し、公開できなければ元の在庫を戻す */
-              if (testLeft) { await stop2('仮の明細「test」が消えていない（読めなかった）ので、' + mark + '（' + nid + '）は非公開のままにしました。元の明細はそのまま売れます。' + mark + 'を使う時は、Seller Center で test を消し、元の今の在庫の数（作る前は ' + live.stock + '）を控え、先に元の明細を在庫0にしてから、' + mark + 'の在庫をその数にして公開し、その後で元から外してください', live.stock); return; }
+              if (testLeft) { await stop2('仮の明細 test が残っています' + ((typeof testWhy === 'string' && testWhy) || '（消えたかを読めない時も、こう出ます）') + '。' + mark + '（' + nid + '）は非公開のままにしました。元の明細はそのまま売れます。' + mark + 'を使う時は、Seller Center で test を消し、元の今の在庫の数（作る前は ' + live.stock + '）を控え、先に元の明細を在庫0にしてから、' + mark + 'の在庫をその数にして公開し、その後で元から外してください', live.stock); return; }
               const setSrc = async (v) => { try { await openapiUpdate('update_stock', { shop_id: sid, item_id: e.item_id, model_id: String(e.model_id), model_name: String(e.vari || e.name || ''), stock: v }); return true; } catch (eZ) { await new Promise(r => setTimeout(r, 8000)); try { const lv2 = await paLiveSrc(sid, e); return lv2.stock === v; } catch (_) { return false; } } };
               let liveB = null; try { liveB = await paLiveSrc(sid, e); } catch (_) {}
               if (!liveB) { await stop2('元の明細を読み直せなかったので、' + mark + '（' + nid + '）は非公開のままにしました（元はそのまま売れます・作る前の在庫は ' + live.stock + '）。' + use2('元の今の在庫と同じ数'), live.stock); return; }
@@ -64774,13 +65032,26 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       ensureProductIds().then(() => { pidRekeyAfterShift(itemId, r); if (!productIds) try { toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めず付け替えていません（出品一覧を開き直してください）', 8000); } catch (_) {} }).catch(() => { try { pidRekeyAfterShift(itemId, r); toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めず付け替えていません', 8000); } catch (_) {} });
       return 0; }   /* 古い GAS（moves を返さない）・末尾だけの削除は何もしない */
     const id = String(itemId), K = mid => 'id:' + id + '#' + mid; let n = 0;
+    /* ★2026-12-27 05（台帳のずれの元）：当てた跡（どの削除を当てたか）を、台帳と同じ1回の保存に入れる＝「中身は動いたのに印が無い」「印だけある」が起きない。跡は9日で消す。
+       f は、中身の無い行を間引く前の版のタブに消されないための物 */
+    const tok = String(r.tok || ''), SRK = 'sr:' + id;
+    const srAdd = o => { const w = {}, nowS = Math.round(Date.now() / 1000); Object.keys(o || {}).forEach(x => { if (nowS - Number(o[x]) < 9 * 86400) w[x] = o[x]; }); w[tok] = nowS; return w; };
+    if (tok && !r.skipPid && productIds && kvOk.product_ids && ((productIds[SRK] || {}).sr || {})[tok]) r.skipPid = true;
+    const k0No = () => lstMeta !== null && !window._lstMetaLoading && kvOk.listing_meta && !Object.keys((lstMeta[id] || {}).keep0m || {}).length;   /* 当てる時、在庫0固定は1つも無かった */
+    const k0Go = m0 => {   /* 在庫0固定（keep0m）も同じ形。n0＝JAN を当てた時に固定が無かった＝今ある固定は後から人が付けた物なので動かさない */
+      if (tok && ((m0.k0r || {})[tok] || (((productIds || {})[SRK] || {}).n0 || {})[tok])) return;
+      r.__k0Undo = { id, k0: Object.assign({}, m0.keep0m), k0r: m0.k0r }; const k0 = Object.assign({}, m0.keep0m), nk0 = Object.assign({}, m0.keep0m);
+      r.moves.forEach(mv => { if (k0[mv[0]]) nk0[mv[1]] = true; else delete nk0[mv[1]]; }); (r.gone || []).forEach(t => { delete nk0[t]; });
+      m0.keep0m = nk0; if (tok) m0.k0r = srAdd(m0.k0r); r.__metaP = saveListingMeta();
+    };
     if (r.skipPid) r.__pidSaveP = Promise.resolve(true);   /* ★12/26 高5：JAN の台帳はもう当たっている（保存は通ったが、在庫0固定の方が残った時） */
     else if (productIds && !kvOk.product_ids) { r.__rekeyed = false; try { toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めていないので付け替えていません（出品一覧を開き直すと付け替えます）', true); } catch (_) {} }   /* ★11/7 全体レビュー 中1：保存できない時は手元も変えない */
     else if (productIds) {
       const snap = {}; r.moves.forEach(mv => { snap[mv[0]] = productIds[K(mv[0])]; });   /* 先に全部控えてから書く（連鎖で1つずつずれない） */
-      const undo = {}; r.moves.forEach(mv => { undo[K(mv[1])] = productIds[K(mv[1])]; }); (r.gone || []).forEach(t => { undo[K(t)] = productIds[K(t)]; });   /* ★中1：保存が通らなかった時に戻す元 */
+      const undo = {}; r.moves.forEach(mv => { undo[K(mv[1])] = productIds[K(mv[1])]; }); (r.gone || []).forEach(t => { undo[K(t)] = productIds[K(t)]; }); if (tok) undo[SRK] = productIds[SRK];   /* ★中1：保存が通らなかった時に戻す元 */
       r.moves.forEach(mv => { if (snap[mv[0]] !== undefined) productIds[K(mv[1])] = snap[mv[0]]; else delete productIds[K(mv[1])]; n++; });
       (r.gone || []).forEach(t => { if (productIds[K(t)] !== undefined) { delete productIds[K(t)]; n++; } });
+      if (tok) { const s0 = productIds[SRK] || {}; productIds[SRK] = { f: { shift: '1' }, sr: srAdd(s0.sr), n0: k0No() ? srAdd(s0.n0) : s0.n0, at: Date.now() }; if (!productIds[SRK].n0) delete productIds[SRK].n0; }
       try { _pidDupCache = null; } catch (_) {}
       const pSaveR = saveProductIds();
       /* ★11/7 全体レビュー 中1：保存が通らなければ手元の台帳を元に戻す（前は付け替え済みのまま＝10分後に同じ付け替えをもう一度当てて2つずれ、次の保存で Supabase に載っていた）。
@@ -64791,10 +65062,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     /* ★2026-11-04 全体レビュー 新-2：在庫0固定（listing_meta）がまだ読めていない・読み込み中なら、読み終わるまで待ってから付け替える（最大2分） */
     if (!r.skipMeta && (lstMeta === null || window._lstMetaLoading) && !r.__metaWait) { r.__metaWait = true; let tries = 0;
       const again = () => { tries++; if ((lstMeta === null || window._lstMetaLoading) && tries < 24) { if (lstMeta === null && typeof lstLoadMeta === 'function' && tries === 1) { try { lstLoadMeta(); } catch (_) {} } setTimeout(again, 5000); return; }
-        if (r.__k0Cancel) return; const mt2 = lstMeta && lstMeta[id]; if (mt2 && mt2.keep0m && kvOk.listing_meta) { r.__k0Undo = { id, k0: Object.assign({}, mt2.keep0m) }; const k0 = Object.assign({}, mt2.keep0m), nk0 = Object.assign({}, mt2.keep0m); r.moves.forEach(mv => { if (k0[mv[0]]) nk0[mv[1]] = true; else delete nk0[mv[1]]; }); (r.gone || []).forEach(t => { delete nk0[t]; }); mt2.keep0m = nk0; r.__metaP = saveListingMeta(); } };
+        if (r.__k0Cancel) return; const mt2 = lstMeta && lstMeta[id]; if (mt2 && mt2.keep0m && kvOk.listing_meta) k0Go(mt2); else if (tok && k0No() && productIds && kvOk.product_ids && (productIds[SRK] || {}).sr) { productIds[SRK] = Object.assign({}, productIds[SRK], { n0: srAdd(productIds[SRK].n0) }); saveProductIds(); } };
       setTimeout(again, 3000); }
     const mt = (lstMeta && !window._lstMetaLoading && !r.skipMeta) ? lstMeta[id] : null;
-    if (mt && mt.keep0m) { r.__k0Undo = { id, k0: Object.assign({}, mt.keep0m) }; const k0 = Object.assign({}, mt.keep0m), nk0 = Object.assign({}, mt.keep0m); r.moves.forEach(mv => { if (k0[mv[0]]) nk0[mv[1]] = true; else delete nk0[mv[1]]; }); (r.gone || []).forEach(t => { delete nk0[t]; }); mt.keep0m = nk0; r.__metaP = saveListingMeta(); }
+    if (mt && mt.keep0m) k0Go(mt);
     /* ★2026-11-15 05（全面改修2・型F/G）：後から当てる道の成否＝JAN の台帳と在庫0固定の、その回の保存が両方通ったか。どちらかが通らなければ両方を元へ戻し（通っていた方は戻した中身を書き直す）、false を返す。
        戻す時は lstMeta[id] を引き直す（保存のたびに lstMeta の中身の物は作り直される）。同じ回に何件も当てた時は後の物から戻す */
     if (r.revertOnFail && r.__pidSaveP) {
@@ -64807,7 +65078,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         await new Promise(z => setTimeout(z, (60 - Math.min(60, seq)) * 20));
         r.__k0Cancel = true;
         Object.keys(undo).forEach(k => { if (undo[k] === undefined) delete productIds[k]; else productIds[k] = undo[k]; }); r.__rekeyed = false; try { _pidDupCache = null; } catch (_) {}
-        if (r.__k0Undo) { const m9 = lstMeta && lstMeta[r.__k0Undo.id]; if (m9) m9.keep0m = Object.assign({}, r.__k0Undo.k0); }
+        if (r.__k0Undo) { const m9 = lstMeta && lstMeta[r.__k0Undo.id]; if (m9) { m9.keep0m = Object.assign({}, r.__k0Undo.k0); if (r.__k0Undo.k0r) m9.k0r = r.__k0Undo.k0r; else delete m9.k0r; } }
         if (okP) { try { saveProductIds(); } catch (_) {} }
         if (r.__k0Undo) { try { saveListingMeta(); } catch (_) {} }
         try { toast('⚠ JAN の台帳・在庫0固定の付け替えを保存できなかったので、手元も元に戻しました（次に読み直した時にもう一度付け替えます）', 8000); } catch (_) {}
@@ -74574,6 +74845,13 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     // 画像ホバー拡大は全ページ共通の setupImageZoom() に統一（下部で起動）
   }
 
+  /* 💹利益明細と🏆商品別の利益が読む物（入金・仕入れ・在庫）。列を足す時はここだけ */
+  const pfInvRead_ = () => sbGetAll('inventory', 'select=item_id,sku,shopee_sn,price,supplier,supplier_url,status,bin,proof,name,name_supplier&shopee_sn=not.is.null&order=item_id');
+  const pfMoneyReads_ = () => [
+    sbGetAll('income', 'select=cc,sn,amount,amount_initial,amount_at,amount_initial_at,fee_total,buyer_paid,fees' + FIN_ADJ_SELECT),
+    sbGetAll('costs', 'select=cc,sn,cost,deposit,deposit_init,cost_at,self_transit_at,wb_count,wb_first_at,wb_last_at'),
+    pfInvRead_(),
+  ];
   async function renderProfit(force) {
     pfBind();
     if (!force) { try { finSyncPfSel(); } catch (_) {} }   /* ★2026-11-15 月を1つに：開いた時は入出金で選んだ月に合わせる（裏で一時的に月を差し替える呼び出しは force＝合わせない） */
@@ -74597,9 +74875,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         pf._failIssues = false; pf._failSheet = false; pf._failReturns = false;   /* 前回の失敗を引きずらない */
         let [orders, income, costs, inv, prods, sheetKv, issues, returns, expRowsPf, finRetKv, finScanKv] = await Promise.all([
           sbGetAll('orders', `select=cc,sn,order_id,total,items,order_date,order_ts,buyer,status,tracking,tab,cancel_reason,shop_id&order_date=gte.${startW}&order_date=lt.${endW}&order=order_date.desc`),   /* ★11/21 全体レビュー高1：店の絞り（famNoOfShop(o.shop_id)）に shop_id が要る＝無いと「店:」を選ぶと必ず0件だった */
-          sbGetAll('income', 'select=cc,sn,amount,amount_initial,amount_at,amount_initial_at,fee_total,buyer_paid,fees' + FIN_ADJ_SELECT),
-          sbGetAll('costs', 'select=cc,sn,cost,deposit,deposit_init,cost_at,self_transit_at,wb_count,wb_first_at,wb_last_at'),
-          sbGetAll('inventory', 'select=item_id,sku,shopee_sn,price,supplier,supplier_url,status,bin,proof,name,name_supplier&shopee_sn=not.is.null&order=item_id'),
+          ...pfMoneyReads_(),
           sbGetAll('products', 'select=cc,item_id,name&order=item_id'),
           sbGetAll('app_kv', 'select=v&k=eq.profit_sheet').catch(() => { pf._failSheet = true; return []; }),  // 📗利益計算表(月次スプシ)の取り込み値：仕入額/仕入元/URL/在庫No/PayPal差分
           // ★読めなかった時に空で進むと、確定済みの段階が全部消えて
@@ -74634,7 +74910,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       // 期間データはキャッシュ。在庫連携(shopee_sn)は120秒に1回だけ更新（毎タブ切替での在庫再取得を解消）
       if (force || !pf._invAt || Date.now() - pf._invAt > 120000) {
         try {
-          const inv = await sbGetAll('inventory', 'select=item_id,sku,shopee_sn,price,supplier,supplier_url,status,bin,proof,name,name_supplier&shopee_sn=not.is.null&order=item_id');
+          const inv = await pfInvRead_();
           pfSetInvMap(inv); pf._invAt = Date.now();
         } catch (e) {}
       }
@@ -74656,9 +74932,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   async function prEnsureMaps(force) {
     if (!force && pf.incMap && pf.incMap.size && pf.costMap && pf.invMap && pf._invAt) return;   /* 💹利益明細を開いた後なら、もう読んである物を使う（在庫の紐付けが動いた印 _invAt=0 の時は読み直す） */
     const [income, costs, inv, sheetKv, issues] = await Promise.all([
-      sbGetAll('income', 'select=cc,sn,amount,amount_initial,amount_at,amount_initial_at,fee_total,buyer_paid,fees' + FIN_ADJ_SELECT),
-      sbGetAll('costs', 'select=cc,sn,cost,deposit,deposit_init,cost_at,self_transit_at,wb_count,wb_first_at,wb_last_at'),
-      sbGetAll('inventory', 'select=item_id,sku,shopee_sn,price,supplier,supplier_url,status,bin,proof,name,name_supplier&shopee_sn=not.is.null&order=item_id'),
+      ...pfMoneyReads_(),
       sbGetAll('app_kv', 'select=v&k=eq.profit_sheet').catch(() => { pf._failSheet = true; return []; }),
       sbGetAll('order_issues', 'select=cc,sn,stage,reason,refund_jpy,refund_date,created_at').catch(() => { pf._failIssues = true; return []; }),
     ]);
@@ -74677,6 +74951,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       try { const mk = await sbGetAll('app_kv', 'select=v&k=eq.prank_merge'); PR.merge = (mk && mk[0] && mk[0].v) || {}; } catch (_) { PR.merge = undefined; }
       /* ★2026-11-06 全体レビュー：本人の値段は控え price_lock（GAS・値付けの見直しと同じ）から。直書きの PR_OWNER_PRICE は読めない時の予備 */
       try { const pl = await sbGetAll('app_kv', 'select=v&k=eq.price_lock'); PR.lock = (pl && pl[0] && pl[0].v && pl[0].v.items) || {}; } catch (_) { PR.lock = null; }
+      try { const fk = await sbGetAll('app_kv', 'select=v&k=eq.front_items'); PR.fk = (fk && fk[0] && fk[0].v) || {}; } catch (_) { PR.fk = null; }   /* フロントの印。null＝読めなかった（印が無いとは決めない） */
       PR.orders = await sbGetAll('orders', 'select=cc,sn,order_id,total,items,order_date,order_ts,buyer,status,tracking,tab,cancel_reason,shop_id&order=order_date.desc');
       /* ★04 の線：10/20 以降に値段を変えた明細は「値段を変えた後の数がまだ無い」の印（12/4 まで）。GAS の「値段を書いた」（店|カタログ）と、ポータルの値付けの見直しの記録（国 品名30字▸明細: 前 → 後）。どちらも小さい（数十行） */
       PR.chg = { items: new Set(), names: new Set(), ok: true };
@@ -74731,7 +75006,24 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   const PR_OWNER_PRICE = [{ cc: 'BR', re: /skyward\s*sword/i, why: '本人が値段を決めた（R$326・11/5）' }];
   const PR_REF_UNTIL = '2026-12-04';
   const prRefNow = () => Date.now() <= Date.parse(PR_REF_UNTIL + 'T23:59:59+09:00');   /* 30日の数・売り切れまでの日数は、バケーションの7日（10/28〜11/3）が入るので、この日までは「参考」 */
-  function prThick(r) { const uc = r.cost / r.n, per = r.gross / r.n; return uc <= 1000 ? per >= 250 : uc <= 3000 ? per >= 1500 : per >= uc * 0.5; }
+  /* 線の種類は、売れた1点ごとに決める：'front'＝フロントの印・'shop3'＝第3・''＝ほか・'?'＝印を読めなかった。1行に混ざる時は、点数がいちばん多い種類（同じ点数なら厳しい方） */
+  function prKindOf(e) {
+    const F = PR.fk;
+    if (F && (frontHandIn(F, e) || (PA_FRONT_PSKU.test(e.psku) && !(e.cost > paFrontValues(F.cfg).candCost)))) return 'front';
+    return isShop3(e.shop_id) ? 'shop3' : F ? '' : '?';
+  }
+  const prKindTop = kd => ['', '?', 'shop3', 'front'].reduce((a, k) => ((kd && kd[k]) || 0) > ((kd && kd[a]) || 0) ? k : a, '');
+  const prTopCc = r => Object.keys(r.loc || {}).filter(c => r.loc[c].n > 0).sort((a, b) => r.loc[b].n - r.loc[a].n)[0] || '';   /* 売れた点数がいちばん多い国 */
+  /* 前の線（仕入れ¥1,000以下は¥250）のままにする所：印を読めなかった時と、線が未決の VN */
+  const prOldLow = (kd, cc) => kd === '?' || (kd === '' && cc === 'VN');
+  const prFloor = () => paFrontValues(PR.fk && PR.fk.cfg).floor;
+  function prLine(c, kd, cc) {
+    if (kd === 'front') return prFloor();
+    if (kd === 'shop3') return shop3Line(c, cc ? shop3Ship(cc) : 0);
+    return prOldLow(kd, cc) && c <= 1000 ? SRC_CAP_FRONT : srcLineOf(c);
+  }
+  const prThickAt = (per, uc, kd, cc) => per >= prLine(uc, kd, cc);
+  const prThick = r => prThickAt(r.gross / r.n, r.cost / r.n, prKindTop(r.kd), prTopCc(r));
   /* ★2026-11-05 事業本部・本人「売れた数や粗利の合計は全期間じゃないの？普通は」：全期間 1,988注文のうち入金が分からない 1,744件（古い月は入金明細の行が無い・利益管理表の写しは今月と先月だけ）。
      ①古い月の利益管理表（⭐ YYYYMM_shopee_利益管理表・{国}_p／{国}2_p）を、ボタンを押した時に月ごとに1回だけ読み、app_kv profit_sheet_old に控える（本番の costs には書かない）
      ②それでも無い物は価格計算と同じ式（priceProfitFor）で粗利を見込み、「見込み」の印を付ける。入金明細の取り直し（GAS の枠を食う）はしない。
@@ -74949,7 +75241,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const ms = (r.models || []).length ? r.models : [{ id: 0, n: '', price: r.price, stock: r.stock, sku: r.sku || r.parent_sku }];
       ms.forEach(m => {
         if (!m) return; const sku = String(m.sku || m.model_sku || '').trim(); const live = Number(r.status) === 1;   /* ★12/4 05-13：写真に使うのは公開中の出品だけ */
-        const inf = { cc, sku, n: String(m.n || ''), price: Number(m.price) || null, stock: Number(m.stock) || 0, shop: r.shop_id, ct: r.create_time || null };
+        const inf = { cc, sku, n: String(m.n || ''), price: Number(m.price) || null, stock: Number(m.stock) || 0, shop: r.shop_id, ct: r.create_time || null, psku: String(r.parent_sku || '').trim() };
         mInfo.set(cc + ':' + r.item_id + '#' + (m.id != null ? m.id : 0), inf);
         { const im = String(m.img || (!(r.models || []).length ? r.image : '') || '').trim(); if (im && live) { curImg.set(cc + ':' + r.item_id + '|' + prNorm(m.n || ''), im); curNmSet(cc + '|' + nmKeyOf(m.n ? String(r.name || '') + ' ' + m.n : String(r.name || '')), im); if (m.n) curNmSet(cc + '|m:' + nmKeyOf(m.n), im); } if (live && r.image && !curImg.has(cc + ':' + r.item_id + '|*')) curImg.set(cc + ':' + r.item_id + '|*', String(r.image)); }
         if (PR.group === 'prod') lstModels.push({ cc, item: r.item_id, mid: m.id, nm: String(r.name || ''), vr: String(m.n || ''), sku, inf });
@@ -75070,6 +75362,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           month.sold += q;
         }
         gr.byCc = gr.byCc || {}; const bc = gr.byCc[o.cc] || (gr.byCc[o.cc] = { nP: 0, n: 0, sales: 0, salesL: 0, ded: 0, cost: 0, gross: 0, vari: 0, last: '' }); bc.nP += q; if (d > bc.last) bc.last = d;
+        { const gone = mi0 && !nameOk, id = gone ? '' : String(it.item_id || ''), mid = String(it.model_id || 0), osku = String(it.sku || '').trim();   /* 番号が別の作品に移った明細は、番号では印を見ない */
+          const kd = prKindOf({ cc: o.cc, shop_id: o.shop_id, item_id: id, model_id: mid, key: o.cc + '|' + id + '|' + mid, sku: sku || osku, psku: (mi && mi.psku) || osku, cost: cost == null ? null : cost / u });
+          [gr, bc].forEach(x => { x.kd = x.kd || {}; x.kd[kd] = (x.kd[kd] || 0) + q; }); }
         gr.labels = gr.labels || {}; gr.labels[label] = (gr.labels[label] || 0) + q;
         gr.lcc = gr.lcc || {}; (gr.lcc[label] || (gr.lcc[label] = {}))[o.cc] = ((gr.lcc[label] || {})[o.cc] || 0) + q;
         gr.lnk = gr.lnk || {}; if (!gr.lnk[label]) gr.lnk[label] = 'nm:' + prNameKey(nm, vr);
@@ -75135,7 +75430,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const cts = inf.map(x => { const v = x.ct; if (v == null || v === '') return NaN; const n = Number(v); return isFinite(n) ? (n < 1e11 ? n * 1000 : n) : Date.parse(v); }).filter(x => isFinite(x));
       r.ageDays = cts.length ? Math.max(1, Math.round((now - Math.min(...cts)) / 86400000)) : null;
     });
-    /* 4つの箱（04 経営企画部の線）：厚い＝1点の仕入れで分ける（¥1,000以下は粗利¥250以上・¥3,000以下は¥1,500以上・¥3,000超は仕入れの50%以上）× よく売れる＝直近90日に2点以上
+    /* 4つの箱（04 経営企画部の線）：厚い＝1点の粗利が線（prLine）以上 × よく売れる＝直近90日に2点以上
        （出してから90日に満たない物は、出してからの日数で割って90日分に直す）。リクエスト品は箱に入れない。印の付いた物は箱には入れても候補から外す */
     rows.forEach(r => {
       r.n90adj = (r.ageDays != null && r.ageDays < 90) ? r.n90 * 90 / r.ageDays : r.n90;
@@ -75157,21 +75452,20 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   }
   /* ★2026-11-05 事業本部・本人「損益分岐点も欲しいですね」：価格計算と同じ式（priceProfitFor＝国ごとの手数料・SLS送料・固定控除・入金の為替）で、
      ①損益分岐の売り値（今の平均の仕入れ値＋1件の変動費で粗利0）②損益分岐の仕入れ値（今の平均の売り値で粗利0）
-     ③基準の線（10/25 の値付けの基準＝paLineOf と同じ：仕入れ¥1,000以下は¥250・それ以外は¥1,500・¥3,000超は仕入れの50%）になる売り値と仕入れの上限。
+     ③基準の線（prLine＝値付けの見直しの paLineOf と同じ決まり：フロントの印は¥250・第3は第3の線・ほかは¥1,500、¥3,000超は仕入れの50%）になる売り値と仕入れの上限。
      1件の変動費＝資材¥111＋国内送料¥79＋輸出許可証¥50＝約¥240（設定の置き場が無いので既定¥240・settings.prVarPerOrder があればそれ）。1点ずつに掛ける（2点以上の注文では多めに出る）。
      重さは⚙️設定の既定（価格計算と同じ）。 */
   const prVarPer = () => { const v = Object.assign({ pack: 111, ship: 79, permit: 50 }, settings.prVarParts || {}); return (Number(v.pack) || 0) + (Number(v.ship) || 0) + (Number(v.permit) || 0); };   /* 注文1件ごと（⚙️ 価格の設定に置き場） */
-  const prLine = (c) => c <= 1000 ? 250 : Math.max(1500, c > 3000 ? Math.round(c * 0.5) : 0);
-  function prBEFor(cc, avgC, avgSaleL, varPer) {
+  function prBEFor(cc, avgC, avgSaleL, varPer, kd) {
     const rg = regionByCc(cc); if (!rg || !(avgSaleL > 0)) return null;
     const prof = (c, p) => { try { const r = priceProfitFor(cc, c, p); return r && isFinite(r.profit) ? r.profit : NaN; } catch (_) { return NaN; } };
     const solveP = (c, want) => { let lo = 0, hi = Math.max(avgSaleL * 20, 1); if (!(prof(c, hi) >= want)) return null; for (let i = 0; i < 40; i++) { const m = (lo + hi) / 2; if (prof(c, m) >= want) hi = m; else lo = m; } return hi; };
     const V = (varPer != null && isFinite(varPer)) ? varPer : prVarPer(), payout0 = prof(0, avgSaleL);
     if (!isFinite(payout0)) return null;
     const beP = solveP(avgC + V, 0), beC = payout0 - V;
-    const line = prLine(avgC), lineP = solveP(avgC, line);
-    const c1 = Math.min(1000, payout0 - 250), c2 = (payout0 - 1500 > 1000) ? Math.min(3000, payout0 - 1500) : -Infinity, c3 = (payout0 / 1.5 > 3000) ? payout0 / 1.5 : -Infinity;
-    const cUp = Math.max(c1, c2, c3);
+    const line = prLine(avgC, kd, cc), lineP = solveP(avgC, line);
+    const c1 = (kd === 'front' || prOldLow(kd, cc)) ? Math.min(1000, payout0 - (kd === 'front' ? prFloor() : SRC_CAP_FRONT)) : -Infinity, c2 = Math.min(3000, payout0 - 1500), c3 = (payout0 / 1.5 > 3000) ? payout0 / 1.5 : -Infinity;
+    const cUp = kd === 'shop3' ? shop3Cap(payout0, shop3Ship(cc)) : Math.max(c1, c2, c3);
     return { cc, rate: rg.rateJpy, beP, beC, lineP, cUp: cUp > 0 ? cUp : 0, line, V };
   }
   const prBEc = (r) => (r._be === undefined ? (r._be = prBE(r)) : r._be);   /* 描くのと並べ替えで2回解かない（行は描くたびに作り直す） */
@@ -75179,10 +75473,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     be: r => { const b = prBEc(r); return b && b.beP != null ? b.beP * b.rate : null; } };
   function prBE(r) {   /* 売れた点数がいちばん多い国で出す */
     if (!(r.n > 0)) return null;
-    const ccs = Object.keys(r.loc || {}).filter(c => r.loc[c].n > 0).sort((a, b) => r.loc[b].n - r.loc[a].n);
-    if (!ccs.length) return null;
-    const cc = ccs[0], avgC = r.cost / r.n, avgSaleL = r.loc[cc].sum / r.loc[cc].n;
-    const be = prBEFor(cc, avgC, avgSaleL, (r.vari || 0) / r.n); if (!be) return null;
+    const cc = prTopCc(r); if (!cc) return null;
+    const avgC = r.cost / r.n, avgSaleL = r.loc[cc].sum / r.loc[cc].n;
+    const be = prBEFor(cc, avgC, avgSaleL, (r.vari || 0) / r.n, prKindTop(r.kd)); if (!be) return null;
     be.near = (r.gross / r.n) < be.line / 2;   /* 今の売り値が損益分岐に近い（粗利が基準の半分未満） */
     return be;
   }
@@ -75258,8 +75551,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       <div style="margin-top:4px"><b>回転</b>：直近30日 ${r.n30}点${prRefNow() ? '（参考）' : ''}・直近90日 ${r.n90}点${r.ageDays != null && r.ageDays < 90 ? '（出して ' + r.ageDays + '日＝90日分に直すと ' + (Math.round(r.n90adj * 10) / 10) + '点）' : ''}・全期間 ${r.nAll}点・売れる間隔の平均 ${r.gap != null ? Math.round(r.gap) + '日' : '—（1回だけ）'}・初めて売れた日 ${esc(r.first)}・今の在庫 ${r.stock != null ? r.stock : '—'}${r.sellOut != null ? '・今のペース（90日の点数÷83日）で約 ' + r.sellOut + '日で売り切れ' + (prRefNow() ? '（参考）' : '') : ''}<br><span class="smd-dim" style="font-size:11px">「出してから最初に売れるまでの日数」は、明細を足した日の記録（出品ログ）を読む必要があるので、まだ出していません。</span></div>
       <div style="margin-top:6px"><b>国ごと</b>（売り値・手数料・粗利・損益分岐・4つの箱は国ごとに違います）<div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12px;margin-top:3px"><thead><tr style="background:#eef1f4"><th style="padding:2px 6px">国</th><th style="padding:2px 6px;text-align:right">点数</th><th style="padding:2px 6px;text-align:right">売り値/点</th><th style="padding:2px 6px;text-align:right">手数料・送料など/点</th><th style="padding:2px 6px;text-align:right">仕入れ値/点</th><th style="padding:2px 6px;text-align:right">粗利/点</th><th style="padding:2px 6px;text-align:right">粗利の合計</th><th style="padding:2px 6px;text-align:right">損益分岐の売り値</th><th style="padding:2px 6px">箱</th><th style="padding:2px 6px">最後に売れた日</th></tr></thead><tbody>
       ${Object.keys(r.byCc || {}).sort((a, b) => (r.byCc[b].nP || 0) - (r.byCc[a].nP || 0)).map(c => { const b = r.byCc[c]; if (!(b.n > 0)) return `<tr style="border-top:1px solid #eee"><td style="padding:2px 6px">${c}</td><td style="padding:2px 6px;text-align:right">${b.nP}</td><td colspan="8" class="smd-dim" style="padding:2px 6px">粗利に入れられる注文がありません</td></tr>`;
-        const uc = b.cost / b.n, sl = b.salesL / b.n, be = prBEFor(c, uc, sl, b.vari / b.n), per = b.gross / b.n;
-        const thick = uc <= 1000 ? per >= 250 : uc <= 3000 ? per >= 1500 : per >= uc * 0.5, fast = ((r.cc90 || {})[c] || 0) >= 2, bx = PR_BOX[r.req ? '' : (fast ? (thick ? 'A' : 'B') : (thick ? 'C' : 'D'))];
+        const uc = b.cost / b.n, sl = b.salesL / b.n, kd = prKindTop(b.kd), be = prBEFor(c, uc, sl, b.vari / b.n, kd), per = b.gross / b.n;
+        const thick = prThickAt(per, uc, kd, c), fast = ((r.cc90 || {})[c] || 0) >= 2, bx = PR_BOX[r.req ? '' : (fast ? (thick ? 'A' : 'B') : (thick ? 'C' : 'D'))];
         return `<tr style="border-top:1px solid #eee"><td style="padding:2px 6px"><b>${c}</b></td><td style="padding:2px 6px;text-align:right">${b.nP}${b.nP !== b.n ? '<span class="smd-dim">（粗利 ' + b.n + '）</span>' : ''}</td><td style="padding:2px 6px;text-align:right">${fmtL(c, sl)} <span class="smd-dim">${yen(b.sales / b.n)}</span></td><td style="padding:2px 6px;text-align:right">${yen(b.ded / b.n)}</td><td style="padding:2px 6px;text-align:right">${yen(uc)}</td><td style="padding:2px 6px;text-align:right;color:${per < 0 ? '#d93025' : '#1a7f37'}">${yen(per)}</td><td style="padding:2px 6px;text-align:right">${yen(b.gross)}</td><td style="padding:2px 6px;text-align:right">${be && be.beP != null ? fmtL(c, be.beP) + ' <span class="smd-dim">' + yen(be.beP * be.rate) + '</span>' : '—'}${be && be.lineP != null ? '<br><span class="smd-dim" style="font-size:10.5px">目標の粗利 ' + fmtL(c, be.lineP) + '</span>' : ''}</td><td style="padding:2px 6px;white-space:nowrap">${bx ? bx[0] + ' ' + esc(bx[1].replace(/（.*$/, '')) : '—'}</td><td style="padding:2px 6px;white-space:nowrap">${esc(b.last)}</td></tr>`; }).join('')}
       </tbody></table></div><span class="smd-dim" style="font-size:11px">損益分岐＝価格計算と同じ式・1件の変動費 ¥${prVarPer()}（⚙️ 価格の設定の資材・国内送料・輸出許可証）を注文の点数で割って入れています。目標の粗利＝10/25 に決めた値付けの決まりの粗利になる売り値。国ごとの箱の「よく売れる」はその国の直近90日の点数で見ています。重さは⚙️設定の既定です。</span></div>
       <div style="margin-top:4px"><b>横展開</b>：${side}</div>
@@ -75416,6 +75709,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       <div class="prk-sum"><div class="t">📅 ${esc(prPeriodLabel())}・${esc(prBasisLabel())}・${PR.cc ? esc(PR.cc) + ' だけ（この国の注文だけで計算）' : 'すべての国'}${(PR.tier.big || PR.tier.nw) ? '・' + esc(hwTierLabel(PR.tier)) + ' だけ' : ''}</div>
         <div class="g">粗利の合計 <b class="${R.tot.gross < 0 ? 'prk-neg' : ''}" style="font-size:22px">${yen(R.tot.gross)}</b>　売れた ${(R.tot.unitsP || 0).toLocaleString()}点・粗利に入れた ${R.tot.units.toLocaleString()}点・${R.rows.length.toLocaleString()}件${R.tot.unitsOut ? ' ・ <span class="prk-warn"><span>粗利に入れられなかった</span> <b>' + R.tot.unitsOut.toLocaleString() + '</b><span>点</span></span>' : ''}${chkTxt}</div></div>
       ${PR.chg && !PR.chg.ok ? '<div class="prk-warn" style="font-size:12px;margin:2px 0">⚠ 値段を変えた記録を読めなかったので、その印は出ていません。</div>' : ''}
+      ${PR.fk ? '' : '<div class="prk-warn" style="font-size:12px;margin:2px 0">⚠ フロントの印を読めなかったので、仕入れ¥1,000以下はどれも¥250の線で見ています。</div>'}
       ${plAcctFiltered() ? '<div style="font-size:12px;margin:2px 0;color:#1f3d7a">ℹ 上部の対象アカウントで「' + esc(acctNowLabel()) + '」に絞っています。注文はその店の分だけで数えています（上を「全アカウント」にすると全店）。</div>' : ''}
       ${!R.rows.length ? (() => {   /* ★2026-11-21 05（本人「さっきみたいな、UI修正できるとこはして」）：0件の理由を表の上に（国と店の系統の食い違い・絞り込み・期間に注文が無い） */
         const F = PR.shop ? famInfo(PR.shop) : null, w = [];
@@ -75428,7 +75722,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         <span class="smd-dim" style="font-size:12px"><span>粗利に入れられなかった</span> <b>${R.tot.unitsOut.toLocaleString()}</b><span>点</span>${R.tot.unitsOut ? '（' + prUncountedBreakdown(R.tot.uncounted) + '）' : ''}。<span>未算入分は売れた数に含みます。未払いとキャンセルは集計外です。</span>${(() => { const m = (PR.old && PR.old.months) || {}; const ks = Object.keys(m); if (!ks.length) return '古い月の利益管理表はまだ読んでいません。'; const ok = ks.filter(k => m[k].ok).length; return '古い月の利益管理表：読めた ' + ok + 'か月・読めない ' + (ks.length - ok) + 'か月（' + ks.filter(k => !m[k].ok).sort().join('・') + '）。'; })()}</span>
  <button class="pr-old" style="margin-left:6px;padding:2px 8px;border:1px solid #c7cdd6;border-radius:6px;background:#fff;cursor:pointer;font-size:11.5px" title="入金明細が無い古い月の注文を、利益管理表（⭐ YYYYMM_shopee_利益管理表）の入金・仕入れで埋めます。月ごとに1回だけ読み、記録に置きます。ポータルの仕入れ値の表には書きません">📄 古い月の利益管理表を読む</button><br>
         <span class="smd-dim" style="font-size:12px">${R.tot.noSales ? '売上の額が空の注文 ' + R.tot.noSales + '件は、粗利には入れ、売り値の幅には入れていません。' : ''}${PR.group === 'prod' ? (R.pidOk ? '明細ごとに1行。国をまたいだ同じ明細は JAN→同じ写真→SKU→型番→名前（言葉の違いを外す）で1行にしています。同じカタログの別の明細は、SKU・JAN・写真が同じでもつなぎません。' : '明細ごとに1行。国をまたいだ同じ明細は 同じ写真→SKU→名前で1行にしています（JAN の台帳は出品の画面を開いた後に使います）。') : ''}</span></div>
-        <div class="smd-dim" style="font-size:11.5px;margin-bottom:8px">印（4つの箱・線は 04 経営企画部が決めた物）：<b>厚い</b>＝1点の仕入れ¥1,000以下は粗利¥250以上・¥3,000以下は¥1,500以上・¥3,000超は仕入れの50%以上／<b>よく売れる</b>＝直近90日に2点以上（国の合計・出してから90日に満たない物は90日分に直す）。リクエスト品は箱に入れません。本人が値段を決めた物・10/20 以降に値段を変えた物（12/4 まで）・全期間で1点だけ・在庫0 は、印を付けて候補から外します。${prRefNow() ? '30日の数と売り切れまでの日数は、バケーションの7日が入るので 12/4 までは参考です。' : ''}${PR.chg && !PR.chg.ok ? ' ⚠ 値段を変えた記録を読めなかったので、その印は出ていません。' : ''}表示だけで、値段の書き込みや出品はしません。行を押すと中身が開きます。</div>
+        <div class="smd-dim" style="font-size:11.5px;margin-bottom:8px">印（4つの箱・線は 04 経営企画部が決めた物）：<b>厚い</b>＝1点の粗利が、フロントの印がある品は¥250以上・第3は第3の線（¥500から）以上・ほかは¥1,500以上（仕入れ¥3,000超は仕入れの50%以上）。1行に混ざる時は、売れた点数が多い方の線で見ます。線が決まっていない VN は、仕入れ¥1,000以下を¥250で見ます／<b>よく売れる</b>＝直近90日に2点以上（国の合計・出してから90日に満たない物は90日分に直す）。リクエスト品は箱に入れません。本人が値段を決めた物・10/20 以降に値段を変えた物（12/4 まで）・全期間で1点だけ・在庫0 は、印を付けて候補から外します。${prRefNow() ? '30日の数と売り切れまでの日数は、バケーションの7日が入るので 12/4 までは参考です。' : ''}${PR.chg && !PR.chg.ok ? ' ⚠ 値段を変えた記録を読めなかったので、その印は出ていません。' : ''}表示だけで、値段の書き込みや出品はしません。行を押すと中身が開きます。</div>
       </div></details>
       ${PR.group === 'prod' && PR.pick ? `<div style="margin:6px 0;padding:6px 10px;border:1px solid #ee4d2d;border-radius:8px;background:#fdf0ec;font-size:12.5px">⇄ 「${esc(PR.pick.label)}」とまとめる行の「⇄ この行とまとめる」を押してください。<button class="pr-pickoff" style="margin-left:8px;padding:1px 8px;border:1px solid #c7cdd6;border-radius:5px;background:#fff;cursor:pointer;font-size:11.5px">やめる</button></div>` : ''}
       ${PR.group === 'prod' && PR.merge && (PR.merge.pairs || []).length ? `<details style="margin:6px 0;font-size:12px"><summary style="cursor:pointer;color:#5a6b8c">⇄ 手でまとめた行 ${(PR.merge.pairs || []).length}組（間違えた時はここで外せます）</summary>${(PR.merge.pairs || []).map((m, i) => `<div style="margin:3px 0 0 14px">${esc(m.la || m.a)} <span class="smd-dim">⇄</span> ${esc(m.lb || m.b)} <span class="smd-dim" style="font-size:10.5px">${esc(String(m.at || '').slice(0, 10))}</span> <button class="pr-unmg" data-i="${i}" style="margin-left:6px;padding:0 7px;border:1px solid #c7cdd6;border-radius:5px;background:#fff;cursor:pointer;font-size:11px">外す</button></div>`).join('')}</details>` : ''}
@@ -75878,9 +76172,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const oname = (o.items && o.items.map(it => (it.name || '') + ' ' + (it.variation || '')).join(' ')) || '';
       const ot = new Set(toks(oname));
       /* ★2026-10-03 機種の違う在庫を候補から外す（前は語の重なりだけ＝PS4の在庫がPS3の注文の原価に紐付いた）。機種は明細名→出品名の順で読む */
-      let ohw = ''; try { ohw = (o.items || []).map(it => invHwAuto(it.variation || '') || invHwAuto(it.name || '')).find(Boolean) || ''; } catch (_) {}
-      const cand = poolTok.map(p => { let s = 0; ot.forEach(w => { if (p.t.has(w)) s++; }); let vh = ''; try { vh = invHwAuto((p.v.name_supplier || '') + ' ' + (p.v.name || '')) || ''; } catch (_) {} return { v: p.v, s: s, hwOk: !ohw || !vh || vh === ohw }; }).filter(c => c.s >= 1 && c.hwOk).sort((a, b) => b.s - a.s).slice(0, 5);
-      return { o: o, oname: oname, cand: cand, sure: !!(cand[0] && cand[0].s >= 3 && (!cand[1] || cand[1].s < cand[0].s)) };
+      /* ★2026-12-27：出品名に機種が2つ以上（Wii / Wii U など）ある時は、どれかに合えば残す。2品以上の注文は、全部の品の機種を見る。前からの見方（ohw）で合う在庫を先に並べ（5件から押し出さない・最初に選ばれている物を変えない）、新しく並ぶ在庫には最初のチェックを付けない */
+      let ohw = '', ohws = []; try { ohw = (o.items || []).map(it => invHwAuto(it.variation || '') || invHwAuto(it.name || '')).find(Boolean) || ''; ohws = [...new Set((o.items || []).flatMap(it => invHwOrd(it.name, it.variation)))]; } catch (_) {}
+      const cand = poolTok.map(p => { let s = 0; ot.forEach(w => { if (p.t.has(w)) s++; }); let vh = ''; let vh0 = ''; try { const vn = (p.v.name_supplier || '') + ' ' + (p.v.name || ''); vh = invHwAll(vn)[0] || ''; vh0 = invHwAuto(vn); } catch (_) {} return { v: p.v, s: s, was: !ohw || !vh0 || vh0 === ohw, hwOk: !ohws.length || !vh || ohws.includes(vh) }; }).filter(c => c.s >= 1 && c.hwOk).sort((a, b) => b.was - a.was || b.s - a.s).slice(0, 5);
+      return { o: o, oname: oname, cand: cand, sure: !!(cand[0] && cand[0].was && cand[0].s >= 3 && (!cand[1] || !cand[1].was || cand[1].s < cand[0].s)) };
     });
     const withCand = rows.filter(r => r.cand.length);
     /* ★2026-10-24 レビュー#2：同じ在庫が2つ以上の注文の第一候補なら、2つ目からは最初のチェックを外す（両方に付けない） */
@@ -76545,7 +76840,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           //   商品名は日英が混ざるうえ、機種名や「Nintendo」「Used」など共通語が多くて似てしまうため。
           //   足切りは2段：①機種(ハード)が違うものは外す ②【機種を除いた"中身の語"が1つも一致しない物は外す】。
           //   ②が無いと、PS1コントローラーの注文に「PS1 メモリーカード」が全部66%で並ぶ（機種語だけで点が付くため）。
-          const oHw = invHwAuto(nm);
+          const oHws = invHwOrd(nm, btn.dataset.var || '');   /* ★2026-12-27：前は出品名の最初の1つだけ＝「Wii / Wii U」を WiiU と読み、手元の Wii の在庫を外していた */
           // Shopeeの英語/ポルトガル語名を、仕入れ検索と同じ辞書で日本語の検索語に寄せる
           const kwJa = (() => { try { return sourcingKeyword(nm, btn.dataset.var || ''); } catch (_) { return ''; } })();
           const norm = t => String(t || '').toLowerCase().replace(/[\s　・:：\-–—_/()（）\[\]【】。、,.]/g, '');
@@ -76562,12 +76857,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           const unused = inventory.filter(v => !String(v.shopee_sn || '').trim() && pfInvUsable(v));   // まだどの注文にも充てていない在庫だけ
           const score = v => {
             const iname = v.name_supplier || v.name || '';
-            const vHw = invHwAuto(iname);
+            const vHw = invHwAll(iname)[0] || '';
             const hit = hitOf(iname);
             let sc = simPair(nm, iname) || 0;
             if (hit != null) sc = Math.max(sc, hit * 0.85);          // 日本語の中身の語が一致していれば、そちらを採る
             let hwNg = false;
-            if (oHw && vHw) { if (oHw === vHw) sc += 0.18; else hwNg = true; }   // 機種が分かって食い違う＝別物
+            if (oHws.length && vHw) { if (oHws.includes(vHw)) sc += 0.18; else hwNg = true; }   // 機種が分かって食い違う＝別物（2つ以上ある時は、どれにも合わない物だけ）
             const pd = String(v.purchase_date || '').slice(0, 10);
             if (pd && od) {
               const d = dayDiff(pd, od);
@@ -76599,7 +76894,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
                 <button class="pf-invpick" data-id="${esc(x.v.item_id)}" data-sn="${av(sn)}" data-nm="${av(x.iname)}" style="flex:none;font-size:10px;padding:3px 9px;border:1px solid #7b52c4;background:#fff;color:#7b52c4;border-radius:6px;cursor:pointer;font-weight:700">充てる</button>
               </div>`;
           // 🔎 自動で当たらない時のために、在庫台帳をその場でキーワード検索できるようにする
-          const head = `<div style="font-weight:700;margin-bottom:5px">🔎 充てられそうな在庫${oHw ? ' <span style="font-size:10.5px;color:#7b52c4">機種 ' + esc(oHw) + '</span>' : ''} <span class="smd-dim" style="font-weight:400">（未使用の在庫のみ）</span></div>
+          const head = `<div style="font-weight:700;margin-bottom:5px">🔎 充てられそうな在庫${oHws.length ? ' <span style="font-size:10.5px;color:#7b52c4">機種 ' + esc(oHws.join('・')) + '</span>' : ''} <span class="smd-dim" style="font-weight:400">（未使用の在庫のみ）</span></div>
             <div style="display:flex;gap:5px;align-items:center;margin-bottom:5px">
               <input class="pf-invq" placeholder="商品名・在庫Noで検索（例: デュアルショック）" style="flex:1;min-width:0;padding:5px 8px;border:1px solid #d8cff0;border-radius:6px;font-size:11.5px">
               <span class="pf-invq-n smd-dim" style="font-size:10px;white-space:nowrap"></span></div>`;
@@ -79056,11 +79351,27 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
   function pcPageLabel() { try { const b = document.querySelector('#smd-nav button.on'); return (b ? b.textContent.replace(/\s+/g, ' ').trim() : String(state.page || '')).slice(0, 24); } catch (_) { return ''; } }
   async function pcKvPut(k, v) { const key = settings.sbSecret; if (!key) return false; const r = await fetch(`${SB_URL}/rest/v1/app_kv?on_conflict=k`, { method: 'POST', headers: { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, body: JSON.stringify([{ k: k, v: v, updated_at: new Date().toISOString() }]) }); return r.ok; }
   async function pcKvRead() { const key = settings.sbSecret || settings.sbKey; const r = await fetch(`${SB_URL}/rest/v1/app_kv?select=k,v&k=like.pc_*`, { headers: { apikey: key, Authorization: 'Bearer ' + key } }); if (!r.ok) throw new Error('HTTP ' + r.status); const a = await r.json(); if (!Array.isArray(a)) throw new Error('bad'); return a; }
+  /* 居場所の印 pc_presence_<id>：前にあるタブの画面を書く。書くのは、中身が変わった時か、前に書いてから5分たった時だけ。
+     控えは同じ Chrome のタブで共有＝先に気づいた1枚が書き、ほかのタブは書かない（読みは今までどおり2分ごと＝担当の確かめは5分で切れるため）。
+     GAS の見張りは2時間・もう1台の引き継ぎは10分で見るので、5分ごとで足りる。控えが読めない時は毎回書く（前の動き） */
+  const PC_TAB_ = Math.random().toString(36).slice(2, 10), PC_KEEP_MS = 5 * 60000;
+  function pcSeen_(now) {
+    const mine = { tab: PC_TAB_, t: now, page: pcPageLabel(), pageKey: String(state.page || ''), hidden: !!document.hidden };
+    try {
+      const v = JSON.parse(localStorage.getItem('smdPcSeen') || 'null');
+      if (mine.hidden && v && v.tab !== PC_TAB_ && now >= v.t && now - v.t < 6 * 60000) return v;   /* 裏のタブは、前のタブ（最後に見ていたタブ）の画面を上書きしない。6分とだえたら代わる */
+      localStorage.setItem('smdPcSeen', JSON.stringify(mine));
+    } catch (_) {}
+    return mine;
+  }
+  const pcSig_ = o => JSON.stringify([o.id, o.label, o.page, o.pageKey, o.hidden, o.depAuto]);
+  function pcSent_(o, now) { try { const s = JSON.parse(localStorage.getItem('smdPcSent') || 'null'); return !!s && s.sig === pcSig_(o) && now >= s.at && now - s.at < PC_KEEP_MS; } catch (_) { return false; } }
   async function pcBeat(claim) {
     if (!settings.sbKey || (typeof demoOn === 'function' && demoOn())) return;
     try {
       const now = Date.now();
-      if (settings.sbSecret) await pcKvPut('pc_presence_' + PC.id, { id: PC.id, label: PC.label, at: new Date(now).toISOString(), page: pcPageLabel(), pageKey: String(state.page || ''), hidden: !!document.hidden, depAuto: (() => { try { return depAutoOn(); } catch (_) { return null; } })() /* ★2026-11-15 05（全面改修・型E/A）：担当のPCで自動転記が OFF かを🔔で出すため */, ver: APP_BUILD /* ★2026-11-15 05（全面改修・型B）：APP_VERSION は無く空だった */ });
+      const seen = pcSeen_(now), me = { id: PC.id, label: PC.label, at: new Date(now).toISOString(), page: seen.page, pageKey: seen.pageKey, hidden: seen.hidden, depAuto: (() => { try { return depAutoOn(); } catch (_) { return null; } })() /* ★2026-11-15 05（全面改修・型E/A）：担当のPCで自動転記が OFF かを🔔で出すため */, ver: APP_BUILD /* ★2026-11-15 05（全面改修・型B）：APP_VERSION は無く空だった */ };
+      if (settings.sbSecret && (claim || !pcSent_(me, now)) && await pcKvPut('pc_presence_' + PC.id, me)) { try { localStorage.setItem('smdPcSent', JSON.stringify({ sig: pcSig_(me), at: now })); } catch (_) {} }
       let rows = await pcKvRead();
       const pres = rows.filter(r => /^pc_presence_/.test(r.k)).map(r => r.v).filter(v => v && v.id);
       let owner = (rows.find(r => r.k === 'pc_owner') || {}).v || null;
