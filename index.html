@@ -2544,7 +2544,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261229-074829';
+  const APP_BUILD = '20261230-043804';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -4096,7 +4096,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       if (!settings.sbSecret || demoOn() || (!only && typeof pcIsOwner === 'function' && !pcIsOwner())) return;
       const wide = !only && _shiftWide, since = new Date(Date.now() - (wide ? 7 : 2) * 86400000).toISOString();
       const rows = await sbGet('app_kv', only ? 'select=k,v&k=eq.' + encodeURIComponent(only) : 'select=k,v&k=like.shift_result_*&updated_at=gte.' + encodeURIComponent(since));
-      const arows = await sbGet('app_kv', only ? 'select=k,v&k=eq.' + encodeURIComponent(shiftAppliedKey(only)) : 'select=k,v&k=like.shift_applied_*&updated_at=gte.' + encodeURIComponent(new Date(Date.now() - 8 * 86400000).toISOString()));
+      const arows = await sbGet('app_kv', only ? 'select=k,v&k=eq.' + encodeURIComponent(shiftAppliedKey(only)) : 'select=k,v&k=like.shift_applied_*&updated_at=gte.' + encodeURIComponent(new Date(Date.now() - 16 * 86400000).toISOString()));
       if (!Array.isArray(rows) || !Array.isArray(arows)) return;   /* 読めなければ当てない（当てた印が読めないまま当てると2回当てる） */
       if (wide) _shiftWide = false;
       const amap = {}; arows.forEach(x => { if (x && x.k) amap[x.k] = x.v || {}; });
@@ -5045,69 +5045,6 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     return list[0] || null;
   }
 
-  // SLS帳票種の照会。GASは同じ注文と梱包を再照合してから、帳票パラメーターだけを取得する。
-  let slsAwbBusy = false;
-  async function showSlsAwbTypes(order, shop, button) {
-    if (slsAwbBusy) return;
-    const tr = value => i18nOn() ? I18N[value] || value : value;
-    const url = String(settings.openapiUrlMain || settings.openapiUrl || '');
-    const token = settings.writeToken;
-    if (demoOn() || !token || !gasUrlOk(url) || url.includes('?') ||
-        String(shop.shop_id) !== String(order.shopId) || shop.cc !== order.cc ||
-        !/^[1-9][0-9]*$/.test(String(order.shopId)) || !Number.isSafeInteger(Number(order.shopId)) || !/^[A-Z0-9]{8,40}$/.test(order.sn) ||
-        order.tab !== 300 || !/^processed$/i.test(order.status)) {
-      toast(tr('店舗・注文・接続先を確認できませんでした。'), true, 6500);
-      return;
-    }
-    slsAwbBusy = true;
-    button.disabled = true;
-    button.textContent = tr('帳票種を照会中…');
-    try {
-      const detail = await openapiGetOrderDetail(order.shopId, order.sn, url, true);
-      const packages = detail?.package_list;
-      const packageNumber = Array.isArray(packages) && packages.length === 1 ? packages[0]?.package_number : null;
-      if (detail?.order_sn !== order.sn || (detail.shop_id != null && String(detail.shop_id) !== String(order.shopId)) ||
-          detail.order_status !== 'PROCESSED' || typeof packageNumber !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(packageNumber)) {
-        toast(tr('Shopeeで手配済みの単一梱包を確認できませんでした。'), true, 6500);
-        return;
-      }
-      if (demoOn() || settings.writeToken !== token || (settings.openapiUrlMain || settings.openapiUrl) !== url) {
-        toast(tr('店舗・注文・接続先を確認できませんでした。'), true, 6500);
-        return;
-      }
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 60000);
-      try {
-        const response = await fetch(url, {
-          method: 'POST', credentials: 'omit', signal: controller.signal,
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'sls_awb_parameter', token, shop_id: order.shopId, order_sn: order.sn, package_number: packageNumber }),
-        });
-        const result = await response.json();
-        if (result?.error === 'quota_reserved') {
-          toast(tr('Shopeeの接続枠を確保するため、帳票種の照会を見送りました。'), true, 6500);
-          return;
-        }
-        const thermal = 'THERMAL_AIR_WAYBILL', normal = 'NORMAL_AIR_WAYBILL';
-        const types = result?.types;
-        if (!response.ok || result?.ok !== true || !Array.isArray(types) ||
-            types.some(type => type !== thermal && type !== normal) ||
-            result.available !== types.includes(thermal) || (result.suggested !== null && !types.includes(result.suggested))) {
-          throw new Error('unverified');
-        }
-        const name = type => tr(type === thermal ? '感熱' : '普通紙');
-        const listed = types.length ? types.map(name).join(' / ') : tr('感熱・普通紙の候補なし');
-        const suggested = result.suggested ? `（${tr('推奨')}: ${name(result.suggested)}）` : '';
-        toast(`${shop.label} ${order.sn} · ${tr('帳票種')} ${listed}${suggested}`, false, 12000);
-      } finally { clearTimeout(timer); }
-    } catch (_) {
-      toast(tr('Shopeeの帳票種を確認できませんでした。'), true, 6500);
-    } finally {
-      slsAwbBusy = false;
-      button.disabled = false;
-      button.textContent = tr('帳票種を照会');
-    }
-  }
   // 注文分割（決裁操作）：packageList=[{item_list:[{item_id,model_id,order_item_id,promotion_group_id,model_quantity}]}]
   async function openapiSplitOrder(shopId, sn, packageList) {
     if (!settings.openapiUrl) throw new Error('サーバー接続先が未設定です（⚙️設定）');
@@ -5197,7 +5134,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   function rowShopId_(...rows) { for (const r of rows) { const v = r && String(r.shopId || r.shop_id || r.shop || ''); if (v && /^\d{1,15}$/.test(v)) return v; } return ''; }
   function scOrderUrl(host, sn, shopId) { return 'https://' + host + '/portal/sale/order' + (shopId ? '?cnsc_shop_id=' + shopId : '') + (sn ? '#smdsn=' + encodeURIComponent(sn) : ''); }
   function scListUrl(host, kw, shopId) { return 'https://' + host + '/portal/product/list/all?keyword=' + encodeURIComponent((kw || '').slice(0, 40)) + (shopId ? '&cnsc_shop_id=' + shopId : ''); }
-  function scReturnUrl(host, rsn, shopId) { return 'https://' + host + '/portal/sale/return/' + encodeURIComponent(rsn) + (shopId ? '?cnsc_shop_id=' + shopId + '#smdret=' + encodeURIComponent(rsn) : ''); }
+  function scReturnUrl(host, rsn, shopId) { return 'https://' + host + '/portal/sale/returnrefundcancel' + (shopId ? '?cnsc_shop_id=' + shopId : '') + '#smdret=' + encodeURIComponent(rsn); }
   async function apiShipFlow(cc, sn, shopId, host, btn) {
     const restoreBtn = () => { if (btn) { btn.disabled = false; btn.textContent = '📦発送手配'; } };
     if (!settings.openapiUrl || !settings.writeToken) { alert('公式API設定（⚙️OpenAPI URL＋WRITE_TOKEN）が必要です'); restoreBtn(); return; }
@@ -8047,17 +7984,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "この人に送った見積もりの記録はありません": "No quote sent to this person",
     "見積もりの英文そのものは記録に入っていません（品名・値段だけ）。": "The quote's English text itself is not recorded (item name and price only).",
     "⏳ 定型文を読み込み中…": "⏳ Loading templates…",
-    "帳票種を照会": "Check label types",
-    "帳票種を照会中…": "Checking label types…",
-    "帳票種": "Label types",
-    "感熱": "Thermal",
-    "普通紙": "Plain paper",
-    "感熱・普通紙の候補なし": "No thermal or plain-paper options",
     "推奨": "Suggested",
-    "店舗・注文・接続先を確認できませんでした。": "Could not verify the shop, order, or connection.",
-    "Shopeeで手配済みの単一梱包を確認できませんでした。": "Could not verify one arranged package in Shopee.",
-    "Shopeeの接続枠を確保するため、帳票種の照会を見送りました。": "Label type check skipped to preserve the Shopee quota.",
-    "Shopeeの帳票種を確認できませんでした。": "Could not verify Shopee's label types.",
     "最初の見積もり、購入決定後の案内、入金確認後の案内を切り替えます。文面を確認できます。": "Switch the preview between the first quote, instructions after a purchase decision, and instructions after payment confirmation.",
     "見積もりの進み具合": "Quote stage",
     "①Shopeeだけ、②Shopee＋PayPal、③Shopee最小＋PayPalから、見積もり文面に使う払い方を選びます。": "For the quote, choose Shopee only, Shopee plus PayPal, or the minimum Shopee amount plus PayPal.",
@@ -11771,7 +11698,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     "買い手の写真": "Buyer's photos",
     "買い手が付けた写真（クリックで最大表示）": "Photo attached by the buyer (click to view full size)",
     "買い手が付けた動画を開く": "Open the video attached by the buyer",
-    "🔗 Seller Center で返品を開く": "🔗 Open the return in Seller Center",
+    "🔗 Seller Center で返品の一覧を開く": "🔗 Open the returns list in Seller Center",
     "荷物が届かない": "Parcel not received",
     "動かない・動作不良": "Does not work",
     "気が変わった": "Changed mind",
@@ -18792,9 +18719,6 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         (r.items.length > 1 ? `<div class="ord-itemsub" style="color:#6b7280;margin-top:2px">${r.items.length}商品・合計${qty}点</div>` : '') + ordBattWarnHtml(r.items) + ordBundleHtml(r);
       // Shopeeが既に発送手配済み（PROCESSED/SHIPPING等）＝自動手配のSLS注文。ship_orderは「再手配不可/1方式を選べ」で弾かれるので手配済み扱いにし、📮公式発送ボタンは出さない（伝票印刷して倉庫へ持込むだけ）。
       const arranged = ordArranged(r); // 表示・遅延・KPI・フィルタで同一判定（統一）
-      const slsShop = state.orders.filter === 'arranged' && arranged && /^processed$/i.test(r.status) && r.shopId &&
-        settings.writeToken && (settings.openapiUrlMain || settings.openapiUrl) && !demoOn() &&
-        (state.accounts || []).find(a => String(a.shop_id) === String(r.shopId) && a.cc === r.cc && a.label);
       const stKey = r.cc + ':' + r.sn;
       const trn = r.tab === 300 ? ordTransit_(r.cc, r.sn) : null, packed = !!trn && trn.st === 'packed', inTransit = !!trn && trn.st === 'sent';
       const pkMissLv = packed ? packedMiss_(r, trn) : 0;   // 出す日が期限に間に合わない：1=遅延 2=自動キャンセル
@@ -18837,7 +18761,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
             : /unpaid/i.test(r.status || '') ? '<span style="color:#d93025;font-weight:700">未入金</span>'
             : /cancel/i.test(r.status || '') ? '<span class="smd-dim">キャンセル</span>'
             : '<span class="smd-dim" title="' + ordStatusJa(r.status) + '（発送手配後＝発送期限の対象外。状態は右の列を参照）">—</span>'}</span>` +
-        `<span class="ord-status">${flags ? flags + '<br>' : ''}<span style="white-space:nowrap">${ordStatusJa(r.status)}</span>${arrangeBtn}${selChk}${slsShop ? '<br><button type="button" class="smd-btn ord-sls-awb" style="font-size:10px;padding:2px 5px;margin-top:3px">帳票種を照会</button>' : ''}</span>` +
+        `<span class="ord-status">${flags ? flags + '<br>' : ''}<span style="white-space:nowrap">${ordStatusJa(r.status)}</span>${arrangeBtn}${selChk}</span>` +
         `<span class="ord-warehouse">${r.tab === 300 ? warehouseLabel + transitToggle : '<span class="smd-dim">—</span>'}</span>` +
         `<div class="ord-date" title="上＝注文の日時（JST）／下＝💳支払い確定の日時（JST）。発送期限は支払い確定から数えます">${(() => { const _sd = r.orderDate || snToDate(r.sn); const t = r.orderTs ? (Number(r.orderTs) < 1e11 ? Number(r.orderTs) * 1000 : Number(r.orderTs)) : (_sd ? Date.parse(_sd + 'T00:00:00+09:00') : 0); r._ot = t; r._fromSn = !r.orderTs && !r.orderDate && !!_sd; if (!t) return '—';
           const fD = (ms) => { try { return new Date(ms).toLocaleDateString('ja-JP', { timeZone: 'Asia/Tokyo', month: '2-digit', day: '2-digit', weekday: 'short' }); } catch (_) { return jstDate(ms); } };   /* ★11/16 05：年を省く（列が狭く「2026/11/1」で切れていた・年はかざすと出る行の日付で分かる） */
@@ -18863,8 +18787,6 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       row.querySelectorAll('a').forEach(a => a.addEventListener('click', e => e.stopPropagation()));
       if (r.tab === 300) awbMarkRow_(row, r);   /* ★11/17 送り状を残したかの印 */
       /* ★2026-11-19 全体レビュー中1：🖨️を押しただけでは送り状を残さない（押して印刷しなかった注文にも create_sd_jobs が走った）。残すのは「🚚倉庫へ発送」の印を付けた時と見回りだけ */
-      const slsButton = row.querySelector('.ord-sls-awb');
-      if (slsButton) slsButton.addEventListener('click', e => { e.stopPropagation(); if (e.isTrusted) showSlsAwbTypes(r, slsShop, slsButton); });
       // 📄注文一覧を開くと同時に注文番号を自動コピー（一覧の「Input order ID」欄に貼るだけで検索できる＝詳細直リンク不可の代替）
       row.querySelectorAll('.ord-godetail').forEach(a => a.addEventListener('click', () => { try { copyText(a.dataset.sn); toast('📋 注文番号をコピー→一覧の検索欄に貼付してください'); } catch (_) {} }));
       row.querySelectorAll('.ord-shipapi').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); e.preventDefault(); b.disabled = true; b.textContent = '⏳確認中…'; apiShipFlow(b.dataset.cc, b.dataset.sn, b.dataset.shop, b.dataset.host, b); }));
@@ -34122,7 +34044,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (ims.length || vds.length) h += `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;margin-top:3px"><span class="smd-dim" style="font-size:10.5px">買い手の写真</span>`
       + ims.map(u => `<img class="zimg" loading="lazy" src="${esc(itemImgUrl_(u))}" referrerpolicy="no-referrer" onerror="this.style.opacity=.15" title="買い手が付けた写真（クリックで最大表示）" style="width:30px;height:30px;border-radius:4px;object-fit:cover;background:#eee;cursor:zoom-in">`).join('')
       + vds.map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener" style="font-size:11px;color:#2673dd;text-decoration:none;white-space:nowrap" title="買い手が付けた動画を開く">▶ 動画${vds.length > 1 ? i + 1 : ''}</a>`).join('') + '</div>';
-    if (rg && r.return_sn && !opts.noLink) h += `<div style="margin-top:2px"><a href="${esc(scReturnUrl(rg.host, r.return_sn, rowShopId_(r)))}" target="_blank" rel="noopener" style="font-size:11px;color:#2673dd;text-decoration:none" title="Seller Center のこの返品の画面（URL の形は推測です。開けない時は Seller Center の返品の一覧で返品番号 ${esc(r.return_sn)} を探してください）">🔗 Seller Center で返品を開く</a></div>`;
+    if (rg && r.return_sn && !opts.noLink) h += `<div style="margin-top:2px"><a href="${esc(scReturnUrl(rg.host, r.return_sn, rowShopId_(r)))}" target="_blank" rel="noopener" style="font-size:11px;color:#2673dd;text-decoration:none" title="Seller Center の返品の一覧を開きます（返品番号で探してください）">🔗 Seller Center で返品の一覧を開く</a></div>`;
     return h;
   }
   function retTrBind_() {
@@ -35619,7 +35541,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
         <td style="padding:3px 6px;white-space:nowrap">${esc(r.kind)}${r.st === 'todo' && r.scan === 'unknown' ? `<div style="font-size:10.5px;color:#b45309;font-weight:700" title="倉庫でスキャンされたかが分かりません（${esc(r.scanWhy || '')}）。スキャン前なら荷物は日本の中で戻る＝対象外です。黙って外さずに残しています">スキャン不明</div>` : ''}</td>
         <td style="padding:3px 6px;min-width:220px">${itemCellHtml(r.items, { cc: r.cc || '', shop: r.shopId || r.shop_id || '', maxW: '240px' })}</td>
         <td style="padding:3px 6px;font-size:11px;min-width:180px">${r.ret ? retBuyerHtml_(r.ret, { noLink: true }) : `<div style="font-size:11.5px;color:#c0392b;font-weight:700" title="Shopee の記録：${esc(r.cxr || r.reason)}">${esc(cancelReasonJaG(r.cxr) || r.reason || '理由の記録なし')}</div>`}</td>
-        <td style="padding:3px 6px;font-family:monospace;font-size:11px;white-space:nowrap">${slsSnLink_(r)}${r.rsn ? '<div class="smd-dim">' + (r.ret ? `<a href="${esc(scReturnUrl((regionByCc(r.cc) || {}).host || '', r.rsn, rowShopId_(r, r.od, r.rd)))}" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none" title="Seller Center のこの返品の画面（URL の形は推測です）">${esc(r.rsn)} ↗</a>` : esc(r.rsn)) + '</div>' : ''}</td>
+        <td style="padding:3px 6px;font-family:monospace;font-size:11px;white-space:nowrap">${slsSnLink_(r)}${r.rsn ? '<div class="smd-dim">' + (r.ret ? `<a href="${esc(scReturnUrl((regionByCc(r.cc) || {}).host || '', r.rsn, rowShopId_(r, r.od, r.rd)))}" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none" title="Seller Center の返品の一覧を開きます（返品番号で探してください）">${esc(r.rsn)} ↗</a>` : esc(r.rsn)) + '</div>' : ''}</td>
         <td style="padding:3px 6px;white-space:nowrap">${esc(r.od || '—')}</td>
         <td style="padding:3px 6px;white-space:nowrap">${esc(r.rd || '—')}</td>
         <td style="padding:3px 6px;white-space:nowrap" title="起点（注文日と返金日の早い方）＋${r.lim}日${r.limGuess ? '（この国の期限は分からないので 120日で安全側）' : ''}">${esc(r.dl || '—')}${r.limGuess ? '<span class="smd-dim">*</span>' : ''}</td>
@@ -35958,7 +35880,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
       const retObj = o._ret || (rb && rb.ret) || null;
       return `<tr${isCompRow(o) ? ' style="background:#f2fbf5"' : (o._return ? ' style="background:#fdf3f2"' : '')} title="${isCompRow(o) ? '補償が入っています（緑）' : ''}">
         <td><b style="color:${rg ? rg.color : '#333'}">${esc(o.cc)}</b></td>
-        <td style="font-size:11px;word-break:break-all">${rg ? `<a href="${esc(scOrderUrl(rg.host, o.sn, rowShopId_(o, retObj)))}" target="_blank" style="color:#2673dd;text-decoration:none" title="Shopeeでこの注文を開く（userscript導入で詳細へ直行／未導入は一覧＋番号で検索）">${esc(o.sn)}</a> <span class="smd-copy" data-copy="${esc(o.sn)}" title="注文番号をコピー" style="color:#b0b0b0">📋</span>` : esc(o.sn)}${retObj && retObj.return_sn && rg ? `<div style="font-size:10.5px"><a href="${esc(scReturnUrl(rg.host, retObj.return_sn, rowShopId_(o, retObj)))}" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none" title="Seller Center のこの返品の画面（URL の形は推測です。開けない時は返品の一覧で返品番号を探してください）">返品 ${esc(retObj.return_sn)} ↗</a></div>` : ''}</td>
+        <td style="font-size:11px;word-break:break-all">${rg ? `<a href="${esc(scOrderUrl(rg.host, o.sn, rowShopId_(o, retObj)))}" target="_blank" style="color:#2673dd;text-decoration:none" title="Shopeeでこの注文を開く（userscript導入で詳細へ直行／未導入は一覧＋番号で検索）">${esc(o.sn)}</a> <span class="smd-copy" data-copy="${esc(o.sn)}" title="注文番号をコピー" style="color:#b0b0b0">📋</span>` : esc(o.sn)}${retObj && retObj.return_sn && rg ? `<div style="font-size:10.5px"><a href="${esc(scReturnUrl(rg.host, retObj.return_sn, rowShopId_(o, retObj)))}" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none" title="Seller Center の返品の一覧を開きます（返品番号で探してください）">返品 ${esc(retObj.return_sn)} ↗</a></div>` : ''}</td>
         <td style="font-size:11px;white-space:nowrap">${esc(dt)}</td>
         <td style="font-size:11px;white-space:nowrap">${rqDt ? esc(rqDt) : '<span class="smd-dim">—</span>'}</td>
         <td style="font-size:11px">${esc(o.buyer || '')}</td>
@@ -36136,7 +36058,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
           <td style="text-align:right;font-size:11px;white-space:nowrap">${Number(r.refund_amount) > 0 ? `${esc(cur)} ${Math.round(r.refund_amount).toLocaleString()}${retRefundJpy(r) ? `<br><span class="smd-dim" style="font-size:9.5px">≈${fmtJpy(retRefundJpy(r))}</span>` : ''}` : '<span class="smd-dim">—</span>'}</td>
           <td style="white-space:nowrap">${retKindCell(r)}</td>
           <td style="white-space:nowrap">${retCompCell(r)}</td>
-          <td style="font-size:10.5px;word-break:break-all" class="smd-dim">${rg && r.return_sn ? `<a href="${esc(scReturnUrl(rg.host, r.return_sn, rowShopId_(od, r)))}" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none" title="Seller Center のこの返品の画面（URL の形は推測です。開けない時は返品の一覧で返品番号を探してください）">${esc(r.return_sn)} ↗</a>` : esc(r.return_sn || '')}</td>
+          <td style="font-size:10.5px;word-break:break-all" class="smd-dim">${rg && r.return_sn ? `<a href="${esc(scReturnUrl(rg.host, r.return_sn, rowShopId_(od, r)))}" target="_blank" rel="noopener" style="color:#6b7280;text-decoration:none" title="Seller Center の返品の一覧を開きます（返品番号で探してください）">${esc(r.return_sn)} ↗</a>` : esc(r.return_sn || '')}</td>
         </tr>`;
       }).join('');
       return `<div class="tool-card" style="margin:0 0 12px;max-width:none;border-left:4px solid #c2185b;padding:11px 14px">
@@ -37497,6 +37419,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-30', items: [
+      '🧹 <b>注文一覧の「帳票種を照会」ボタンを消しました</b>：調べるだけで、伝票の印刷には使っていないためです。📦発送手配・🖨️伝票の印刷・一括印刷・「倉庫へ発送済にする」は今までどおりです。',
+      '🔗 <b>返品番号のリンクが開けない（404）のを直しました</b>：その店の返品の一覧が開きます。返品番号で探してください。',
+    ] },
     { date: '2026-12-29', items: [
       '🔗 <b>注文番号・返品・商品一覧・新規出品のリンクが、その品の店を指定して開くようになりました</b>：第2・第3の物も、その店の画面が開きます。違う店の Chrome で開いた時は、注文と返品では、どの Chrome で開くかを画面の上に出します。店が分からない行は、今までと同じ開き方です。',
     ] },
@@ -65040,10 +64966,10 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       ensureProductIds().then(() => { pidRekeyAfterShift(itemId, r); if (!productIds) try { toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めず付け替えていません（出品一覧を開き直してください）', 8000); } catch (_) {} }).catch(() => { try { pidRekeyAfterShift(itemId, r); toast('⚠ 明細の番号が入れ替わりましたが、JAN の台帳を読めず付け替えていません', 8000); } catch (_) {} });
       return 0; }   /* 古い GAS（moves を返さない）・末尾だけの削除は何もしない */
     const id = String(itemId), K = mid => 'id:' + id + '#' + mid; let n = 0;
-    /* ★2026-12-27 05（台帳のずれの元）：当てた跡（どの削除を当てたか）を、台帳と同じ1回の保存に入れる＝「中身は動いたのに印が無い」「印だけある」が起きない。跡は9日で消す。
+    /* ★2026-12-27 05（台帳のずれの元）：当てた跡（どの削除を当てたか）を、台帳と同じ1回の保存に入れる＝「中身は動いたのに印が無い」「印だけある」が起きない。跡は16日で消す。
        f は、中身の無い行を間引く前の版のタブに消されないための物 */
     const tok = String(r.tok || ''), SRK = 'sr:' + id;
-    const srAdd = o => { const w = {}, nowS = Math.round(Date.now() / 1000); Object.keys(o || {}).forEach(x => { if (nowS - Number(o[x]) < 9 * 86400) w[x] = o[x]; }); w[tok] = nowS; return w; };
+    const srAdd = o => { const w = {}, nowS = Math.round(Date.now() / 1000); Object.keys(o || {}).forEach(x => { if (nowS - Number(o[x]) < 16 * 86400) w[x] = o[x]; }); w[tok] = nowS; return w; };
     if (tok && !r.skipPid && productIds && kvOk.product_ids && ((productIds[SRK] || {}).sr || {})[tok]) r.skipPid = true;
     const k0No = () => lstMeta !== null && !window._lstMetaLoading && kvOk.listing_meta && !Object.keys((lstMeta[id] || {}).keep0m || {}).length;   /* 当てる時、在庫0固定は1つも無かった */
     const k0Go = m0 => {   /* 在庫0固定（keep0m）も同じ形。n0＝JAN を当てた時に固定が無かった＝今ある固定は後から人が付けた物なので動かさない */
