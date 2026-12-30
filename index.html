@@ -2544,7 +2544,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261230-043804';
+  const APP_BUILD = '20261231-024931';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -5385,6 +5385,33 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   /* 送った一覧から、GAS が書かなかった明細を抜く（一覧・DB・件数に入れないため）。抜いた数を返す */
   const pinDrop = (list, r) => { if (!pinSkipN(r)) return 0; const s = new Set((r.pinSkipped || r.result.pinSkipped).map(x => String(Number(x.model_id) || 0))); let n = 0; for (let i = list.length - 1; i >= 0; i--) if (s.has(String(Number(list[i].model_id) || 0)) && Number(list[i].stock) > 0) { list.splice(i, 1); n++; } return n; };
   const pinOk = r => !!(r && (r.ok || pinSkipN(r)) && !/印を読めない/.test(String(r.error || '')));   /* 固定で外しただけなら成功。印を読めずに断られた時は失敗 */
+  /* ★2026-12-31 全体レビュー高1：在庫は【直した明細だけ】送る。書く直前に今の在庫を読み、画面を開いた時の在庫と違う明細は書かずに知らせる
+     （売れて0になった1点物が1に戻り、2回売れるのを防ぐ）。在庫0にする書き込みは二重販売にならないので、そのまま通す。
+     list＝[{model_id, stock, name}]／wasOf(id)＝画面を開いた時の在庫／readNow()＝今の明細 [{model_id, stock, name}]。今の在庫を読めない時は書かない（投げる） */
+  async function stockGuard(list, wasOf, readNow) {
+    if (!list.some(x => Number(x.stock) > 0)) return { ok: list.slice(), off: [] };
+    let ms; try { ms = await readNow(); if (!Array.isArray(ms) || !ms.length) throw new Error('明細が空でした'); }
+    catch (e) { throw new Error('在庫は書いていません。今の在庫を読めませんでした（' + String((e && e.message) || e).replace('__DISCONNECTED__', '').slice(0, 160) + '）'); }
+    const id0 = v => String(Number(v) || 0), byId = new Map(ms.map(m => [id0(m.model_id), m])), ok = [], off = [];
+    const num = v => (v == null || String(v).trim() === '' || !Number.isFinite(Number(v))) ? null : Number(v);
+    list.forEach(x => {
+      const m = byId.get(id0(x.model_id)) || (id0(x.model_id) === '0' && ms.length === 1 ? ms[0] : null), now = m ? num(m.stock) : null, was = num(wasOf(x.model_id));
+      if (Number(x.stock) === 0 || (now != null && (now === was || now === Number(x.stock)))) ok.push(x);
+      else off.push({ model_id: x.model_id, name: x.name || (m && m.name) || '', was, now, to: Number(x.stock) });
+    });
+    return { ok, off };
+  }
+  const stockOffTxt = off => '在庫を書いていない明細 ' + off.length + '件\n画面を開いた後に、Shopee の在庫が変わっていました（売れた時など）。\n\n'
+    + off.slice(0, 12).map(x => '・' + (x.name || '（単品）') + '：開いた時 ' + (x.was == null ? '不明' : x.was) + ' → 今 ' + (x.now == null ? '読めない' : x.now) + '（入れようとした数 ' + x.to + '）').join('\n') + (off.length > 12 ? '\n…ほか' + (off.length - 12) + '件' : '')
+    + (off.some(x => x.now != null) ? '\n\n欄を今の在庫に直しました。それでも変える時は、もう一度入れて保存してください。' : '') + (off.some(x => x.now == null) ? '\n\n「読めない」の明細は、番号が変わったか消えています。🔄で読み直してください。' : '');
+  const stockApiNow = (shopId, itemId) => openapiGetModels(shopId, itemId).then(d => (d && d.models) || []);
+  const stockBridgeNow = async (host, itemId) => ((await productRead(host, itemId)).model_list || []).map(m => ({ model_id: m.id, stock: modelStock(m), name: m.name || '' }));
+  /* 欄（読み込み時の値も）と一覧の行を、分かった在庫にそろえる。l＝[{model_id, stock}]。keep＝打ってある値は触らない */
+  const stockShow = (l, inpOf, row, keep) => { l.forEach(x => {
+    if (x.stock == null) return; const v = Number(x.stock), inp = inpOf(x.model_id); if (inp) { if (!keep) inp.value = String(v); inp.defaultValue = String(v); }
+    if (!row) return; const has = Array.isArray(row.models) && row.models.length, m = has ? row.models.find(y => String(y.id) === String(x.model_id)) : null; if (m) m.stock = v; else if (!has) row.stock = v; });
+    if (row && Array.isArray(row.models) && row.models.length) row.stock = row.models.reduce((s, m) => s + (Number(m.stock) || 0), 0); };
+  const stockOffShow = (off, inpOf, row) => stockShow(off.map(x => ({ model_id: x.model_id, stock: x.now })), inpOf, row);
   /* ★2026-10-13 限定版の明細を「限定版」として出し直す作業（本人「限定版は、明細変更も必要でしょ」「赤字を出したくない」）を Claude が
      ページの外から1件ずつ回すための入口。after が空（＝削除になる）や before が短すぎる時は断る＝名前の置換で別の明細を巻き込まない */
   try { window.__smdRenameModel = async (shopId, itemId, before, after) => {
@@ -13157,8 +13184,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     // ---------------------------------------------------------- 値上げ・値下げ一括
     // 🎯 目標ROI(${targetRoi}%)に一括値上げします。
     [/^🎯 目標ROI\(([\d.]+)%\)に一括値上げします。$/, '🎯 Raise prices in bulk to the target ROI ($1%).'],
-    // 🎯 ROI維持の下限まで一括値下げします（目標ROI${roiT}%は確保）。
-    [/^🎯 ROI維持の下限まで一括値下げします（目標ROI([\d.]+)%は確保）。$/, '🎯 Cut prices in bulk down to the ROI floor (target ROI $1% is kept).'],
+    // 🎯 ROI維持の下限まで一括値下げします（目標ROI${roiT}%と粗利の線は確保）。
+    [/^🎯 ROI維持の下限まで一括値下げします（目標ROI([\d.]+)%と粗利の線は確保）。$/, '🎯 Cut prices in bulk down to the floor (target ROI $1% and the profit line are kept).'],
+    [/^在庫を書いていない明細 (\d+)件$/, 'Stock not written for $1 variation(s)'],
+    [/^([A-Z]{2})：在庫を書いていない明細 (\d+)件$/, '$1: stock not written for $2 variation(s)'],
+    [/^・(.+)：開いた時 (.+) → 今 (.+)（入れようとした数 (\d+)）$/, '- $1: $2 when opened → $3 now (you entered $4)'],
+    [/^画面を開いた後に、Shopee の在庫が変わっていました（売れた時など）。$/, 'The stock on Shopee changed after you opened this screen (for example, it was sold).'],
+    [/^欄を今の在庫に直しました。それでも変える時は、もう一度入れて保存してください。$/, 'The fields now show the current stock. To change it anyway, enter it again and save.'],
     // 対象: ${leaks.length}件（${ccSummary}） ／ 対象: ${cuts.length}件（${ccSummary}）
     [/^対象: (\d+)件（(.+)）$/, 'Target: $1 ($2)'],
     // 成功: ${okItems}出品 / ${okModels}明細
@@ -37419,6 +37451,13 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2026-12-31', items: [
+      '📦 <b>在庫の保存は、直した明細だけを送るようにしました</b>（各国まとめ編集・✎編集・一覧の在庫欄・国をまたいだ表）。書く直前に今の在庫を読み、画面を開いた後に変わっていた明細は書かずに知らせます。売れて0になった1点物が1に戻るのを防ぎます。0にする保存は今までどおりです。',
+      '⏸ <b>VN の「在庫0で残す」は、上限の値段でも利益が出ない時だけ出るようにしました</b>。',
+      '📚 <b>シリーズの「足す」の途中で通信が切れた時は、「失敗」ではなく「足せたか分かりません」と出し、確かめ直すまで押せないようにしました</b>。日次の為替を読めていない間は、出す・足す・線に届く値段 も止まります。',
+      '🎯 <b>「ROI維持の下限まで一括値下げ」が、粗利の線（¥1,500・仕入れ¥3,000超は50%）より下げないようにしました</b>。第3とフロントは、それぞれの線です。',
+      '🧷 明細をまとめて追加して一部だけ入った時に、残りの行が消えないようにしました。',
+    ] },
     { date: '2026-12-30', items: [
       '🧹 <b>注文一覧の「帳票種を照会」ボタンを消しました</b>：調べるだけで、伝票の印刷には使っていないためです。📦発送手配・🖨️伝票の印刷・一括印刷・「倉庫へ発送済にする」は今までどおりです。',
       '🔗 <b>返品番号のリンクが開けない（404）のを直しました</b>：その店の返品の一覧が開きます。返品番号で探してください。',
@@ -45398,7 +45437,8 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
             };
             let addedP = null;
             const _cn2 = await skuCatName(itemId);
-            const items2 = list.map(x => ({ option: x.name, price: x.price, stock: x.stock, sku: autoSku(_cn2, x.name), image: x.image || '' }));
+            const src2 = new Map(list.map(x => [x.name, rows[+x.el.dataset.i]]));   /* 入らなかった行を、仕入れや URL ごと元の形で戻すため */
+          const items2 = list.map(x => ({ option: x.name, price: x.price, stock: x.stock, sku: autoSku(_cn2, x.name), image: x.image || '' }));
             const kv2 = 'addvar_' + cc + '_' + itemId + '_' + Date.now().toString(36);
             try {
               await sbUpsert('app_kv', [{ k: kv2, v: { items: items2 }, updated_at: new Date().toISOString() }]);
@@ -45414,7 +45454,8 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
                   try { markStale(); } catch (_) {}
                   addedP = addedOf(v); addedP.then(o => { if (o.ok.length) ledgerAddVars(o.ok); });   /* 画面を閉じていても台帳に残す（前は閉じると残らなかった） */
                   // ★開いたままの編集画面にも即反映（明細名の並び替え・価格/在庫の表は組み立て直しが要る）
-                  try { setTimeout(() => reopenCatalogEditorIfOpen(cc, itemId), 900); } catch (_) {}
+                  /* ★2026-12-31：一部だけ入った時は、入らなかった行を控えに戻してから開き直す（前は開き直しが先に走り、残りの行と赤い注意が消えた） */
+                addedP.catch(() => {}).then(() => { try { setTimeout(() => reopenCatalogEditorIfOpen(cc, itemId), 900); } catch (_) {} });
                 }
                 if (!ba || !ba.isConnected) return;
                 if (v.status === 'done') { ba.disabled = false;
@@ -45436,7 +45477,8 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
                   } catch (_) {}
                   (addedP || addedOf(v)).then(o => { if (!o.part && o.part !== 0) return; const ms = new Set(o.miss.map(x => x.name)), bk = list.filter(x => ms.has(x.name));   /* 一部だけ入った時：入らなかった行を残し、緑のままにしない */
                     if (ba && ba.isConnected) ba.insertAdjacentHTML('beforeend', '<div style="margin-top:5px;color:#b3261e;font-size:11px;font-weight:700">⚠ ' + (o.unk ? o.part + '件だけ入りました。どの明細が入ったか確かめられませんでした。出品一覧で見てから、無い物だけ足してください' : bk.length ? '入らなかった明細 ' + bk.length + '件：' + esc(bk.slice(0, 8).map(x => x.name).join('・')) : '') + '</div>');
-                    if (!o.unk && bk.length) { try { rows = rows.concat(bk.filter(x => !rows.some(y => y && y.name === x.name))); draftSave(); draw(); } catch (_) {} } }).catch(() => {});
+                    if (!o.unk && bk.length) { try { rows = rows.concat(bk.filter(x => !rows.some(y => y && y.name === x.name)).map(x => { const r0 = src2.get(x.name); return r0 ? Object.assign(r0, { name: x.name }) : x; })); draftSave(); draw(); } catch (_) {} }
+                  if (o.unk || bk.length) alert('⚠ ' + o.part + '件だけ入りました。\n\n' + (o.unk ? 'どの明細が入ったか確かめられませんでした。出品一覧で見てから、無い物だけ足してください。' : '入らなかった ' + bk.length + '件は、行を残してあります：\n' + bk.slice(0, 8).map(x => '・' + x.name).join('\n'))); }).catch(() => {});
                   delete JOB_MIRROR[key2]; return; }
                 if (v.status === 'error' || v.status === 'cancel') { try { delete ADD_JOB[cc + '|' + itemId]; } catch (_) {} if (ba && ba.isConnected) { ba.disabled = false; ba.innerHTML = v.status === 'cancel' ? '⏹ 止めました' : ('⚠ ' + esc(apiErrJa(v.error || '失敗'))); } delete JOB_MIRROR[key2]; return; }
                 ba.innerHTML = '② 追加中 ' + jobBar(jobPct(v.pct), (v.step || '') + jobEta(key2, v.pct || 0), '#3b5bdb');
@@ -46149,6 +46191,21 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
           return entry;
         });
         const modelChanged = priceCh || skuCh || stockCh;
+        /* ★2026-12-31 高1：在庫を書く直前に今の在庫を読む。開いた時と違う明細は patch から外して知らせる。返り＝外した明細の番号 */
+        const edStkInp = id => [...body.querySelectorAll('.ed-stock')].find(x => String(x.dataset.mid) === String(id)), edStkOm = id => (pi.model_list || []).find(x => String(x.id) === String(id));
+        const edStkSet = l => l.forEach(x => { const o = edStkOm(x.model_id); if (o && x.stock != null) o.stock_detail = { seller_stock_info: [{ sellable_stock: Number(x.stock) }] }; });
+        const edStkList = () => (patch.model_list || []).filter(m => m.stock_setting_list && m.stock_setting_list[0]).map(m => ({ model_id: m.id, stock: parseInt(m.stock_setting_list[0].sellable_stock, 10) || 0, name: (edStkOm(m.id) && optOf(edStkOm(m.id))) || '' }));
+        let edOffN = 0; const edStkGuard = async readNow => {
+          const l = edStkList(); if (!l.length) return new Set();
+          const g = await stockGuard(l, id => { const o = edStkOm(id); return o ? modelStock(o) : null; }, readNow), s = new Set(g.off.map(x => String(x.model_id))); if (!s.size) return s; edOffN += s.size;
+          patch.model_list.forEach(m => { if (s.has(String(m.id))) delete m.stock_setting_list; });
+          edStkSet(g.off.map(x => ({ model_id: x.model_id, stock: x.now }))); stockOffShow(g.off, edStkInp);
+          diffs.push('在庫を書いていない明細 ' + s.size + '件（開いた後に Shopee の在庫が変わっていた）'); alert(stockOffTxt(g.off)); return s;
+        };
+        const edStkDone = () => { const l = edStkList(); edStkSet(l); stockShow(l, edStkInp, null, true); };   /* 書けた在庫を「開いた時の在庫」にする（続けて保存しても送り直さない） */
+        /* ブラウザ経由は明細を丸ごと送る＝在庫だけの直しが全部外れたら、何も送らない（true） */
+        const edStkBridge = async () => { const s = await edStkGuard(() => stockBridgeNow(host, itemId)); if (!s.size) return false; if (!edStkList().length && !priceCh && !skuCh) delete patch.model_list; return !Object.keys(patch).length; };
+        const edStkNone = () => { msg.style.color = '#a8650a'; msg.textContent = '⚠ 在庫は書いていません（開いた後に Shopee の在庫が変わっていました）'; btn.disabled = false; btn.textContent = 'Shopeeに保存'; };
         if (modelChanged) { patch.model_list = newModels; summary.push([priceCh && '価格', stockCh && '在庫', skuCh && '明細SKU'].filter(Boolean).join('/')); }
         // ★保存したら【その場で一覧にも反映】する。以前は商品名と親SKUしか戻していなかったので、
         //   価格・在庫・明細名・画像を直しても一覧は古いままで、毎回「🔄最新に更新」が要った。
@@ -46333,11 +46390,13 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
             if (priceList.length) { const r = await openapiUpdatePriceList(sidCat, itemId, priceList); if (!(r && r.ok)) throw new Error('価格: ' + ((r && r.error) || '失敗'));
               const lk = lockIds(r), nL = lockDrop(priceList, r); if (nL) { (patch.model_list || []).forEach(m => { if (lk.has(String(Number(m.id) || 0))) delete m.price; }); diffs.push('値段を変えていない明細 ' + nL + '件（手で決めた値段）'); }
               if (priceList.length) done.push('価格' + priceList.length); if (nL) done.push('手で決めた値段の' + nL + '件は変えていません'); }
+            if (stockList.length) { const offS = await edStkGuard(() => stockApiNow(sidCat, itemId)); if (offS.size) { for (let i = stockList.length - 1; i >= 0; i--) if (offS.has(String(stockList[i].model_id))) stockList.splice(i, 1); done.push('⚠ 開いた後に変わっていた在庫 ' + offS.size + '件は書いていません'); } }
             if (stockList.length) { const r = await openapiUpdateStockList(sidCat, itemId, stockList); const pn = pinSkipN(r); if (!(r && (r.ok || pn))) throw new Error('在庫: ' + ((r && r.error) || '失敗'));
               if (pn) { const all = stockList.slice(); pinDrop(stockList, r); const wrote = new Set(stockList.map(x => String(x.model_id))), off = all.filter(x => !wrote.has(String(x.model_id)));
                 (patch.model_list || []).forEach(m => { if (off.some(x => String(x.model_id) === String(m.id))) delete m.stock_setting_list; });   /* 書いていない在庫を、一覧と DB に入れない。名前と SKU の保存は続ける */
                 if (pinOk(r)) k0N += off.length; else done.push('⚠ ' + String(r.error || ''));
                 diffs.push('在庫を変えていない明細 ' + off.length + '件（' + (pinOk(r) ? '在庫0固定' : '在庫0固定の印を読めない') + '）'); }
+              edStkDone();
               if (stockList.length) done.push('在庫' + stockList.length); }
             if (k0N) done.push('在庫0固定の' + k0N + '件は変えていません');
             // 3) バリエ名の変更・明細SKUは公式の単純APIで安全に書けない（tier再マップが必要）→ブリッジがあれば委譲・無ければ未保存と明示
@@ -46361,8 +46420,8 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
               if (state.mode === 'live') { const rb = await productWrite(host, itemId, leftover); if (!rb.ok) throw new Error('明細名/明細SKU: code=' + rb.code + ' ' + rb.msg); done.push('明細名/SKU'); }
               else { leftoverNote = '｜⚠️明細名・明細SKUはTampermonkey ONのPCかShopee編集ページで保存してください'; }
             }
-            msg.style.color = leftoverNote ? '#a8650a' : '#1a7f37';
-            msg.textContent = (done.length ? '✓ 公式APIで保存（' + done.join('・') + '）' : '✓ 保存') + leftoverNote; btn.textContent = '保存済 ✓';
+            msg.style.color = leftoverNote || edOffN ? '#a8650a' : '#1a7f37';
+            msg.textContent = (edOffN && done.every(x => x.startsWith('⚠')) ? done.join('・') : done.length ? '✓ 公式APIで保存（' + done.join('・') + '）' : '✓ 保存') + leftoverNote; btn.textContent = '保存済 ✓';
             setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Shopeeに保存'; } }, 900);
             await applyToList();
             try { const p2 = {}; if (patch.name != null) p2.name = patch.name; if (patch.parent_sku != null) p2.parent_sku = patch.parent_sku; if (Object.keys(p2).length) await sbPatch('listings', 'item_id=eq.' + itemId, p2); } catch (_) {}
@@ -46370,8 +46429,9 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
             try { logAct('出品', 'カタログ編集(公式)', repName || (pi.name || ''), cc + ' ' + (diffs.length ? diffs.join(' / ') : summary.join('/'))); } catch (_) {}
             markStale();   // 更新順に即反映
           } else {
+            if (await edStkBridge()) { edStkNone(); return; }
             const res = await productWrite(host, itemId, patch); // 公式未設定時のみブリッジ全書込
-            if (res.ok) {
+            if (res.ok) { edStkDone();
               msg.style.color = '#1a7f37'; msg.textContent = '✓ 保存しました（一覧にも即反映）'; btn.textContent = '保存済 ✓';
               setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Shopeeに保存'; } }, 900);
               await applyToList();
@@ -46389,8 +46449,9 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
           if (isGasQuotaErr(e) && state.mode === 'live' && host) {
             try {
               msg.style.color = '#a8650a'; msg.textContent = '⚠ Shopee接続枠が尽きたので、この端末のブラウザ経由で保存し直しています…';
+              if (await edStkBridge()) { edStkNone(); return; }
               const res2 = await productWrite(host, itemId, patch);
-              if (res2.ok) {
+              if (res2.ok) { edStkDone();
                 msg.style.color = '#1a7f37';
                 msg.textContent = '✓ 保存しました（Shopee接続枠が尽きたため、この端末のブラウザ経由で書きました）';
                 btn.textContent = '保存済 ✓';
@@ -46638,6 +46699,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         if (!list.length) return { ok: false };
         try { const r = await openapiUpdatePriceList(read.sid, lg.item_id, list); return { ok: !!(r && r.ok), msg: r && r.error }; } catch (e) { return { ok: false, msg: e.message }; }
       }
+      try { read.pi = await productRead(lg.host, lg.item_id); } catch (e) { return { ok: false, msg: '書く前の読み直しに失敗したので中止しました: ' + ((e && e.message) || e) }; }   /* ★2026-12-31 高1：古い在庫を一緒に送り返さない（writeModelPricesForItem と同じ形） */
       const dec = (lg.cc === 'VN' || lg.cc === 'TW') ? 0 : 2;
       const models = (read.pi.model_list || []).map(m => { let p = priceByModelId[m.id]; if (p == null || p === '') p = modelPrice(m); const pn = parseFloat(p); if (!isNaN(pn)) p = pn.toFixed(dec); return { id: m.id, tier_index: m.tier_index || [], sku: m.sku || '', price: p, stock_setting_list: [{ sellable_stock: stkOf(m) }] }; });
       const r = await productWrite(lg.host, lg.item_id, { model_list: models }); return { ok: r.ok, code: r.code, msg: r.msg };
@@ -46860,7 +46922,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       }).join('');
       const head = '<tr><th style="text-align:left;position:sticky;left:0;background:#fafafa">明細 (' + varMap.size + ')</th>' + listings.map((lg, i) => '<th style="white-space:nowrap"><span style="color:' + rgc(lg.cc).color + '">' + colLabel[i] + '</span><br><span style="font-weight:400;font-size:9px;color:#6b7280">' + varCount[i] + '種</span></th>').join('') + '</tr>';
       const foot = '<tr><td style="text-align:left;position:sticky;left:0;background:#fafafa;font-size:10px;color:#888">価格を書込→</td>' + listings.map((lg, i) => '<td style="text-align:center">' + (varData.reads[i] ? '<button class="uvar-write smd-btn" data-li="' + i + '" style="font-size:9px;background:#1a7f37;border-color:#1a7f37;color:#fff;font-weight:700" title="' + lg.cc + 'の全明細価格をShopeeへ書込">価格書込</button>' : '—') + '</td>').join('') + '</tr>'
-        + '<tr><td style="text-align:left;position:sticky;left:0;background:#fafafa;font-size:10px;color:#888">在庫を書込→</td>' + listings.map((lg, i) => '<td style="text-align:center">' + (varData.reads[i] ? '<button class="uvar-swrite smd-btn" data-li="' + i + '" style="font-size:9px;background:#0b5cab;border-color:#0b5cab;color:#fff;font-weight:700" title="' + lg.cc + 'の全明細在庫をShopeeへ書込">在庫書込</button>' : '—') + '</td>').join('') + '</tr>';
+        + '<tr><td style="text-align:left;position:sticky;left:0;background:#fafafa;font-size:10px;color:#888">在庫を書込→</td>' + listings.map((lg, i) => '<td style="text-align:center">' + (varData.reads[i] ? '<button class="uvar-swrite smd-btn" data-li="' + i + '" style="font-size:9px;background:#0b5cab;border-color:#0b5cab;color:#fff;font-weight:700" title="' + lg.cc + 'の、在庫を直した明細だけをShopeeへ書込">在庫書込</button>' : '—') + '</td>').join('') + '</tr>';
       box.innerHTML = '<div style="overflow:auto;max-height:40vh"><table class="pf-table" style="min-width:100%;font-size:11px">' + head + rowsV + foot + '</table></div><div class="smd-dim" style="font-size:10.5px;margin-top:5px">各セルで<b>価格</b>と<b>在（在庫）</b>を直接編集→各国の<b style="color:#1a7f37">価格書込</b>／<b style="color:#0b5cab">在庫書込</b>で反映（各国まとめて）。<b style="color:#e8710a">＋追加</b>はその国にその明細を公式APIで追加。各セルの<b>🖼</b>で画像差し替え。いずれも🔄再読込で反映。</div>';
       ov.querySelectorAll('.uvar-write').forEach(b => b.addEventListener('click', async () => {
         const li = +b.dataset.li, lg = listings[li], read = varData.reads[li]; if (!read) return;
@@ -46880,7 +46942,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         b.textContent = ok ? '✓' : '✗'; b.style.color = ok ? '#1a7f37' : '#d93025'; if (!ok) b.disabled = false;
         if (ok) { msg(lg.cc + ' 価格書込 成功（' + n + '件）', '#1a7f37'); try { logAct('出品', 'バリエ価格', d.rep || lg.cc, lg.cc + ' ' + n + '件'); } catch (_) {} }
       }));
-      // 在庫書込：その国の全明細の在庫をまとめてShopeeへ（公式API優先・ブリッジ自動フォールバック）
+      // 在庫書込：在庫を直した明細だけをShopeeへ（★2026-12-31 高1：前は直していない明細の古い在庫も送っていた）
       ov.querySelectorAll('.uvar-swrite').forEach(b => b.addEventListener('click', async () => {
         const li = +b.dataset.li, lg = listings[li], read = varData.reads[li]; if (!read) return;
         const n = read.models.length;
@@ -46889,13 +46951,24 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         // 入力された在庫を集める（空欄は現状維持）。要約を確認に出す
         const smap = {}; ov.querySelectorAll('.uvar-s[data-li="' + li + '"]').forEach(inp => smap[inp.dataset.mid] = inp.value.trim());
         const stockByModelId = {}; const changes = [], chId = [];
-        read.models.forEach(m => { const raw = smap[m.model_id]; const cur = (m.stock != null ? m.stock : 0); let val = cur; if (raw != null && raw !== '') { const sn = parseInt(raw, 10); if (Number.isFinite(sn) && sn >= 0) val = sn; } stockByModelId[m.model_id] = val; if (val !== cur) { changes.push((m.name || '明細') + ': ' + cur + '→' + val); chId.push(String(m.model_id)); } });
+        read.models.forEach(m => { const raw = smap[m.model_id]; const cur = (m.stock != null ? m.stock : 0); let val = cur; if (raw != null && raw !== '') { const sn = parseInt(raw, 10); if (Number.isFinite(sn) && sn >= 0) val = sn; } if (val !== cur) { stockByModelId[m.model_id] = val; changes.push((m.name || '明細') + ': ' + cur + '→' + val); chId.push(String(m.model_id)); } });
         if (!changes.length) { alert('在庫の変更がありません（各セルの「在」欄を編集してください）'); return; }
         if (!confirm('書込先: ' + gw.summary + '\n\n' + lg.cc + ' の在庫を' + changes.length + '件 変更します:\n' + changes.slice(0, 12).join('\n') + (changes.length > 12 ? '\n…他' + (changes.length - 12) + '件' : '') + '\n\nShopeeに書き込みます。よろしいですか？')) return;
         b.disabled = true; b.textContent = '…';
-        let ok = false, pin = 0; try { const r = await writeModelStockUnified(lg, read, stockByModelId); ok = r.ok; pin = (r.off || []).filter(x => chId.includes(x)).length; if (!ok) msg(lg.cc + ' 在庫 失敗 ' + (r.msg || ''), '#d93025'); } catch (e) { msg(lg.cc + ' 在庫 失敗 ' + e.message, '#d93025'); }
-        b.textContent = ok ? '✓' : '✗'; b.style.color = ok ? '#fff' : '#ffd7d7'; if (!ok) b.disabled = false;
-        if (ok) { msg(lg.cc + ' 在庫書込 成功（' + (changes.length - pin) + '件' + (pin ? '・在庫0固定の ' + pin + '件は変えていません' : '') + '）', '#1a7f37'); try { logAct('出品', 'バリエ在庫', d.rep || lg.cc, lg.cc + ' ' + (changes.length - pin) + '件'); } catch (_) {} }
+        const mOf = id => read.models.find(m => String(m.model_id) === String(id)), sInp = id => [...ov.querySelectorAll('.uvar-s[data-li="' + li + '"]')].find(x => String(x.dataset.mid) === String(id)), setM = l => { l.forEach(x => { const m = mOf(x.model_id); if (m && x.stock != null) m.stock = Number(x.stock); }); };
+        let offN = 0;
+        try {
+          const g = await stockGuard(chId.map(id => ({ model_id: id, stock: stockByModelId[id], name: (mOf(id) || {}).name || '' })), id => (mOf(id) || {}).stock, () => read.src === 'api' ? stockApiNow(read.sid, lg.item_id) : stockBridgeNow(lg.host, lg.item_id));
+          offN = g.off.length;
+          if (offN) {
+            g.off.forEach(x => { delete stockByModelId[x.model_id]; const i = chId.indexOf(String(x.model_id)); if (i >= 0) { chId.splice(i, 1); changes.splice(i, 1); } });
+            stockOffShow(g.off, sInp); setM(g.off.map(x => ({ model_id: x.model_id, stock: x.now }))); alert(lg.cc + '：' + stockOffTxt(g.off));
+          }
+        } catch (e) { msg(lg.cc + ' ' + ((e && e.message) || e), '#d93025'); b.disabled = false; b.textContent = '在庫書込'; return; }
+        if (!chId.length) { msg(lg.cc + ' 在庫は書いていません（開いた後に変わっていました）', '#e8710a'); b.disabled = false; b.textContent = '在庫書込'; return; }
+        let ok = false, pin = 0; try { const r = await writeModelStockUnified(lg, read, stockByModelId); ok = r.ok; pin = (r.off || []).filter(x => chId.includes(x)).length; if (ok) { const l = chId.filter(x => !(r.off || []).includes(x)).map(id => ({ model_id: id, stock: stockByModelId[id] })); setM(l); stockShow(l, sInp, null, true); } if (!ok) msg(lg.cc + ' 在庫 失敗 ' + (r.msg || ''), '#d93025'); } catch (e) { msg(lg.cc + ' 在庫 失敗 ' + e.message, '#d93025'); }
+        b.textContent = ok ? '✓' : '✗'; b.style.color = ok ? '#fff' : '#ffd7d7'; if (!ok || offN) b.disabled = false;
+        if (ok) { msg(lg.cc + ' 在庫書込 成功（' + (changes.length - pin) + '件' + (pin ? '・在庫0固定の ' + pin + '件は変えていません' : '') + (offN ? '・開いた後に変わっていた ' + offN + '件は書いていません' : '') + '）', '#1a7f37'); try { logAct('出品', 'バリエ在庫', d.rep || lg.cc, lg.cc + ' ' + (changes.length - pin) + '件'); } catch (_) {} }
       }));
       // ＋追加：その国の出品に不足バリエを公式APIで足す（tierにオプション追記→add_model）
       ov.querySelectorAll('.uvar-add').forEach(b => b.addEventListener('click', async () => {
@@ -54326,6 +54399,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
     return `<details style="font-size:11.5px;color:#b06000;margin-top:4px"><summary style="cursor:pointer">⚠ ${esc(serThinTxt(l.length))}</summary>${l.map(w => `<div><b>${esc(w.en)}</b>：あと${fmtJpy(serLineOf(cc, w.cost) - w.gp)} ${w.lineP ? esc(paLoc(cc, w.price) + ' → ' + paLoc(cc, w.lineP)) : w.cost > SER_ASK ? '<span>値段は自分で決めてください（仕入れ¥10,000超は案を出しません）</span>' : '<span>出品できる上限の値段でも届かない</span>'}</div>`).join('')}</details>${c.length ? `<button type="button" class="smd-btn" data-ser="lineall" data-cc="${cc}" data-v="${c.reduce((a, w) => a + w.lineP, 0)}" style="font-size:11.5px;padding:2px 10px;margin-top:4px"><span>線に届く値段にする</span>（${c.length}）</button>` : ''}`;
   }
   function serLineFix(r, g, cc, id, v) {   /* 押した時に見えていた値段と同じ時だけ入れる（仕入れ・為替が変わっていたら見せ直す） */
+    if (paFxStop(true, 'シリーズの「線に届く値段にする」')) return false;
     const p = serPlanOf(r, g, cc), l = p.works.filter(w => w.thin).concat(p.drop).filter(w => w.lineP > 0 && (id ? w.id === id : w.thin)), sum = l.reduce((a, w) => a + w.lineP, 0);
     if (!l.length || Math.abs(sum - Number(v)) > 0.001) { toast('値段が変わりました。もう一度見てから押してください', true); return false; }
     serEdit(r, g, s => { s.ov = s.ov || {}; l.forEach(w => { const o = s.ov[w.id] = s.ov[w.id] || {}; o.price = Object.assign({}, o.price, { [cc]: w.lineP }); }); }); return true;
@@ -54859,10 +54933,11 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
       if (!t.resume) {
         const kv = 'seradd_' + nid + '_' + Date.now().toString(36), putKv = () => serT(sbInsertOnce('app_kv', { k: kv, v: { items: plan.works.map(w => Object.assign({ option: w.en, price: w.price, stock: 1, sku: w.sku }, /^https?:/.test(w.img) ? { image: w.img } : { image_id: w.img })) }, updated_at: new Date().toISOString() }));
         say(plan.works.length + '本を足しています…（' + SER_ADDNOTE + '・1〜3分）');
-        try { res = await gasSerial(async () => { await putKv(); await put({ st: 'sent', sentAt: Date.now() }); return gasCall({ action: 'add_variations_bulk', token: settings.writeToken, shop_id: shop, item_id: nid, kv }, 380000); }); } catch (e) { if (!job.sentAt) throw e; err = String((e && e.message) || e).replace(/__DISCONNECTED__/g, ''); }
+        let cut = false;   /* ★2026-12-31 中3：通信が切れた印は、文から消す前に見る（前は「失敗」と扱い、もう一度押せた） */
+        try { res = await gasSerial(async () => { await putKv(); await put({ st: 'sent', sentAt: Date.now() }); return gasCall({ action: 'add_variations_bulk', token: settings.writeToken, shop_id: shop, item_id: nid, kv }, 380000); }); } catch (e) { if (!job.sentAt) throw e; err = String((e && e.message) || e); cut = /__DISCONNECTED__/.test(err); err = err.replace(/__DISCONNECTED__/g, ''); }
         const pm = (res && res.promo) || {}, wn = ((pm.backErr || []).length || /⚠/.test(pm.text || '')) ? String(pm.text || '割引を戻せなかった') : /⚠|戻せません|巻き戻していません/.test(err) ? err : ''; if (wn) job.warn = wn.slice(0, 200);
         /* GAS が理由を返した時だけ「終わった」と分かる。返事が無い・切れた時は、まだ動いているかもしれない */
-        if (err && /GAS応答|時間内|繋がりません|abort|Failed to fetch|NetworkError|JSON|Unexpected token|途中で/i.test(err)) { await put({ st: 'unknown', msg: err.slice(0, 200) }); throw new Error('足せたか分かりません（返事が来ませんでした）。7分ほど待って、「確かめ直す」を押すと、読み戻して確かめます'); }
+        if (cut || err && /GAS応答|時間内|繋がりません|abort|Failed to fetch|NetworkError|JSON|Unexpected token|途中で/i.test(err)) { await put({ st: 'unknown', msg: err.slice(0, 200) }); throw new Error('足せたか分かりません（返事が来ませんでした）。7分ほど待って、「確かめ直す」を押すと、読み戻して確かめます'); }
       }
       say('読み戻して、前からの明細と割引をくらべています…'); await put({}); let c = null;
       for (let i = 0; i < 4; i++) { if (i) await serWait(5000); const info = await openapiGetItemInfo(shop, nid, 60000), b = (await serBaseInfo(shop, [nid]))[0]; c = serAddCheck(job, info, await serPromo(shop, nid), String((b || {}).item_status || ''), (await serFrames(shop, nid)).ghost); if (!c.bad.length && (err || t.resume || !c.miss.length)) break; }   /* 反映の遅れを待つ */
@@ -54912,6 +54987,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
   function serSay(t, x, bad) { SER.say[serSayKey(t)] = { t: x, bad: !!bad, add: t.add }; const l = document.querySelectorAll('#list-series [data-sersay="' + CSS.escape(serSayKey(t)) + '"]'); if (l.length) l.forEach(n => { n.innerHTML = serSayIn(t.cc, SER.say[serSayKey(t)], n.dataset.row); }); else serDraw(); }
   function serHold(r, g, ccs, pub, src, add) {
     ccs = ccs.filter(cc => !serBusy(r.id, cc)); if (!ccs.length || SER.hold[r.id]) return;
+    if (!(add && src === 'resume') && paFxStop(true, add ? 'シリーズの「足す」' : 'シリーズの「出す」')) return;   /* ★2026-12-31 中4：為替を読めていない間は出さない・足さない（粗利が既定のレートの計算になる）。足した後の「確かめ直す」は読むだけなので通す */
     if (!paLockCanWrite()) { toast('この PC には書き込みの設定（OpenAPI の URL・WRITE_TOKEN・Supabase の書き込みキー）がありません', true); return; }
     const h = SER.hold[r.id] = { g: g.k, ccs, pub, src, add: !!add, nids: add ? Object.fromEntries(ccs.map(cc => [cc, (serTgt(r, cc) || {}).nid])) : null, at: Date.now(), end: Date.now() + 5000 };
     ccs.forEach(cc => { delete SER.say[r.id + '|' + g.k + '|' + cc]; });
@@ -54929,6 +55005,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         try {
           say('確かめています…'); await serFresh(); const r = serRow(t.id) || (SER.rows || []).find(x => x.id === t.id), g = r && serGroups(r).find(x => x.k === t.g); if (!g) throw new Error('このシリーズが一覧にありません');
           const gw = await guardWriteCountries([t.cc]); if (!gw.ok) throw new Error(gw.msg);
+          if (!(t.add && t.resume) && pcRateIsDefault()) throw new Error('日次の為替を読めていないので止めました（何も書いていません）。画面を更新してから、もう一度押してください');
           if (t.add) { await serAddRun(t, r, say); throw null; }
           let j = null; if (t.resume) j = await serMake({ id: t.id, g: t.g, cc: t.cc, pub: t.pub }, true, x => say(x));
           else {
@@ -60333,7 +60410,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
            「The max price of the product is over max limit」で断られていた（VN 2件）。上限で止め、止めても赤字なら理由に書く。今すでに上限超なら上限まで下げる */
         { const ceil = (typeof PRICE_CEIL !== 'undefined' && PRICE_CEIL[e.cc]) || 0;
           if (ceil && e.price > ceil) { sug = paDown(ceil, unit); cat = 'ceil'; why += `（今の値段が ${e.cc} の上限 ${paLoc(e.cc, ceil)} を超えている＝Shopee に断られる・止められるので上限まで下げる）`; }
-          else if (ceil && sug != null && sug > ceil) { e.ceilDel = true; e.blocked = 'ceil'; const pc = profitAt(paDown(ceil, unit)); why += `（この値段は ${e.cc} の1明細の上限 ${paLoc(e.cc, ceil)} を超える＝Shopee が断る。上限でも1個 ${paYen(pc)}${pc != null && pc < 0 ? '＝売れると損が出る' : ''} → ${e.cc} では目標に届かないので、下の「⏸ 在庫0で残す」を提案）`; }
+          else if (ceil && sug != null && sug > ceil) { e.ceilDel = true; e.blocked = 'ceil'; const pc = profitAt(paDown(ceil, unit)); why += `（この値段は ${e.cc} の1明細の上限 ${paLoc(e.cc, ceil)} を超える＝Shopee が断る。上限でも1個 ${paYen(pc)}${pc != null && pc < 0 ? '＝売れると損が出る' : ''} → ${pc != null && pc <= 0 ? e.cc + ' では利益が出ないので、下の「⏸ 在庫0で残す」を提案' : '目標の粗利には届かないが、上限までの値段なら利益は出る。その値段で売る時は、値段を打って☑すれば書ける'}）`; }
         }
         /* ★2026-10-25 出品から作った（売れていない）行は表示だけ＝仕入れ・手取り率が推定なので、書き込み（☑・移す・消す）の対象にしない */
         if (e.fromList) { if (sug != null) why += `（売れた記録が無いので提案はしない：下限に届く値段の目安 ${paLoc(e.cc, sug)}。値段か利益を打って☑すれば書ける）`; sug = null; e.blocked = ''; e.ratioWant = null; e.ceilDel = false; }
@@ -62704,8 +62781,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         /* ★2026-12-10 本人「消せるように」（00・05 経由）：売れた記録がある物も、本人が画面で押した時だけ消せる（確かめの小窓で売れた記録・いいね・戻せないことを見せる）。
            いいねの付いた物・注文が途中の物は、押しても止める（押した時に確かめる）。自動の処理（🤖・見回り・一括）からは消さない＝本物の押し（isTrusted）だけ */
         /* ★2026-12-27：上限を超える品は「在庫0で残す」を勧める（カタログと売れた記録が残る）。消すのは本人が決めた時だけ＝畳んで後ろに置く */
-        + (keepZero || e.ceilDel ? `<button class="smd-btn b-write pa-stop-sale" data-k="${esc(e.key)}" style="font-size:11.5px;padding:2px 9px" title="在庫0に固定し、カタログと受注済みの注文を残します">⏸ 在庫0で残す</button><span class="pa-stop-sale-st" role="status" style="font-size:11px"></span>
-          ${keepZero ? `<span class="pa2-flag" style="color:#b3261e">${vnCap.profit < 0 ? '上限でも赤字' : '上限でも利益なし'}（${esc(paLoc(e.cc, vnCap.price))} → ${esc(paYen(vnCap.profit))}）</span>` : ''}` : '')
+        + (keepZero ? `<button class="smd-btn b-write pa-stop-sale" data-k="${esc(e.key)}" style="font-size:11.5px;padding:2px 9px" title="在庫0に固定し、カタログと受注済みの注文を残します">⏸ 在庫0で残す</button><span class="pa-stop-sale-st" role="status" style="font-size:11px"></span>
+          ${`<span class="pa2-flag" style="color:#b3261e">${vnCap.profit < 0 ? '上限でも赤字' : '上限でも利益なし'}（${esc(paLoc(e.cc, vnCap.price))} → ${esc(paYen(vnCap.profit))}）</span>`}` : '')
         + (e.ceilDel ? `<details class="pa-del-fold" style="display:inline-block;margin-left:6px;font-size:11px"><summary class="smd-dim" style="cursor:pointer">消すと決めた時はこちら</summary><button class="smd-btn pa-ceil-del" data-k="${esc(e.key)}" data-gate="1" style="font-size:11.5px;padding:2px 9px;border-color:#f5c2c0;background:#fdecea;color:#b3261e" title="${esc(e.cc)} の上限を超えないと目標の利益に届かないため、${e.model_id ? 'この明細だけ' : 'カタログごと（明細が無い）'}を消します。押すと、売れた記録・いいね・途中の注文を確かめてから確認の小窓が出ます。いいね・途中の注文があれば消しません">🗑 ${e.model_id ? 'この明細を消す' : 'カタログごと消す'}（${esc(e.cc)} の上限超え）<span style="font-weight:400;font-size:10.5px">・${soldAny ? '売れた記録 ' + paSoldN(e) + '件あり・' : ''}押すと売れた記録・いいねを確かめます</span></button><span class="pa-del-st" data-k="${esc(e.key)}" style="font-size:11px;margin-left:4px"></span></details>` : '')
         + (!e.ratioWant && !e.ceilDel && sugV != null && !e.blocked ? `<span class="smd-dim" style="font-size:11.5px">☑ して上の「書き込む」で、この値段を書きます</span>` : '');
       return `<div class="pa-row pa2-card${PA.sel.has(e.key) ? ' on' : ''}" data-k="${esc(e.key)}">
@@ -63128,7 +63205,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const button = ev.currentTarget, e = byKey.get(button.dataset.k);
       const status = button.closest('.pa-row').querySelector('.pa-stop-sale-st');
       const cap = paVnCapProfit(e);
-      if (!e || (!e.ceilDel && (!cap || cap.profit > 0))) return;
+      if (!e) return;
+      if (!cap || cap.profit > 0) { status.textContent = cap ? '上限の値段でも利益が出るので、在庫0にはしません（何も書いていません）' : '上限の値段での粗利が分からないので止めました（何も書いていません）'; return; }   /* ★2026-12-31 中2：上限の値段でも粗利が0以下の時だけ */
       const shop = e?.shop_id || (e && shopIdOfListing(e.cc, e.item_id));
       if (!shop) { status.textContent = '店が分かりません。出品一覧を更新してください'; return; }
       if (!confirm('「' + (e.vari || e.name) + '」を在庫0で残します。よろしいですか？')) return;
@@ -64020,7 +64098,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const examples = cuts.slice(0, 8).map(x => `・${x.cc} ${String(x.name).slice(0, 26)}：${x.cur}${x.price.toLocaleString()} → ${x.cur}${x.newPrice.toLocaleString()}`).join('\n');
     const gw = await guardWriteCountries([...new Set(cuts.map(x => x.cc))]);
     if (!gw.ok) { alert(gw.msg); return; }
-    if (!confirm(`🎯 ROI維持の下限まで一括値下げします（目標ROI${roiT}%は確保）。\n\n書込先: ${gw.summary}\n対象: ${cuts.length}件（${ccSummary}）\n\n例:\n${examples}${cuts.length > 8 ? `\n…ほか${cuts.length - 8}件` : ''}\n\nShopee の値段を公式APIで実際に下げます。実行しますか？`)) return;
+    if (!confirm(`🎯 ROI維持の下限まで一括値下げします（目標ROI${roiT}%と粗利の線は確保）。\n\n書込先: ${gw.summary}\n対象: ${cuts.length}件（${ccSummary}）\n\n例:\n${examples}${cuts.length > 8 ? `\n…ほか${cuts.length - 8}件` : ''}\n\nShopee の値段を公式APIで実際に下げます。実行しますか？`)) return;
     let _cutOk = cuts;   /* ★2026-10-24 全体レビュー（出品管理 #32）：書く直前に読み直す */
     try { const _fr = await paFreshByDb(cuts); _cutOk = _fr.keep; if (_fr.stale.length) alert(`次の ${_fr.stale.length} 件は書かずに外します（画面を開いた後に変わった）:\n\n・` + _fr.stale.slice(0, 12).join('\n・') + (_fr.stale.length > 12 ? `\n…ほか${_fr.stale.length - 12}件` : '') + '\n\n🔄読み直すと最新の状態で出し直します。'); }
     catch (e) { alert('書く前の確認（最新の出品の読み直し）ができなかったので、書き込みをやめました。\n' + ((e && e.message) || e)); return; }
@@ -64433,6 +64511,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         .sort((a, b) => (b.likes - a.likes) || (b.views - a.views)); // いいね多い(欲しいのに買わない=価格抵抗が濃い)→次に閲覧が多い順
       const totalWastedViews = cand.reduce((s, x) => s + x.views, 0);
       // 各候補の床価格(ROI維持の下限)を1度だけ算出＝表と一括値下げで共用
+      try { await srcLoadCapData([]); } catch (_) {}   /* フロントの印（10分控える）。読めない時はフロントと見ない＝厳しい方の線 */
       const rows = cand.map(x => {
         const l = x.l, rg = regionByCc(l.cc) || {};
         const _cmS2 = pskuMark(l.parent_sku) && cBySku[pskuMark(l.parent_sku).toLowerCase()];
@@ -64440,7 +64519,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         const cmByName = !_cmS2 && !!cm;   /* ★#34 名前だけで引いた仕入れ */
         const cur = Number(l.price_min) || 0;
         const isSingle = !(l.models && l.models.length > 1);
-        const floor = cm ? roundLocal(priceLocalFor(l.cc, cm.cost, { weightG: cm.weightG, ignoreDraftRoi: true }), rg.priceUnit || 1) : null;
+        let floor = cm && Number(cm.cost) > 0 ? roundLocal(priceLocalFor(l.cc, cm.cost, { weightG: cm.weightG, ignoreDraftRoi: true }), rg.priceUnit || 1) : null;
+        /* ★2026-12-31 中5：ROI の下限だけだと、値付けの線（¥1,500・仕入れ¥3,000超は50%）より下まで下げていた → 線に届く値段より下げない。第3は第3の線・フロントはフロントの線 */
+        if (floor > 0 && floor < cur) { const o5 = { weightG: cm.weightG }, u5 = rg.priceUnit || 1, c5 = Number(cm.cost), sid5 = l.shop_id || (typeof shopIdOfListing === 'function' ? shopIdOfListing(l.cc, l.item_id) : null); floor = Math.max(floor, isShop3(sid5) ? shop3Price(l.cc, c5, o5, u5) : pcSolvePrice(l.cc, c5, srcIsFront(l.cc, l, (l.models || [])[0] || null) ? SRC_CAP_FRONT : srcLineOf(c5), o5, u5)); }
         return { x, l, rg, cm, cmByName, cur, isSingle, floor };
       });
       // 一括値下げ対象＝単品・原価判明・床<現価格・shop_id判明（バリエ品は明細ごと事情が違うため対象外）
@@ -64473,9 +64554,9 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const canApiCut = !!(settings.openapiUrl && settings.writeToken);
       dealHtml = `<div class="tool-card" style="max-width:none">
         <h3 style="margin-top:0">👀 見られてるのに売れない → 値下げ/見直し <span class="smd-dim" style="font-weight:400;font-size:12px">（閲覧${VIEW_MIN}以上あるのに販売0の出品中＝注目は集めているのに買われていない。価格・タイトル・画像の見直しで売上に化ける候補）</span></h3>
-        <div class="smd-dim" style="font-size:11.5px;margin-bottom:6px">💡 <b>いいねが多い順</b>（欲しいのに買っていない＝価格抵抗が濃い）→ 次に閲覧が多い順。<b>原価が台帳にある分</b>は「ROI${roiT}%を保てる下限価格」を提示＝<b>そこまでは安全に下げられます</b>。該当 <b>${cand.length}</b>件・累計閲覧 <b>${totalWastedViews.toLocaleString()}</b>回が未転換。国チップ＝編集ページ。</div>
-        ${canApiCut && cuts.length ? `<div style="margin-bottom:8px"><button class="deal-cutall" style="border:1px solid #c2185b;background:#fdf0f5;color:#c2185b;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:700">🎯 ROI維持の下限まで一括値下げ（${cuts.length}件・単品のみ）</button> <span class="smd-dim" style="font-size:11px">原価判明の単品を、目標ROI${roiT}%を保てる下限価格へ公式APIで一括値下げ（プレビュー＆確認あり）。バリエ品・原価不明は対象外＝個別に。</span></div>` : (cuts.length && !canApiCut ? `<div class="smd-dim" style="font-size:11px;margin-bottom:8px">🎯 一括値下げは⚙️設定の公式API（OpenAPI URL＋WRITE_TOKEN）を入れると使えます</div>` : '')}
-        ${cand.length ? `<div class="pf-scroll" style="max-height:46vh"><table data-smdsort="la-look" data-smdauto class="pf-table" style="width:100%"><tr><th>国</th><th>商品</th><th style="text-align:right">👁閲覧</th><th style="text-align:right">❤️</th><th style="text-align:right">在庫</th><th style="text-align:right">現価格</th><th style="text-align:right" title="台帳の原価×重量からROI${roiT}%を保てる最低価格。ここまでは下げても目標利益を確保できます">下げ余地(ROI維持)</th></tr>${rows.slice(0, 100).map(r => { const l = r.l, rg = r.rg; let floorTd = '<span class="smd-dim" title="台帳に原価が無い＝下限を出せません（💰出品台帳の🈳で仕入を埋めると出ます）">—</span>'; if (r.cm) { floorTd = (r.floor && r.floor < r.cur) ? `<b style="color:#1a7f37">${rg.cur || ''}${r.floor.toLocaleString()}</b> <span style="font-size:9px;color:#1a7f37">まで可</span>` : '<span class="smd-dim" title="現価格が既に下限付近＝値下げでなくタイトル/画像/需要を見直し">下げ余地小</span>'; } return `<tr><td style="white-space:nowrap"><a href="${editUrlFor(rg.host, l.item_id)}" target="_blank" title="${l.cc}の編集ページ" style="text-decoration:none"><span style="background:${rg.color || '#888'};color:#fff;font-size:10px;font-weight:700;border-radius:4px;padding:1px 6px">${l.cc}</span> ✏️</a>${buyerUrlFor(l.cc, l.item_id) ? ` <a href="${buyerUrlFor(l.cc, l.item_id)}" target="_blank" style="text-decoration:none" title="販売ページ">🛍️</a>` : ''}</td><td style="font-size:11px">${itemCellHtml([{ name: l.name, image: l.image, variation: r.isSingle ? '' : 'バリエ品（明細 ' + (l.models || []).filter(m0 => m0 && !m0.ghost).length + '件）＝一括値下げは対象外' }], { size: 32, maxW: '260px' })}</td><td style="text-align:right;font-weight:700;color:#555">${r.x.views.toLocaleString()}</td><td style="text-align:right;color:#e8710a">${r.x.likes || ''}</td><td style="text-align:right;color:${(l.stock || 0) <= 0 ? '#d93025' : '#555'}">${l.stock != null ? l.stock : '-'}</td><td style="text-align:right;white-space:nowrap;color:#1565c0">${rg.cur || ''}${r.cur.toLocaleString()}</td><td style="text-align:right;white-space:nowrap">${floorTd}</td></tr>`; }).join('')}</table></div>${cand.length > 100 ? `<div class="smd-dim" style="font-size:11px;margin-top:4px">…上位100件（いいね→閲覧が多い順）</div>` : ''}` : `<div class="smd-dim" style="font-size:12px">閲覧${VIEW_MIN}以上で販売0の出品はありません（または閲覧データ未取得＝出品一覧の🔄更新で get_item_extra_info が入ります）。</div>`}
+        <div class="smd-dim" style="font-size:11.5px;margin-bottom:6px">💡 <b>いいねが多い順</b>（欲しいのに買っていない＝価格抵抗が濃い）→ 次に閲覧が多い順。<b>原価が台帳にある分</b>は「ROI${roiT}%と粗利の線を保てる下限価格」を提示＝<b>そこまでは安全に下げられます</b>。該当 <b>${cand.length}</b>件・累計閲覧 <b>${totalWastedViews.toLocaleString()}</b>回が未転換。国チップ＝編集ページ。</div>
+        ${canApiCut && cuts.length ? `<div style="margin-bottom:8px"><button class="deal-cutall" style="border:1px solid #c2185b;background:#fdf0f5;color:#c2185b;border-radius:6px;padding:6px 14px;cursor:pointer;font-size:12px;font-weight:700">🎯 ROI維持の下限まで一括値下げ（${cuts.length}件・単品のみ）</button> <span class="smd-dim" style="font-size:11px">原価判明の単品を、目標ROI${roiT}%と粗利の線（¥1,500・仕入れ¥3,000超は50%／第3とフロントはそれぞれの線）を保てる下限価格へ公式APIで一括値下げ（プレビュー＆確認あり）。バリエ品・原価不明は対象外＝個別に。</span></div>` : (cuts.length && !canApiCut ? `<div class="smd-dim" style="font-size:11px;margin-bottom:8px">🎯 一括値下げは⚙️設定の公式API（OpenAPI URL＋WRITE_TOKEN）を入れると使えます</div>` : '')}
+        ${cand.length ? `<div class="pf-scroll" style="max-height:46vh"><table data-smdsort="la-look" data-smdauto class="pf-table" style="width:100%"><tr><th>国</th><th>商品</th><th style="text-align:right">👁閲覧</th><th style="text-align:right">❤️</th><th style="text-align:right">在庫</th><th style="text-align:right">現価格</th><th style="text-align:right" title="台帳の原価×重量からROI${roiT}%と粗利の線を保てる最低価格。ここまでは下げても目標利益を確保できます">下げ余地(ROI維持)</th></tr>${rows.slice(0, 100).map(r => { const l = r.l, rg = r.rg; let floorTd = '<span class="smd-dim" title="台帳に原価が無い＝下限を出せません（💰出品台帳の🈳で仕入を埋めると出ます）">—</span>'; if (r.floor) { floorTd = (r.floor && r.floor < r.cur) ? `<b style="color:#1a7f37">${rg.cur || ''}${r.floor.toLocaleString()}</b> <span style="font-size:9px;color:#1a7f37">まで可</span>` : '<span class="smd-dim" title="現価格が既に下限付近＝値下げでなくタイトル/画像/需要を見直し">下げ余地小</span>'; } return `<tr><td style="white-space:nowrap"><a href="${editUrlFor(rg.host, l.item_id)}" target="_blank" title="${l.cc}の編集ページ" style="text-decoration:none"><span style="background:${rg.color || '#888'};color:#fff;font-size:10px;font-weight:700;border-radius:4px;padding:1px 6px">${l.cc}</span> ✏️</a>${buyerUrlFor(l.cc, l.item_id) ? ` <a href="${buyerUrlFor(l.cc, l.item_id)}" target="_blank" style="text-decoration:none" title="販売ページ">🛍️</a>` : ''}</td><td style="font-size:11px">${itemCellHtml([{ name: l.name, image: l.image, variation: r.isSingle ? '' : 'バリエ品（明細 ' + (l.models || []).filter(m0 => m0 && !m0.ghost).length + '件）＝一括値下げは対象外' }], { size: 32, maxW: '260px' })}</td><td style="text-align:right;font-weight:700;color:#555">${r.x.views.toLocaleString()}</td><td style="text-align:right;color:#e8710a">${r.x.likes || ''}</td><td style="text-align:right;color:${(l.stock || 0) <= 0 ? '#d93025' : '#555'}">${l.stock != null ? l.stock : '-'}</td><td style="text-align:right;white-space:nowrap;color:#1565c0">${rg.cur || ''}${r.cur.toLocaleString()}</td><td style="text-align:right;white-space:nowrap">${floorTd}</td></tr>`; }).join('')}</table></div>${cand.length > 100 ? `<div class="smd-dim" style="font-size:11px;margin-top:4px">…上位100件（いいね→閲覧が多い順）</div>` : ''}` : `<div class="smd-dim" style="font-size:12px">閲覧${VIEW_MIN}以上で販売0の出品はありません（または閲覧データ未取得＝出品一覧の🔄更新で get_item_extra_info が入ります）。</div>`}
       </div>`;
     } catch (e) { dealHtml = ''; }
     if (opts.onlyPrice) return { leakHtml, dealHtml };
@@ -67091,7 +67172,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       try { const rg = regionByCc(cc) || {}; openCatalogEditor(cc, rg.host || '', String(r.item_id), finalName); } catch (_) {}
     } catch (e) { const emC = String((e && e.message) || e);
       if (sentC && (mkUnknown(emC) || (e && e.smdNoId))) { alert('複製ができたか分かりません' + (e && e.smdNoId ? '' : '（返事が来ませんでした）') + '。\n\n少し待って、同じタイトルでもう一度押してください。先に Shopee を見て、できていれば2つ目は作りません。\n\n' + emC.replace('__DISCONNECTED__', '').slice(0, 160)); return; }
-      if (sentC) mkUnkPut(uk, 0);
+      if (sentC && !/消せませんでした/.test(emC)) mkUnkPut(uk, 0);   /* ★2026-12-31：作った出品が残っている時は、二重防止の印を消さない（次に押した時、先に Shopee を見る） */
       alert('複製に失敗: ' + apiErrJa((e && e.message) || e)); }
   }
   try { lst._cloneSrc = JSON.parse(localStorage.getItem('smd_clone_src') || '{}'); } catch (_) { lst._cloneSrc = {}; }   // 複製元の記憶（🏷属性コピーのやり直し用）
@@ -69220,17 +69301,17 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       const sv = stkInp ? stkInp.value.trim() : '';
       { const n = parseStock(sv);
         if (isNaN(n)) { markBadStock([stkInp]); alert('在庫は0以上の数字だけです。「' + sv + '」は使えません。\n\n※以前はこういう入力を勝手に0にしていたため、気づかないうちに売り切れになっていました。'); return; }
-        if (n != null && String(n) !== String(row.stock)) stockList.push({ model_id: 0, stock: n }); }
+        if (n != null && String(n) !== String(stkInp.defaultValue).trim()) stockList.push({ model_id: 0, stock: n, name: row.name || '' }); }   /* ★2026-12-31 高1：欄に出した時の値と比べる＝直していない在庫は送らない */
       if (!priceList.length && !stockList.length) {
         // ★同じ値でも押し込めるように（Shopee側で変わった分を戻す用途）
         if (!confirm('画面の値とShopeeの値が同じです。\n\nそれでも【画面の値をそのままShopeeへ書き込み】ますか？')) { if (typeof toast === 'function') toast('変更なし'); return; }
         const pv2 = prcInp ? (parsePriceIn(prcInp.value.trim()) || 0) : 0; if (pv2 > 0) priceList.push({ model_id: 0, price: pv2 });   /* ★#29 */
-        const sv2 = stkInp ? parseInt(stkInp.value.trim(), 10) : NaN; if (!isNaN(sv2)) stockList.push({ model_id: 0, stock: sv2 });
+        const sv2 = stkInp ? parseInt(stkInp.value.trim(), 10) : NaN; if (!isNaN(sv2)) stockList.push({ model_id: 0, stock: sv2, name: row.name || '' });
         if (!priceList.length && !stockList.length) { if (typeof toast === 'function') toast('書き込む値がありません', true); return; }
       }
-      const chg = [priceList.length ? '価格' : '', stockList.length ? '在庫' : ''].filter(Boolean).join('・');
-      const diffTxt = priceList.map(x => '価格: ' + row.price_min + ' → ' + x.price)
-        .concat(stockList.map(x => '在庫: ' + row.stock + ' → ' + x.stock)).join(' / ');   // ★変更前も残す
+      const chgOf = () => [priceList.length ? '価格' : '', stockList.length ? '在庫' : ''].filter(Boolean).join('・'); let chg = chgOf();
+      const diffOf = () => priceList.map(x => '価格: ' + row.price_min + ' → ' + x.price)
+        .concat(stockList.map(x => '在庫: ' + row.stock + ' → ' + x.stock)).join(' / '); let diffTxt = diffOf();   // ★変更前も残す
       const warn = priceList.length ? countryListingWarnings({ cc, title: '', prices: priceList.map(x => x.price) }) : [];
       priceList.forEach(x => { if (Number(row.price_min) > 0 && x.price < Number(row.price_min) / 2) warn.push('今の値段の半分より下げます（打ち間違いでないか確かめてください）：' + row.price_min + ' → ' + x.price); });   /* ★#29 */
       if (warn.length && !confirm(`⚠️ ${cc}の価格制約に注意:\n - ${warn.join('\n - ')}\n\nこのまま書き込みますか？`)) return;
@@ -69239,12 +69320,14 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!confirm(`書込先: ${gw.summary}\n${cc} item${id} の【${chg}】を公式APIで保存します。よろしいですか？`)) return;
       btn.disabled = true; const oldTxt = btn.textContent; btn.textContent = '…';
       let lkN = 0;
+      let offN = 0; const stkChk = async () => { if (!stockList.length) return; const g = await stockGuard(stockList, () => stkInp.defaultValue, () => stockApiNow(sidS, id)); if (!g.off.length) return; stockList.length = 0; stockList.push(...g.ok); offN += g.off.length; stockOffShow(g.off, () => stkInp, row); chg = chgOf(); diffTxt = diffOf(); alert(stockOffTxt(g.off)); };
       try {
-        if (priceList.length) { const rp = await openapiUpdatePriceList(sidS, id, priceList); if (!(rp && rp.ok)) throw new Error((rp && rp.error) || '価格API失敗'); lkN = lockDrop(priceList, rp); }
+        await stkChk(); if (!priceList.length && !stockList.length) { btn.disabled = false; btn.textContent = oldTxt; return; }
+        if (priceList.length) { const rp = await openapiUpdatePriceList(sidS, id, priceList); if (!(rp && rp.ok)) throw new Error((rp && rp.error) || '価格API失敗'); lkN = lockDrop(priceList, rp); await stkChk(); }
         if (stockList.length) { const rs = await openapiUpdateStockList(sidS, id, stockList, k0Increase.length > 0); if (!(rs && (rs.ok || (priceList.length && pinSkipN(rs))))) throw new Error((rs && rs.error) || '在庫API失敗'); if (pinDrop(stockList, rs)) alert('値段は保存しました。在庫は変えていません。\n\n' + rs.error); }
         priceList.forEach(pl => { row.price_min = pl.price; row.price_max = pl.price; });
-        stockList.forEach(sl => { row.stock = sl.stock; });
-        btn.textContent = '✓'; btn.style.background = '#1a7f37'; btn.style.color = '#fff';
+        stockShow(stockList, () => stkInp, null, true); stockList.forEach(sl => { row.stock = sl.stock; });
+        if (offN) { btn.disabled = false; btn.textContent = oldTxt; } else { btn.textContent = '✓'; btn.style.background = '#1a7f37'; btn.style.color = '#fff'; }   /* 在庫だけ外れた時は、入れ直せるようにボタンを戻す */
         try { logAct('出品', '価格在庫編集(グリッド)', row.name || '', cc + ' ' + chg + '　' + diffTxt + (lkN ? '（値段は書いていません＝手で決めた値段）' : '') + (/在庫/.test(chg) && !stockList.length ? '（在庫は書いていません＝在庫0固定）' : '')); } catch (_) {}
       } catch (e) { alert('✗ ' + (e.message || e)); btn.disabled = false; btn.textContent = oldTxt; }
     }));
@@ -71098,7 +71181,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (cb) cb.checked = !!po.pre_order;
         if (dts && document.activeElement !== dts) dts.value = po.days_to_ship || '';
         if (poState) poState.textContent = po.pre_order ? ('現在：予約ON・' + (po.days_to_ship || '?') + '日') : '現在：予約OFF';
-        if (withVals) (pi.model_list || []).forEach(m => { const inp = panel.querySelector('.lst-stk[data-mid="' + m.id + '"]'); if (inp && document.activeElement !== inp) inp.value = modelStock(m); const pinp = panel.querySelector('.lst-prc[data-mid="' + m.id + '"]'); if (pinp && document.activeElement !== pinp) pinp.value = modelPrice(m); });
+        if (withVals) (pi.model_list || []).forEach(m => { const inp = panel.querySelector('.lst-stk[data-mid="' + m.id + '"]'); if (inp && document.activeElement !== inp && inp.value === inp.defaultValue) { inp.value = modelStock(m); inp.defaultValue = String(modelStock(m)); } const pinp = panel.querySelector('.lst-prc[data-mid="' + m.id + '"]'); if (pinp && document.activeElement !== pinp) pinp.value = modelPrice(m); });
       };
       if (lst.poCache[id]) { apply(lst.poCache[id], false); return; }
       // 価格・在庫はDB(GAS同期)から表示済み＆保存は公式API。この読取りは予約状態のためだけ＝ブリッジ未応答でも詰まらないよう12秒でタイムアウト
@@ -71128,7 +71211,8 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (settings.openapiUrl && settings.writeToken && sidS) {
         const row = (lst.byCc[cc] || []).find(x => String(x.item_id) === String(id)) || {};   // ★数値/文字列の取り違え対策
         const prcMap = {}; panel.querySelectorAll('.lst-prc').forEach(inp => prcMap[inp.dataset.mid] = inp.value.trim());
-        const stkMap = {}; panel.querySelectorAll('.lst-stk').forEach(inp => stkMap[inp.dataset.mid] = inp.value.trim());
+        const stkMap = {}, stkWas = {}; panel.querySelectorAll('.lst-stk').forEach(inp => { stkMap[inp.dataset.mid] = inp.value.trim(); stkWas[inp.dataset.mid] = String(inp.defaultValue).trim(); });
+        const stkInpOf = mid => [...panel.querySelectorAll('.lst-stk')].find(x => String(x.dataset.mid) === String(mid));
         const singleRow = !(row.models && row.models.length);          // 単品＝model_id 0 で価格・在庫を書く
         const baseModels = singleRow ? [{ id: 0, price: row.price_min, stock: row.stock }] : row.models;
         const priceList = [], stockList = [], badStock = [], badPrice = [], halfDrop = [];
@@ -71138,7 +71222,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           const sv = stkMap[m.id];
           { const n = parseStock(sv);
             if (isNaN(n)) { badStock.push(String(sv)); }
-            else if (n != null && String(n) !== String(m.stock)) stockList.push({ model_id: m.id, stock: n }); }
+            else if (n != null && String(n) !== stkWas[m.id]) stockList.push({ model_id: m.id, stock: n, name: m.n || '' }); }   /* ★2026-12-31 高1：欄に出した時の値と比べる＝直していない在庫は送らない（行の値だけ新しくなると、古い欄の値を送っていた） */
         });
         if (badStock.length) {
           markBadStock([...panel.querySelectorAll('.lst-stk')]);
@@ -71151,14 +71235,19 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           msg.textContent = ''; return;
         }
         if (!priceList.length && !stockList.length) { msg.textContent = '変更なし'; return; }
-        const chg = [priceList.length ? '価格' + priceList.length : '', stockList.length ? '在庫' + stockList.length : ''].filter(Boolean).join('・');
+        const chgOf = () => [priceList.length ? '価格' + priceList.length : '', stockList.length ? '在庫' + stockList.length : ''].filter(Boolean).join('・'); let chg = chgOf();
         // ★「いくつからいくつに変えたか」を残す。値だけ書いて履歴に残さないと、
         //   あとで「なぜこの値段なのか」「戻すならいくつか」が分からなくなる（✎編集では既に残している）。
         const nmOf = mid => { const m0 = (row.models || []).find(x => String(x.id) === String(mid)); return m0 ? (m0.n || '(名前なし)') : '(単品)'; };
         const befP = mid => { if (String(mid) === '0') return row.price_min; const m0 = (row.models || []).find(x => String(x.id) === String(mid)); return m0 ? m0.price : ''; };
         const befS = mid => { if (String(mid) === '0') return row.stock; const m0 = (row.models || []).find(x => String(x.id) === String(mid)); return m0 ? m0.stock : ''; };
-        const diffTxt = priceList.map(x => '価格 ' + nmOf(x.model_id) + ': ' + befP(x.model_id) + ' → ' + x.price)
-          .concat(stockList.map(x => '在庫 ' + nmOf(x.model_id) + ': ' + befS(x.model_id) + ' → ' + x.stock)).join(' / ');
+        const diffOf = () => priceList.map(x => '価格 ' + nmOf(x.model_id) + ': ' + befP(x.model_id) + ' → ' + x.price)
+          .concat(stockList.map(x => '在庫 ' + nmOf(x.model_id) + ': ' + befS(x.model_id) + ' → ' + x.stock)).join(' / '); let diffTxt = diffOf();
+        /* ★2026-12-31 高1：書く直前の在庫が、欄に出した時と違う明細は外して知らせる。全部外れて書く物が無ければ true */
+        let offAll = 0; const stkChk = async readNow => {
+          if (stockList.length) { const g = await stockGuard(stockList, id2 => stkWas[id2], readNow); if (g.off.length) { offAll += g.off.length; stockList.length = 0; stockList.push(...g.ok); stockOffShow(g.off, stkInpOf, row); g.off.forEach(x => { if (x.now != null) stkWas[x.model_id] = String(x.now); }); chg = chgOf(); diffTxt = diffOf(); alert(stockOffTxt(g.off)); } }
+          if (priceList.length || stockList.length || !offAll) return false;
+          msg.style.color = '#a8650a'; msg.textContent = '⚠ 在庫は書いていません（開いた後に変わっていました）'; btn.disabled = false; btn.textContent = '💾 価格・在庫を保存'; return true; };
         const warn = priceList.length ? countryListingWarnings({ cc, title: '', prices: priceList.map(x => x.price) }) : [];
         halfDrop.forEach(h => warn.push('今の値段の半分より下げます（打ち間違いでないか確かめてください）：' + h));   /* ★#29 */
         if (warn.length && !confirm(`⚠️ ${cc}の価格制約に注意:\n - ${warn.join('\n - ')}\n\nこのまま書き込みますか？`)) return;
@@ -71169,10 +71258,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         btn.disabled = true; btn.textContent = '書込中…'; msg.textContent = '';
         try {
           let lkN = 0;
-          if (priceList.length) { const rp = await openapiUpdatePriceList(sidS, id, priceList); if (!(rp && rp.ok)) throw new Error((rp && rp.error) || '価格API失敗'); lkN = lockDrop(priceList, rp); }
+          if (await stkChk(() => stockApiNow(sidS, id))) return;
+          if (priceList.length) { const rp = await openapiUpdatePriceList(sidS, id, priceList); if (!(rp && rp.ok)) throw new Error((rp && rp.error) || '価格API失敗'); lkN = lockDrop(priceList, rp); if (stockList.length) await stkChk(() => stockApiNow(sidS, id)); }   /* 値段の書き込みは割引を外して戻すので数十秒かかることがある＝在庫の直前にもう一度見る */
           let k0P = 0, k0E = '';
           if (stockList.length) { const rs = await openapiUpdateStockList(sidS, id, stockList, k0Increase.length > 0); if (!(rs && (rs.ok || (priceList.length && pinSkipN(rs))))) throw new Error((rs && rs.error) || '在庫API失敗'); k0P = pinDrop(stockList, rs); k0E = String(rs.error || ''); }
-          msg.style.color = k0P || lkN ? '#a8650a' : '#1a7f37'; msg.textContent = '✓ 保存しました（' + (k0P || lkN ? ([priceList.length ? '価格' + priceList.length : '', stockList.length ? '在庫' + stockList.length : ''].filter(Boolean).join('・') || '変わった明細なし') + '）｜⚠ ' + [lkN ? '手で決めた値段の明細 ' + lkN + '件は値段を変えていません' : '', k0E].filter(Boolean).join('／') : chg + '）'); btn.textContent = '保存済 ✓';
+          msg.style.color = k0P || lkN ? '#a8650a' : '#1a7f37'; msg.textContent = '✓ 保存しました（' + (k0P || lkN ? ([priceList.length ? '価格' + priceList.length : '', stockList.length ? '在庫' + stockList.length : ''].filter(Boolean).join('・') || '変わった明細なし') + '）｜⚠ ' + [lkN ? '手で決めた値段の明細 ' + lkN + '件は値段を変えていません' : '', k0E].filter(Boolean).join('／') : chg + '）') + (offAll ? '｜⚠ 在庫' + offAll + '件は書いていません' : ''); if (offAll) msg.style.color = '#a8650a'; btn.textContent = '保存済 ✓';
+          stockShow(stockList, stkInpOf, null, true);
           try { if (lst.poCache) delete lst.poCache[id]; } catch (_) {}   /* ★2026-10-29 保存した後は前の読みを捨てる（次に開いた時に古い値が戻らないように） */
           setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = '💾 価格・在庫を保存'; } }, 900); // 連続編集できるよう保存後に再度押せる状態へ戻す
           if (singleRow) {
@@ -71194,10 +71285,12 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               const it2 = { cc: cc, item_id: id, host: rg.host };
               const rd = await readModelsForItem(it2);
               let ok2 = true, m2 = '';
-              if (priceList.length) { const pm = {}; priceList.forEach(x => pm[x.model_id] = x.price); const r2 = await writeModelPricesForItem(it2, rd, pm); if (!r2.ok) { ok2 = false; m2 = r2.msg || ''; } }
-              if (ok2 && stockList.length) { const sm = {}; stockList.forEach(x => sm[x.model_id] = x.stock); const r3 = await writeModelStocksForItem(it2, rd, sm); if (!r3.ok) { ok2 = false; m2 = r3.msg || ''; } }
-              if (ok2) {
-                msg.style.color = '#1a7f37'; msg.textContent = '✓ 保存しました（Shopee接続枠が尽きたため、この端末のブラウザ経由で書きました）';
+              if (await stkChk(async () => rd.models)) return;
+              const kOf = k => Number(k) === 0 && rd.models.length === 1 ? rd.models[0].model_id : k;   /* 単品：こちらの番号 0 を、ブラウザ経由で読んだ本当の番号へ（合わないと書かれないのに「保存しました」になる） */
+              if (priceList.length) { const pm = {}; priceList.forEach(x => pm[kOf(x.model_id)] = x.price); const r2 = await writeModelPricesForItem(it2, rd, pm); if (!r2.ok) { ok2 = false; m2 = r2.msg || ''; } }
+              if (ok2 && stockList.length) { const sm = {}; stockList.forEach(x => sm[kOf(x.model_id)] = x.stock); const r3 = await writeModelStocksForItem(it2, rd, sm); if (!r3.ok) { ok2 = false; m2 = r3.msg || ''; } }
+              if (ok2) { stockShow(stockList, stkInpOf, row, true);
+                msg.style.color = offAll ? '#a8650a' : '#1a7f37'; msg.textContent = '✓ 保存しました（Shopee接続枠が尽きたため、この端末のブラウザ経由で書きました）' + (offAll ? '｜⚠ 在庫' + offAll + '件は書いていません' : '');
                 btn.textContent = '保存済 ✓';
                 setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = '💾 価格・在庫を保存'; } }, 900);
                 try { logAct('出品', '価格在庫編集(枠切れ→ブリッジ)', row.name || '', cc + ' ' + chg + '　' + diffTxt); } catch (_) {}
@@ -71221,15 +71314,21 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       try {
         const pi = await productRead(host, id); lst.poCache[id] = pi;   /* ★2026-10-29 書く前は必ず今の値を読む（前に開いた時の控えと比べると、変わっていない在庫まで書いていた） */
         const models = pi.model_list || [];
-        const stkMap = {}; panel.querySelectorAll('.lst-stk').forEach(inp => stkMap[inp.dataset.mid] = inp.value.trim());
+        const stkMap = {}, stkWas = {}; panel.querySelectorAll('.lst-stk').forEach(inp => { stkMap[inp.dataset.mid] = inp.value.trim(); stkWas[inp.dataset.mid] = String(inp.defaultValue).trim(); });
         const prcMap = {}; panel.querySelectorAll('.lst-prc').forEach(inp => prcMap[inp.dataset.mid] = inp.value.trim());
+        if (Object.values(stkMap).some(v => isNaN(parseStock(v)))) { markBadStock([...panel.querySelectorAll('.lst-stk')]); throw new Error('在庫は0以上の数字だけです（何も書いていません）'); }   /* 前は数字でない入力を0にして送っていた */
+        /* ★2026-12-31 高1：直した明細だけ・今読んだ在庫が欄に出した時と違えば書かない */
+        const stkInpOf = mid => [...panel.querySelectorAll('.lst-stk')].find(x => String(x.dataset.mid) === String(mid)), one = models.length === 1, keyOf = m => one && stkMap[m.id] == null && stkMap[0] != null ? 0 : m.id;
+        const gS = await stockGuard(models.filter(m => { const n = parseStock(stkMap[keyOf(m)]); return n != null && String(n) !== stkWas[keyOf(m)]; }).map(m => ({ model_id: keyOf(m), stock: parseStock(stkMap[keyOf(m)]), name: m.name || '' })), k => stkWas[k], async () => models.map(m => ({ model_id: keyOf(m), stock: modelStock(m), name: m.name || '' })));
+        if (gS.off.length) { stockOffShow(gS.off, stkInpOf, (lst.byCc[cc] || []).find(x => String(x.item_id) === String(id))); alert(stockOffTxt(gS.off)); }
+        const stkTo = new Map(gS.ok.map(x => [String(x.model_id), x.stock]));
         let stockCh = false, priceCh = false;
         const newModels = models.map(m => {
           const e = { id: m.id, tier_index: m.tier_index || [], price: modelPrice(m) };
           const pv = prcMap[m.id];
           if (pv != null && pv !== '' && parseFloat(pv) > 0 && String(parseFloat(pv)) !== String(modelPrice(m))) { e.price = parseFloat(pv); priceCh = true; }
-          const v = stkMap[m.id];
-          if (v != null && v !== '' && String(parseInt(v, 10)) !== String(modelStock(m))) { e.stock_setting_list = [{ sellable_stock: parseInt(v, 10) || 0 }]; stockCh = true; }
+          const v = stkTo.get(String(keyOf(m)));
+          if (v != null && String(v) !== String(modelStock(m))) { e.stock_setting_list = [{ sellable_stock: v }]; stockCh = true; }
           return e;
         });
         const patch = {}, summary = [];
@@ -71241,6 +71340,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (poOn !== origPo || (dtsV && dtsV !== origDts)) { patch.pre_order_info = { pre_order: poOn, days_to_ship: dtsV || (poOn ? 7 : 3) }; summary.push('予約' + (poOn ? 'ON・' + patch.pre_order_info.days_to_ship + '日' : 'OFF')); }
         // ★「変更なし」で止めると、Shopee側で勝手に変わった値を**戻せない**（在庫が0にされた等）。
         //   画面の値をそのまま押し込めるようにする。ただし黙ってやらず、確認で「同じ値です」と伝える。
+        if (!summary.length && gS.off.length) { msg.style.color = '#a8650a'; msg.textContent = '⚠ 在庫は書いていません（開いた後に変わっていました）'; btn.disabled = false; btn.textContent = '💾 価格・在庫・予約を保存'; return; }
         if (!summary.length) {
           if (!confirm('画面の値とShopeeの値が同じです。\n\nそれでも【画面の値をそのままShopeeへ書き込み】ますか？\n（Shopee側で勝手に変わった値を戻したい時に使います）')) {
             msg.textContent = '変更なし'; btn.disabled = false; btn.textContent = '💾 価格・在庫・予約を保存'; return;
@@ -71251,7 +71351,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         btn.textContent = '書込中…';
         const res = await productWrite(host, id, patch);
         if (res.ok) {
-          msg.style.color = '#1a7f37'; msg.textContent = '✓ 保存しました'; btn.textContent = '保存済 ✓';
+          msg.style.color = gS.off.length ? '#a8650a' : '#1a7f37'; msg.textContent = '✓ 保存しました' + (gS.off.length ? '｜⚠ 在庫' + gS.off.length + '件は書いていません' : ''); btn.textContent = '保存済 ✓'; stockShow(gS.ok, stkInpOf, null, true);
           setTimeout(() => { if (btn.isConnected) { btn.disabled = false; btn.textContent = '💾 価格・在庫・予約を保存'; } }, 900); // 連続編集用に再度押せる状態へ
           if (patch.pre_order_info) { pi.pre_order_info = patch.pre_order_info; }
           if (patch.model_list) { patch.model_list.forEach(pm => { if (pm.stock_setting_list) { const rm = (pi.model_list || []).find(x => x.id === pm.id); if (rm) rm.stock_detail = { seller_stock_info: [{ sellable_stock: pm.stock_setting_list[0].sellable_stock }] }; } }); }
@@ -79299,7 +79399,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     } catch (_) {}
     return mine;
   }
-  const pcSig_ = o => JSON.stringify([o.id, o.label, o.page, o.pageKey, o.hidden, o.depAuto]);
+  const pcSig_ = o => JSON.stringify([o.id, o.label, o.page, o.pageKey, o.hidden, o.depAuto, o.ver]);
   function pcSent_(o, now) { try { const s = JSON.parse(localStorage.getItem('smdPcSent') || 'null'); return !!s && s.sig === pcSig_(o) && now >= s.at && now - s.at < PC_KEEP_MS; } catch (_) { return false; } }
   async function pcBeat(claim) {
     if (!settings.sbKey || (typeof demoOn === 'function' && demoOn())) return;
