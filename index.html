@@ -2544,7 +2544,7 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   })();
   /* ★2026-11-15 05（全面改修・型B）：この窓が読んだ index.html の版の印。公開のたびに 05 が書き換える（書式は 年月日-時分 の数字12桁）。
      前は最初に見た ETag を「この窓の版」と覚えていたので、キャッシュの古い版で開いた窓は自分が古いと気づけなかった。比べる相手は公開中の index.html の中のこの印 */
-  const APP_BUILD = '20261231-024931';
+  const APP_BUILD = '20270101-115616';
 
   // rateJpy: 現地通貨→円の概算レート。ズレてきたらここを直す
   // VNは seller.shopee.vn だとPOSTがリダイレクトで壊れるため banhang 直結
@@ -5387,13 +5387,25 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   const pinOk = r => !!(r && (r.ok || pinSkipN(r)) && !/印を読めない/.test(String(r.error || '')));   /* 固定で外しただけなら成功。印を読めずに断られた時は失敗 */
   /* ★2026-12-31 全体レビュー高1：在庫は【直した明細だけ】送る。書く直前に今の在庫を読み、画面を開いた時の在庫と違う明細は書かずに知らせる
      （売れて0になった1点物が1に戻り、2回売れるのを防ぐ）。在庫0にする書き込みは二重販売にならないので、そのまま通す。
-     list＝[{model_id, stock, name}]／wasOf(id)＝画面を開いた時の在庫／readNow()＝今の明細 [{model_id, stock, name}]。今の在庫を読めない時は書かない（投げる） */
-  async function stockGuard(list, wasOf, readNow) {
-    if (!list.some(x => Number(x.stock) > 0)) return { ok: list.slice(), off: [] };
+     list＝[{model_id, stock, name}]／wasOf(id)＝画面を開いた時の在庫／readNow()＝今の明細 [{model_id, stock, name}]。今の在庫を読めない時は書かない（投げる）
+     ★2027-01-01 skus＝画面を開いた時の [{model_id, sku, name, alt}]：明細を詰め直すと、番号はそのままで中身（名前・SKU）が隣の番号へ移る。中身がほかの番号と入れ替わっていたら、知らせて投げる
+     （在庫だけ外すと、値段や名前が別の明細に入る＝保存ごと止める）。SKU で見て、空・同じ SKU が並ぶ時だけ名前で見る。付け直しただけの時は止めない。alt＝この画面でこれから付ける SKU。
+     0だけの時に読めなければ、今までどおり通す */
+  async function stockGuard(list, wasOf, readNow, skus) {
+    const sk = v => String(v == null ? '' : v).trim(), had = (skus || []).filter(m => m && Number(m.model_id) > 0 && (sk(m.sku) || sk(m.name))), zero = !list.some(x => Number(x.stock) > 0);
+    if (zero && !list.some(x => had.some(h => Number(h.model_id) === Number(x.model_id)))) return { ok: list.slice(), off: [] };
     let ms; try { ms = await readNow(); if (!Array.isArray(ms) || !ms.length) throw new Error('明細が空でした'); }
-    catch (e) { throw new Error('在庫は書いていません。今の在庫を読めませんでした（' + String((e && e.message) || e).replace('__DISCONNECTED__', '').slice(0, 160) + '）'); }
+    catch (e) { if (zero) return { ok: list.slice(), off: [] }; throw new Error('在庫は書いていません。今の在庫を読めませんでした（' + String((e && e.message) || e).replace('__DISCONNECTED__', '').slice(0, 160) + '）'); }
     const id0 = v => String(Number(v) || 0), byId = new Map(ms.map(m => [id0(m.model_id), m])), ok = [], off = [];
     const num = v => (v == null || String(v).trim() === '' || !Number.isFinite(Number(v))) ? null : Number(v);
+    const at = (l, id, k) => { const y = l.find(z => id0(z.model_id) === id); return y ? sk(y[k]) : ''; }, others = (l, id, k, v, l2) => l.some(y => id0(y.model_id) !== id && sk(y[k]) === v && at(l2, id0(y.model_id), k) !== v);
+    const swap = (id, k) => { const p = at(had, id, k), q = at(ms, id, k); return !!(p && q && p !== q && (others(had, id, k, q, ms) || others(ms, id, k, p, had))); };
+    const moved = id => { const n0 = at(had, id, 'name'), p = at(had, id, 'sku'), q = at(ms, id, 'sku');
+      if (!p || !q || had.filter(y => sk(y.sku) === p).length > 1) return swap(id, 'name');
+      return (!n0 || n0 !== at(ms, id, 'name')) && q !== at(had, id, 'alt') && swap(id, 'sku'); };
+    const mv = list.filter(x => moved(id0(x.model_id)));
+    if (mv.length) { alert('保存を止めました。\n画面を開いた後に、Shopee の明細の並びが変わっていました（明細を消して詰めた時など）。このまま書くと、別の明細に入ります。\n\n' + mv.slice(0, 12).map(x => '・' + (x.name || at(had, id0(x.model_id), 'name') || at(had, id0(x.model_id), 'sku'))).join('\n') + (mv.length > 12 ? '\n…ほか' + (mv.length - 12) + '件' : '') + '\n\n🔄で読み直してから、もう一度入れてください。');
+      throw new Error('明細の並びが変わっていたので止めました。🔄で読み直してください'); }
     list.forEach(x => {
       const m = byId.get(id0(x.model_id)) || (id0(x.model_id) === '0' && ms.length === 1 ? ms[0] : null), now = m ? num(m.stock) : null, was = num(wasOf(x.model_id));
       if (Number(x.stock) === 0 || (now != null && (now === was || now === Number(x.stock)))) ok.push(x);
@@ -5405,7 +5417,8 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     + off.slice(0, 12).map(x => '・' + (x.name || '（単品）') + '：開いた時 ' + (x.was == null ? '不明' : x.was) + ' → 今 ' + (x.now == null ? '読めない' : x.now) + '（入れようとした数 ' + x.to + '）').join('\n') + (off.length > 12 ? '\n…ほか' + (off.length - 12) + '件' : '')
     + (off.some(x => x.now != null) ? '\n\n欄を今の在庫に直しました。それでも変える時は、もう一度入れて保存してください。' : '') + (off.some(x => x.now == null) ? '\n\n「読めない」の明細は、番号が変わったか消えています。🔄で読み直してください。' : '');
   const stockApiNow = (shopId, itemId) => openapiGetModels(shopId, itemId).then(d => (d && d.models) || []);
-  const stockBridgeNow = async (host, itemId) => ((await productRead(host, itemId)).model_list || []).map(m => ({ model_id: m.id, stock: modelStock(m), name: m.name || '' }));
+  const stockBridgeNow = async (host, itemId) => ((await productRead(host, itemId)).model_list || []).map(m => ({ model_id: m.id, stock: modelStock(m), name: m.name || '', sku: m.sku || '' }));
+  const stkSkus = inps => [...inps].map(x => ({ model_id: x.dataset.mid, sku: x.dataset.sku || '', name: x.dataset.nm || '' }));   /* 一覧の欄を出した時の SKU と名前 */
   /* 欄（読み込み時の値も）と一覧の行を、分かった在庫にそろえる。l＝[{model_id, stock}]。keep＝打ってある値は触らない */
   const stockShow = (l, inpOf, row, keep) => { l.forEach(x => {
     if (x.stock == null) return; const v = Number(x.stock), inp = inpOf(x.model_id); if (inp) { if (!keep) inp.value = String(v); inp.defaultValue = String(v); }
@@ -32980,6 +32993,9 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
     if (at(prev) && at(prev) !== at(cur)) out.push({ ym: prev, id: at(prev) });
     return { cur: cur, prev: prev, list: out, missingCur: !at(cur) };
   };
+  /* ★2027-01-01：月をまたいで開きっぱなしの画面は、今月の表の番号を持っていない（取りに行くのは開いた8秒後の1回だけだった）→ 転記の直前に、無い時だけ取りに行く。
+     取れなければ missingCur のまま＝今までどおり書かない（先月の表へ落とさない）。45秒で切り上げる（定期の回を止めない） */
+  const sheetPlanReady = async () => { if (activeSheetPlan().missingCur) await Promise.race([ensureSheetIds(), new Promise(r => setTimeout(r, 45000))]); return activeSheetPlan(); };
   const sheetPlanLabel = (pl) => pl.list.length
     ? pl.list.map(x => x.ym + ' のシート').join(' ＋ ')
     : '（書き込み先がありません）';
@@ -37451,6 +37467,10 @@ html.smd-flags body { font-family: "SmdFlags", -apple-system, "Hiragino Sans", s
   }
   // ---------------- 🛠 改修履歴 ----------------
   const CHANGELOG = [
+    { date: '2027-01-01', items: [
+      '📅 <b>月をまたいで開いたままの画面でも、利益管理表への転記が止まらないようにしました</b>。今月の表の番号が無い時は、転記の直前に取りに行きます。表がまだ無い時は、今までどおり書きません（先月の表には書きません）。',
+      '📦 <b>在庫の保存で、明細の並びが変わっていた時は、保存を止めて知らせるようにしました</b>。明細を消して詰めた後に、古い画面から別の明細に書くのを防ぎます。',
+    ] },
     { date: '2026-12-31', items: [
       '📦 <b>在庫の保存は、直した明細だけを送るようにしました</b>（各国まとめ編集・✎編集・一覧の在庫欄・国をまたいだ表）。書く直前に今の在庫を読み、画面を開いた後に変わっていた明細は書かずに知らせます。売れて0になった1点物が1に戻るのを防ぎます。0にする保存は今までどおりです。',
       '⏸ <b>VN の「在庫0で残す」は、上限の値段でも利益が出ない時だけ出るようにしました</b>。',
@@ -46195,16 +46215,18 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         const edStkInp = id => [...body.querySelectorAll('.ed-stock')].find(x => String(x.dataset.mid) === String(id)), edStkOm = id => (pi.model_list || []).find(x => String(x.id) === String(id));
         const edStkSet = l => l.forEach(x => { const o = edStkOm(x.model_id); if (o && x.stock != null) o.stock_detail = { seller_stock_info: [{ sellable_stock: Number(x.stock) }] }; });
         const edStkList = () => (patch.model_list || []).filter(m => m.stock_setting_list && m.stock_setting_list[0]).map(m => ({ model_id: m.id, stock: parseInt(m.stock_setting_list[0].sellable_stock, 10) || 0, name: (edStkOm(m.id) && optOf(edStkOm(m.id))) || '' }));
+        const edSkus = () => (pi.model_list || []).map(o => ({ model_id: o.id, sku: o.sku, name: optOf(o), alt: skuMap[o.id] }));
+        const edMoved = readNow => (modelChanged || tierChanged) ? stockGuard((pi.model_list || []).map(o => ({ model_id: o.id, stock: 0, name: optOf(o) || '' })), () => null, readNow, edSkus()) : null;   /* ★2027-01-01 ずれていたら投げる */
         let edOffN = 0; const edStkGuard = async readNow => {
           const l = edStkList(); if (!l.length) return new Set();
-          const g = await stockGuard(l, id => { const o = edStkOm(id); return o ? modelStock(o) : null; }, readNow), s = new Set(g.off.map(x => String(x.model_id))); if (!s.size) return s; edOffN += s.size;
+          const g = await stockGuard(l, id => { const o = edStkOm(id); return o ? modelStock(o) : null; }, readNow, edSkus()), s = new Set(g.off.map(x => String(x.model_id))); if (!s.size) return s; edOffN += s.size;
           patch.model_list.forEach(m => { if (s.has(String(m.id))) delete m.stock_setting_list; });
           edStkSet(g.off.map(x => ({ model_id: x.model_id, stock: x.now }))); stockOffShow(g.off, edStkInp);
           diffs.push('在庫を書いていない明細 ' + s.size + '件（開いた後に Shopee の在庫が変わっていた）'); alert(stockOffTxt(g.off)); return s;
         };
         const edStkDone = () => { const l = edStkList(); edStkSet(l); stockShow(l, edStkInp, null, true); };   /* 書けた在庫を「開いた時の在庫」にする（続けて保存しても送り直さない） */
         /* ブラウザ経由は明細を丸ごと送る＝在庫だけの直しが全部外れたら、何も送らない（true） */
-        const edStkBridge = async () => { const s = await edStkGuard(() => stockBridgeNow(host, itemId)); if (!s.size) return false; if (!edStkList().length && !priceCh && !skuCh) delete patch.model_list; return !Object.keys(patch).length; };
+        const edStkBridge = async () => { await edMoved(() => stockBridgeNow(host, itemId)); const s = await edStkGuard(() => stockBridgeNow(host, itemId)); if (!s.size) return false; if (!edStkList().length && !priceCh && !skuCh) delete patch.model_list; return !Object.keys(patch).length; };
         const edStkNone = () => { msg.style.color = '#a8650a'; msg.textContent = '⚠ 在庫は書いていません（開いた後に Shopee の在庫が変わっていました）'; btn.disabled = false; btn.textContent = 'Shopeeに保存'; };
         if (modelChanged) { patch.model_list = newModels; summary.push([priceCh && '価格', stockCh && '在庫', skuCh && '明細SKU'].filter(Boolean).join('/')); }
         // ★保存したら【その場で一覧にも反映】する。以前は商品名と親SKUしか戻していなかったので、
@@ -46366,7 +46388,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         const useOfficial = !!(settings.openapiUrl && settings.writeToken && sidCat); // 公式API優先（ブリッジ卒業）。sidCat=行から解決した shop_id
         try {
           if (useOfficial) {
-            const done = [];
+            const done = []; await edMoved(() => stockApiNow(sidCat, itemId));
             // 1) 商品情報（タイトル/親SKU/重量/予約/属性）を update_item で一括
             const itemP = { shop_id: sidCat, item_id: itemId };
             if (patch.name != null) itemP.name = patch.name;
@@ -46958,7 +46980,7 @@ ${'' /* 仕入元URLでの一括除外はやめた（同じ商品でもURLは毎
         const mOf = id => read.models.find(m => String(m.model_id) === String(id)), sInp = id => [...ov.querySelectorAll('.uvar-s[data-li="' + li + '"]')].find(x => String(x.dataset.mid) === String(id)), setM = l => { l.forEach(x => { const m = mOf(x.model_id); if (m && x.stock != null) m.stock = Number(x.stock); }); };
         let offN = 0;
         try {
-          const g = await stockGuard(chId.map(id => ({ model_id: id, stock: stockByModelId[id], name: (mOf(id) || {}).name || '' })), id => (mOf(id) || {}).stock, () => read.src === 'api' ? stockApiNow(read.sid, lg.item_id) : stockBridgeNow(lg.host, lg.item_id));
+          const g = await stockGuard(chId.map(id => ({ model_id: id, stock: stockByModelId[id], name: (mOf(id) || {}).name || '' })), id => (mOf(id) || {}).stock, () => read.src === 'api' ? stockApiNow(read.sid, lg.item_id) : stockBridgeNow(lg.host, lg.item_id), read.models);
           offN = g.off.length;
           if (offN) {
             g.off.forEach(x => { delete stockByModelId[x.model_id]; const i = chId.indexOf(String(x.model_id)); if (i >= 0) { chId.splice(i, 1); changes.splice(i, 1); } });
@@ -66799,7 +66821,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
               ? `<span style="color:#1565c0">${cur}<input class="lst-prc" data-mid="${m.id}" value="${m.price}" inputmode="decimal" style="width:70px;padding:3px 5px;border:1px solid #cdd3db;border-radius:6px;text-align:right;font-size:12px"></span><div class="lst-jpy smd-dim" data-mid="${m.id}" style="font-size:10px">${rg.rateJpy && m.price ? fmtJpy(Math.round(m.price * rg.rateJpy)) : ''}</div>${lstEstHtml(m)}`
               : `<b>${cur}${lfmt(m.price)}</b>${lstEstHtml(m)}`)
           + cell(7, 'text-align:right;white-space:nowrap', canEdit
-              ? `<input class="lst-stk" data-mid="${m.id}" value="${m.stock}" inputmode="numeric" style="width:52px;padding:3px 5px;border:1px solid #cdd3db;border-radius:6px;text-align:right;font-size:12px">`
+              ? `<input class="lst-stk" data-mid="${m.id}" data-sku="${av(m.sku || '')}" data-nm="${av(m.n || '')}" value="${m.stock}" inputmode="numeric" style="width:52px;padding:3px 5px;border:1px solid #cdd3db;border-radius:6px;text-align:right;font-size:12px">`
               : `<b style="color:${(m.stock || 0) <= 0 ? '#d93025' : '#333'}">${m.stock}</b>`)
           + cell(8, 'text-align:right;color:#999;white-space:nowrap', (m.soldRaw != null && m.soldRaw !== m.sold)
               ? '<span title="Shopeeは販売数を【枠】に持っているため、明細を消して詰めるとズレます。&#10;消した時点の数を明細名で記録してあるので、こちらが正しい数です（Shopeeが返す数: ' + m.soldRaw + '）" style="border-bottom:1px dotted #c9c9c9">' + (m.sold || 0) + '</span>'
@@ -71245,7 +71267,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
           .concat(stockList.map(x => '在庫 ' + nmOf(x.model_id) + ': ' + befS(x.model_id) + ' → ' + x.stock)).join(' / '); let diffTxt = diffOf();
         /* ★2026-12-31 高1：書く直前の在庫が、欄に出した時と違う明細は外して知らせる。全部外れて書く物が無ければ true */
         let offAll = 0; const stkChk = async readNow => {
-          if (stockList.length) { const g = await stockGuard(stockList, id2 => stkWas[id2], readNow); if (g.off.length) { offAll += g.off.length; stockList.length = 0; stockList.push(...g.ok); stockOffShow(g.off, stkInpOf, row); g.off.forEach(x => { if (x.now != null) stkWas[x.model_id] = String(x.now); }); chg = chgOf(); diffTxt = diffOf(); alert(stockOffTxt(g.off)); } }
+          if (stockList.length) { const g = await stockGuard(stockList, id2 => stkWas[id2], readNow, stkSkus(panel.querySelectorAll('.lst-stk'))); if (g.off.length) { offAll += g.off.length; stockList.length = 0; stockList.push(...g.ok); stockOffShow(g.off, stkInpOf, row); g.off.forEach(x => { if (x.now != null) stkWas[x.model_id] = String(x.now); }); chg = chgOf(); diffTxt = diffOf(); alert(stockOffTxt(g.off)); } }
           if (priceList.length || stockList.length || !offAll) return false;
           msg.style.color = '#a8650a'; msg.textContent = '⚠ 在庫は書いていません（開いた後に変わっていました）'; btn.disabled = false; btn.textContent = '💾 価格・在庫を保存'; return true; };
         const warn = priceList.length ? countryListingWarnings({ cc, title: '', prices: priceList.map(x => x.price) }) : [];
@@ -71319,7 +71341,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (Object.values(stkMap).some(v => isNaN(parseStock(v)))) { markBadStock([...panel.querySelectorAll('.lst-stk')]); throw new Error('在庫は0以上の数字だけです（何も書いていません）'); }   /* 前は数字でない入力を0にして送っていた */
         /* ★2026-12-31 高1：直した明細だけ・今読んだ在庫が欄に出した時と違えば書かない */
         const stkInpOf = mid => [...panel.querySelectorAll('.lst-stk')].find(x => String(x.dataset.mid) === String(mid)), one = models.length === 1, keyOf = m => one && stkMap[m.id] == null && stkMap[0] != null ? 0 : m.id;
-        const gS = await stockGuard(models.filter(m => { const n = parseStock(stkMap[keyOf(m)]); return n != null && String(n) !== stkWas[keyOf(m)]; }).map(m => ({ model_id: keyOf(m), stock: parseStock(stkMap[keyOf(m)]), name: m.name || '' })), k => stkWas[k], async () => models.map(m => ({ model_id: keyOf(m), stock: modelStock(m), name: m.name || '' })));
+        const gS = await stockGuard(models.filter(m => { const n = parseStock(stkMap[keyOf(m)]); return n != null && String(n) !== stkWas[keyOf(m)]; }).map(m => ({ model_id: keyOf(m), stock: parseStock(stkMap[keyOf(m)]), name: m.name || '' })), k => stkWas[k], async () => models.map(m => ({ model_id: keyOf(m), stock: modelStock(m), name: m.name || '', sku: m.sku || '' })), stkSkus(panel.querySelectorAll('.lst-stk')));
         if (gS.off.length) { stockOffShow(gS.off, stkInpOf, (lst.byCc[cc] || []).find(x => String(x.item_id) === String(id))); alert(stockOffTxt(gS.off)); }
         const stkTo = new Map(gS.ok.map(x => [String(x.model_id), x.stock]));
         let stockCh = false, priceCh = false;
@@ -77423,6 +77445,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
         if (!depAutoOn()) return;
       }
     }
+    if (state.mode === 'live' && settings.depUrl && settings.depToken && !demoOn()) await sheetPlanReady();   /* ★2027-01-01 月替わりの後、番号が無い時だけ通信する */
     // 走らせない条件は先に全部見る（走らせてから失敗させない）
     const why = state.mode !== 'live' ? 'ライブモードではありません'
       : (!settings.depUrl || !settings.depToken) ? '転記GASのURL/トークンが未設定です'
@@ -78234,6 +78257,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
     const pre = rowPreflight();
     if (pre) { st.textContent = pre; return { done: 0, fail: 0, failed: [], skipped: pre }; }
     const testSid = String(((document.getElementById('rowall-test-sid') || {}).value) || '').trim();
+    if (!testSid) await sheetPlanReady();
     const tg = rowTarget(testSid);
     if (tg.err) { st.textContent = tg.err; return { done: 0, fail: 0, failed: [], skipped: tg.err }; }
     const mr = rowMonthRange();
@@ -78436,7 +78460,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       }
       if (!Object.keys(data).length) throw new Error('取得できた国がありません');
       // 今月＋先月のシートに書く（6月末注文の入金確定が7月にズレても6月シートが更新される）。GASは1回=1シートなのでシートごとにPOST
-      plan = activeSheetPlan();
+      plan = await sheetPlanReady();
       if (plan.missingCur) throw new Error('今月（' + plan.cur + '）のシートIDが未登録です。⚙️設定の「YYYY-MM: ID」に追加してください。\n※このまま実行すると先月のシートに書いてしまうので止めました。');
       const sids = plan.list.map(x => x.id);
       if (!sids.length) throw new Error('シートID未設定（⚙️設定に「YYYY-MM: ID」を入力）');
@@ -78697,7 +78721,7 @@ grant select,insert,update,delete on listing_catalog to anon, authenticated;</pr
       if (!orderCount && imgOneLeft.length) throw new Error('対象0件（まとめ買いで画像のある明細が1つだけの注文 ' + imgOneLeft.length + '件は送っていません: ' + imgOneLeft.slice(0, 8).join(' ') + '）');
       if (!orderCount && imgSkipOrd) throw new Error('画像がない注文 ' + imgSkipOrd + '件は転記していません');
       if (!orderCount) throw new Error('対象の注文データを確認できませんでした');
-      planImg = activeSheetPlan();
+      planImg = await sheetPlanReady();
       if (planImg.missingCur) throw new Error('今月（' + planImg.cur + '）のシートIDが未登録です。⚙️設定の「YYYY-MM: ID」に追加してください。\n※このまま実行すると先月のシートに書いてしまうので止めました。');
       const sidsImg = planImg.list.map(x => x.id);
       if (!sidsImg.length) throw new Error('シートID未設定（⚙️設定に「YYYY-MM: ID」を入力）');
